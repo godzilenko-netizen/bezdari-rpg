@@ -653,8 +653,9 @@ select {
   position: absolute;
   top: 56px;
   right: 16px;
-  width: 444px;
+  width: 454px;
   max-height: calc(100vh - 134px);
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 16px 18px 18px;
   background: linear-gradient(180deg, rgba(19, 21, 28, 0.97) 0%, rgba(12, 13, 18, 0.98) 100%);

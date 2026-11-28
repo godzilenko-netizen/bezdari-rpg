@@ -276,19 +276,26 @@ export class WandererRig {
     this.buildWoodenSwordMesh(mats);
     this.rightHandSocket.add(this.woodenSwordGroup);
 
-    // Crescent Melee Slash Arc Trail
+    // Crescent Melee Slash Arc Trail aligned strictly in front (+Z) of the blade tip
     this.slashTrailMat = new THREE.MeshBasicMaterial({
-      color: '#ffe5ba',
+      color: '#ffdf9e',
       transparent: true,
       opacity: 0,
       side: THREE.DoubleSide,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const arcGeo = new THREE.RingGeometry(1.05, 1.95, 18, 1, -Math.PI * 0.42, Math.PI * 0.84);
+    const arcGeo = new THREE.RingGeometry(
+      1.36,
+      1.86,
+      20,
+      1,
+      -Math.PI * 0.5 - Math.PI * 0.34,
+      Math.PI * 0.68
+    );
     this.slashTrailMesh = new THREE.Mesh(arcGeo, this.slashTrailMat);
     this.slashTrailMesh.rotation.x = -Math.PI / 2;
-    this.slashTrailMesh.position.set(0, 1.02, 0.25);
+    this.slashTrailMesh.position.set(0, 1.05, 0.12);
     this.root.add(this.slashTrailMesh);
 
     // === 6. LEGS (BOXER SHORTS + BARE FEET vs BREECHES & BOOTS) ===
@@ -605,18 +612,19 @@ export class WandererRig {
                   Math.sin(clamp((1 - fp) / 0.2, 0, 1) * Math.PI * 0.5);
 
       if (view.activeFidget === 'scratch_butt') {
-        // Shift hip slightly, look up thoughtfully, reach right hand behind right glute & scratch!
-        const scratchOsc = Math.sin(fp * Math.PI * 9.5);
-        this.pelvis.rotation.z = -0.07 * env + scratchOsc * 0.022 * env;
-        this.spine.rotation.z = 0.06 * env;
-        this.headPivot.rotation.x = -0.16 * env;
-        this.headPivot.rotation.y = 0.22 * env;
-        this.headPivot.rotation.z = -0.1 * env;
+        // Shift hip slightly, look up thoughtfully, reach right hand naturally to right glute & scratch!
+        const scratchOsc = Math.sin(fp * Math.PI * 10.0);
+        this.pelvis.rotation.z = -0.06 * env + scratchOsc * 0.02 * env;
+        this.spine.rotation.z = 0.05 * env;
+        this.headPivot.rotation.x = -0.15 * env;
+        this.headPivot.rotation.y = 0.2 * env;
+        this.headPivot.rotation.z = -0.08 * env;
 
-        // +X shoulder rotation reaches BACKWARD (-Z); +Z brings hand inward over right buttock
-        this.rightShoulder.rotation.x = (0.56 + scratchOsc * 0.11) * env;
-        this.rightShoulder.rotation.z = (0.34 + scratchOsc * 0.06) * env;
-        this.rightElbow.rotation.x = (0.38 - scratchOsc * 0.16) * env;
+        // Upper arm angles backward (+X rot), elbow bends naturally (-X rot) placing fist right on right hip/buttock
+        this.rightShoulder.rotation.x = (0.72 + scratchOsc * 0.09) * env;
+        this.rightShoulder.rotation.z = 0.16 * env;
+        this.rightElbow.rotation.x = (-0.68 + scratchOsc * 0.18) * env;
+        this.rightElbow.rotation.z = 0.32 * env;
       } else if (view.activeFidget === 'inspect_hand') {
         // Raise left hand in front of face, rotate palm/back-of-hand while looking down at it
         const turnPalm = Math.sin(fp * Math.PI * 3.0);
@@ -682,10 +690,10 @@ export class WandererRig {
         this.rightHandSocket.rotation.x = 0.28;
 
         // Visible glowing Slash Trail during active cut phase (0.24..0.64)
-        if (t >= 0.22 && t <= 0.68) {
-          const arcAlpha = Math.sin(((t - 0.22) / 0.46) * Math.PI);
-          this.slashTrailMat.opacity = arcAlpha * 0.58;
-          this.slashTrailMesh.rotation.z = sweep * 0.55 * dir;
+        if (t >= 0.24 && t <= 0.64) {
+          const arcAlpha = Math.sin(((t - 0.24) / 0.4) * Math.PI);
+          this.slashTrailMat.opacity = arcAlpha * 0.44;
+          this.slashTrailMesh.rotation.z = sweep * 0.28 * dir;
           this.slashTrailMesh.scale.set(dir, 1, 1);
         }
       }
