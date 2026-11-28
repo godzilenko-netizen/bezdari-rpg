@@ -1,0 +1,27 @@
+{
+  "name": "bezdari-rpg",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bezdari RPG — Gothic Isekai Action RPG (Valheim x Diablo II style)",
+  "type": "module",
+  "main": "desktop/electron-main.cjs",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:web": "tsc --noEmit && vite build",
+    "build:exe": "npm run build:web && node scripts/package-exe.mjs",
+    "verify": "npm run typecheck && npm run test && npm run build:exe"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "@types/three": "^0.170.0",
+    "electron": "^33.2.0",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.1",
+    "vitest": "^2.1.5"
+  }
+}
