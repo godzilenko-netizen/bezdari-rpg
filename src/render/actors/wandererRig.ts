@@ -560,67 +560,69 @@ export class WandererRig {
       return;
     }
 
-    const run = clamp(view.strideBlend, 0, 1);
+    const run = clamp(view.strideBlend, 0, 1.15);
+    const runClamped = clamp(run, 0, 1);
     const phase = view.gaitPhase;
 
-    // === BASE IDLE BREATHING + WASD LOCOMOTION ===
+    // === BASE IDLE BREATHING (FEET STRICTLY PLANTED!) + WASD LOCOMOTION ===
     const breathWave = Math.sin(this.idleClock * 2.25);
-    const weightShift = Math.sin(this.idleClock * 0.95) * (1 - run);
-    const idleBreathY = breathWave * 0.011 * (1 - run);
-    const runBounce = -Math.cos(phase * 2) * 0.048 * run;
+    const runBounce = -Math.cos(phase * 2) * 0.052 * runClamped;
 
-    this.tumblePivot.position.set(weightShift * 0.018, 0.88 + idleBreathY + runBounce, 0);
-    this.pelvis.rotation.y = Math.sin(phase) * 0.08 * run + weightShift * 0.04;
-    this.pelvis.rotation.z = -this.smoothedTurnRate * 0.024 * run - weightShift * 0.025;
+    // Keep pelvis & hips 100% locked when standing so feet never swing or slide on stone!
+    this.tumblePivot.position.set(0, 0.88 + runBounce, 0);
+    this.pelvis.rotation.y = Math.sin(phase) * 0.08 * runClamped;
+    this.pelvis.rotation.z = -this.smoothedTurnRate * 0.024 * runClamped;
 
-    // Breathing ribcage expansion in idle
-    const chestExpand = 1 + breathWave * 0.022 * (1 - run);
-    this.spine.scale.set(chestExpand, 1 + breathWave * 0.012 * (1 - run), chestExpand);
-    this.spine.rotation.x = 0.025 * (1 - run) + 0.19 * run - breathWave * 0.018 * (1 - run);
-    this.spine.rotation.y = -Math.sin(phase) * 0.14 * run;
-    this.spine.rotation.z = -this.smoothedTurnRate * 0.035 + weightShift * 0.02;
+    // Breathing ribcage expansion & upper-body posture only on spine (above waist)
+    const chestExpand = 1 + breathWave * 0.024 * (1 - runClamped);
+    const sprintLean = view.isSprinting ? 0.27 : 0.19;
+    this.spine.scale.set(chestExpand, 1 + breathWave * 0.014 * (1 - runClamped), chestExpand);
+    this.spine.rotation.x =
+      0.025 * (1 - runClamped) + sprintLean * runClamped - breathWave * 0.018 * (1 - runClamped);
+    this.spine.rotation.y = -Math.sin(phase) * 0.14 * runClamped;
+    this.spine.rotation.z = -this.smoothedTurnRate * 0.035 * runClamped;
 
-    this.headPivot.rotation.x = -this.spine.rotation.x * 0.5 + breathWave * 0.02 * (1 - run);
-    this.headPivot.rotation.y = Math.sin(this.idleClock * 0.85) * 0.06 * (1 - run) - this.spine.rotation.y * 0.6;
+    this.headPivot.rotation.x = -this.spine.rotation.x * 0.5 + breathWave * 0.02 * (1 - runClamped);
+    this.headPivot.rotation.y =
+      Math.sin(this.idleClock * 0.85) * 0.05 * (1 - runClamped) - this.spine.rotation.y * 0.6;
     this.headPivot.rotation.z = 0;
 
-    // Legs stride
-    const strideAmp = 0.68 * run;
+    // Legs stride (0 rotation when runClamped === 0 -> feet stay firmly planted!)
+    const strideAmp = (view.isSprinting ? 0.78 : 0.68) * runClamped;
     const leftSwing = Math.sin(phase);
     const rightSwing = Math.sin(phase + Math.PI);
-    this.leftHip.rotation.x = -leftSwing * strideAmp;
-    this.rightHip.rotation.x = -rightSwing * strideAmp;
+    this.leftHip.rotation.set(-leftSwing * strideAmp, 0, 0);
+    this.rightHip.rotation.set(-rightSwing * strideAmp, 0, 0);
 
-    const leftLift = Math.max(0, Math.cos(phase)) * run;
-    const rightLift = Math.max(0, Math.cos(phase + Math.PI)) * run;
-    this.leftKnee.rotation.x = 0.04 * (1 - run) + (leftLift * 0.92 + 0.08 * run);
-    this.rightKnee.rotation.x = 0.04 * (1 - run) + (rightLift * 0.92 + 0.08 * run);
+    const leftLift = Math.max(0, Math.cos(phase)) * runClamped;
+    const rightLift = Math.max(0, Math.cos(phase + Math.PI)) * runClamped;
+    this.leftKnee.rotation.x = leftLift * 0.92 + 0.08 * runClamped;
+    this.rightKnee.rotation.x = rightLift * 0.92 + 0.08 * runClamped;
 
     // Default Arms
-    const armAmp = 0.56 * run;
-    const idleArmBreath = (breathWave * 0.028 + 0.04) * (1 - run);
-    this.leftShoulder.rotation.set(rightSwing * armAmp, 0, 0.11 + idleArmBreath + 0.05 * run);
-    this.leftElbow.rotation.x = -0.22 - Math.max(0, -rightSwing) * 0.42 * run;
+    const armAmp = (view.isSprinting ? 0.68 : 0.56) * runClamped;
+    const idleArmBreath = (breathWave * 0.028 + 0.04) * (1 - runClamped);
+    this.leftShoulder.rotation.set(rightSwing * armAmp, 0, 0.11 + idleArmBreath + 0.05 * runClamped);
+    this.leftElbow.rotation.x = -0.22 - Math.max(0, -rightSwing) * 0.42 * runClamped;
 
-    this.rightShoulder.rotation.set(leftSwing * armAmp, 0, -0.11 - idleArmBreath - 0.05 * run);
-    this.rightElbow.rotation.x = -0.26 - Math.max(0, -leftSwing) * 0.42 * run;
+    this.rightShoulder.rotation.set(leftSwing * armAmp, 0, -0.11 - idleArmBreath - 0.05 * runClamped);
+    this.rightElbow.rotation.x = -0.26 - Math.max(0, -leftSwing) * 0.42 * runClamped;
 
-    // === STATE B: RANDOM IDLE FIDGETS ('scratch_butt' / 'inspect_hand') ===
-    if (!view.isAttacking && run < 0.08 && view.activeFidget !== 'none') {
+    // === STATE B: RANDOM IDLE FIDGETS ('scratch_butt' / 'inspect_hand') — FEET STAY PLANTED! ===
+    if (!view.isAttacking && runClamped < 0.08 && view.activeFidget !== 'none') {
       const fp = view.fidgetProgress;
       const env = Math.sin(clamp(fp / 0.18, 0, 1) * Math.PI * 0.5) *
                   Math.sin(clamp((1 - fp) / 0.2, 0, 1) * Math.PI * 0.5);
 
       if (view.activeFidget === 'scratch_butt') {
-        // Shift hip slightly, look up thoughtfully, reach right hand naturally to right glute & scratch!
+        // Legs & pelvis remain 100% still on the floor; upper torso leans slightly while right hand scratches!
         const scratchOsc = Math.sin(fp * Math.PI * 10.0);
-        this.pelvis.rotation.z = -0.06 * env + scratchOsc * 0.02 * env;
-        this.spine.rotation.z = 0.05 * env;
-        this.headPivot.rotation.x = -0.15 * env;
-        this.headPivot.rotation.y = 0.2 * env;
+        this.spine.rotation.z = 0.07 * env + scratchOsc * 0.015 * env;
+        this.spine.rotation.y = -0.12 * env;
+        this.headPivot.rotation.x = -0.14 * env;
+        this.headPivot.rotation.y = 0.22 * env;
         this.headPivot.rotation.z = -0.08 * env;
 
-        // Upper arm angles backward (+X rot), elbow bends naturally (-X rot) placing fist right on right hip/buttock
         this.rightShoulder.rotation.x = (0.72 + scratchOsc * 0.09) * env;
         this.rightShoulder.rotation.z = 0.16 * env;
         this.rightElbow.rotation.x = (-0.68 + scratchOsc * 0.18) * env;

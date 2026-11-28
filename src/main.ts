@@ -9,6 +9,19 @@ import { WorldRenderer } from './render/pipeline/worldRenderer';
 import { GameUiController } from './ui/gameUi';
 import './ui/styles.css';
 
+const MOVEMENT_KEY_CODES = new Set([
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'ShiftLeft',
+  'ShiftRight',
+]);
+
 class BezdariGameApplication {
   private readonly bridge = new DesktopBridge();
   private readonly stateMachine = new AppStateMachine(globalLogger);
@@ -34,7 +47,7 @@ class BezdariGameApplication {
   }
 
   public async boot(): Promise<void> {
-    globalLogger.recordGameEvent('SESSION_START', 'Bezdari RPG M2 booting', {
+    globalLogger.recordGameEvent('SESSION_START', 'Bezdari RPG booting', {
       nativeExe: this.bridge.isNativeExe,
     });
 
@@ -68,9 +81,11 @@ class BezdariGameApplication {
           globalLogger.recordGameEvent('SETTINGS_CHANGED', 'Settings updated by user');
         },
         onResetPlayer: () => {
+          this.clearAllInput();
           this.world.resetPlayerPosition();
         },
         onRegenerateSeed: (newSeed) => {
+          this.clearAllInput();
           this.world = new PolygonWorld(newSeed, globalLogger);
           this.renderer.rebuildForWorld(this.world);
           this.ui.bindWorld(this.world);
@@ -86,18 +101,20 @@ class BezdariGameApplication {
           this.soundscape.unlockAndStart();
           this.soundscape.playEquipMaterial(material, equipping);
         },
-        onOpenChestClicked: () => {
+        onChestLabelClicked: () => {
           this.soundscape.unlockAndStart();
-          if (this.world.openStarterChest(true)) {
+          const res = this.world.requestInteractChest();
+          if (res === 'opened') {
             this.soundscape.playChestOpen();
+            this.ui.onWorldChestOpened();
+          } else if (res === 'closed') {
+            this.soundscape.playEquipMaterial('wood', false);
+            this.ui.syncVisibility();
           }
         },
-        onLootDropClicked: (dropId) => {
-          this.soundscape.unlockAndStart();
-          const mat = this.world.pickupGroundDrop(dropId, true);
-          if (mat) {
-            this.soundscape.playEquipMaterial(mat, true);
-            this.ui.renderInventoryContents(true);
+        onChestClosedByUi: () => {
+          if (this.world.closeChest()) {
+            this.soundscape.playEquipMaterial('wood', false);
           }
         },
       }
@@ -114,11 +131,18 @@ class BezdariGameApplication {
     requestAnimationFrame(this.frameLoop);
   }
 
+  private clearAllInput(): void {
+    this.keysDown.clear();
+    this.lmbHeld = false;
+    this.lmbQueuedPulse = false;
+    this.dodgeQueuedPulse = false;
+  }
+
   private isInteractiveUiEvent(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false;
     return Boolean(
       target.closest(
-        '.poe-inventory-drawer, .inspector-drawer, .poe-bottom-dock, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
+        '.poe-inventory-drawer, .poe-chest-drawer, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
       )
     );
   }
@@ -136,19 +160,22 @@ class BezdariGameApplication {
 
       if (this.stateMachine.getState() !== 'TEST_POLYGON') return;
       if (this.stateMachine.isSettingsOpen()) return;
+      if (this.ui.hasActiveHeldItem()) return;
       if (this.isInteractiveUiEvent(e.target)) return;
 
       if (e.button === 0) {
-        // Check if player clicked directly on the closed 3D chest mesh area
         const groundHit = this.renderer.screenToGroundXZ(e.clientX, e.clientY);
         if (
           groundHit &&
-          !this.world.chest.isOpen &&
-          distanceVec2(groundHit, { x: this.world.chest.x, z: this.world.chest.z }) < 1.15 &&
-          distanceVec2(this.world.player.position, { x: this.world.chest.x, z: this.world.chest.z }) < 3.5
+          distanceVec2(groundHit, { x: this.world.chest.x, z: this.world.chest.z }) < 1.15
         ) {
-          if (this.world.openStarterChest(true)) {
+          const res = this.world.requestInteractChest();
+          if (res === 'opened') {
             this.soundscape.playChestOpen();
+            this.ui.onWorldChestOpened();
+          } else if (res === 'closed') {
+            this.soundscape.playEquipMaterial('wood', false);
+            this.ui.syncVisibility();
           }
           return;
         }
@@ -158,89 +185,135 @@ class BezdariGameApplication {
       }
     });
 
-    window.addEventListener('pointerup', (e) => {
-      if (e.button === 0) {
-        this.lmbHeld = false;
-      }
+    window.addEventListener(
+      'pointerup',
+      (e) => {
+        if (e.button === 0) {
+          this.lmbHeld = false;
+        }
+      },
+      { capture: true }
+    );
+
+    window.addEventListener('pointercancel', () => {
+      this.lmbHeld = false;
     });
 
-    window.addEventListener('keydown', (e) => {
-      this.soundscape.unlockAndStart();
+    window.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      this.lmbHeld = false;
+    });
 
-      if (e.code === 'Escape') {
-        e.preventDefault();
-        if (this.ui.isInventoryOpen()) {
-          this.ui.setInventoryOpen(false);
-          return;
-        }
-        this.stateMachine.handleEscapeKey();
-        this.keysDown.clear();
-        this.lmbHeld = false;
-        return;
-      }
+    // Capture-phase keydown & keyup prevents ANY UI control from swallowing key releases!
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        this.soundscape.unlockAndStart();
 
-      if (this.stateMachine.getState() === 'TEST_POLYGON' && !this.stateMachine.isSettingsOpen()) {
-        if (e.code === 'KeyI' && !e.repeat) {
-          e.preventDefault();
-          this.soundscape.playUiClick();
-          this.ui.toggleInventory();
+        // System chord (Alt+Tab, Win+Shift+S, Ctrl+...) -> flush movement keys immediately to prevent stuck run!
+        if (e.altKey || e.metaKey) {
+          this.clearAllInput();
           return;
         }
 
-        if (e.code === 'Space' && !e.repeat) {
+        if (e.code === 'Escape') {
           e.preventDefault();
-          this.dodgeQueuedPulse = true;
-          return;
-        }
-
-        if ((e.code === 'KeyF' || e.code === 'KeyE') && !e.repeat) {
-          e.preventDefault();
-          if (!this.world.chest.isOpen && this.world.openStarterChest(false)) {
-            this.soundscape.playChestOpen();
+          if (this.ui.hasActiveHeldItem()) {
+            this.ui.cancelHeldItem();
             return;
           }
-          const pickedMat = this.world.pickupNearestDrop();
-          if (pickedMat) {
-            this.soundscape.playEquipMaterial(pickedMat, true);
-            this.ui.renderInventoryContents(true);
+          if (this.world.chest.isOpen) {
+            this.world.closeChest();
+            this.soundscape.playEquipMaterial('wood', false);
+            this.ui.syncVisibility();
+            return;
           }
+          if (this.ui.isInventoryOpen()) {
+            this.ui.setInventoryOpen(false);
+            return;
+          }
+          this.clearAllInput();
+          this.stateMachine.handleEscapeKey();
           return;
         }
 
-        if (e.code === 'Tab' && !e.repeat) {
+        if (this.stateMachine.getState() === 'TEST_POLYGON' && !this.stateMachine.isSettingsOpen()) {
+          if (e.code === 'KeyI' && !e.repeat) {
+            e.preventDefault();
+            this.soundscape.playUiClick();
+            this.ui.toggleInventory();
+            return;
+          }
+
+          if (e.code === 'Space' && !e.repeat) {
+            e.preventDefault();
+            this.dodgeQueuedPulse = true;
+            return;
+          }
+
+          if ((e.code === 'KeyF' || e.code === 'KeyE') && !e.repeat) {
+            e.preventDefault();
+            const res = this.world.requestInteractChest();
+            if (res === 'opened') {
+              this.soundscape.playChestOpen();
+              this.ui.onWorldChestOpened();
+            } else if (res === 'closed') {
+              this.soundscape.playEquipMaterial('wood', false);
+              this.ui.syncVisibility();
+            }
+            return;
+          }
+
+          if (e.code === 'Tab' && !e.repeat) {
+            e.preventDefault();
+            if (this.world.chest.isOpen) {
+              this.world.closeChest();
+            }
+            this.stateMachine.togglePolygonInspector();
+            this.ui.syncVisibility();
+            return;
+          }
+
+          if (e.code === 'F3' && !e.repeat) {
+            e.preventDefault();
+            this.stateMachine.toggleDebugOverlay();
+            this.ui.syncVisibility();
+            return;
+          }
+        }
+
+        if (e.code === 'F11') {
           e.preventDefault();
-          this.stateMachine.togglePolygonInspector();
-          this.ui.syncVisibility();
+          this.settings.display.fullscreen = !this.settings.display.fullscreen;
+          void this.bridge.setFullscreen(this.settings.display.fullscreen);
+          this.ui.syncExternalSettings(this.settings);
+          void this.bridge.saveSettings(this.settings);
           return;
         }
 
-        if (e.code === 'F3' && !e.repeat) {
-          e.preventDefault();
-          this.stateMachine.toggleDebugOverlay();
-          this.ui.syncVisibility();
-          return;
+        if (MOVEMENT_KEY_CODES.has(e.code)) {
+          this.keysDown.add(e.code);
         }
-      }
+      },
+      { capture: true }
+    );
 
-      if (e.code === 'F11') {
-        e.preventDefault();
-        this.settings.display.fullscreen = !this.settings.display.fullscreen;
-        void this.bridge.setFullscreen(this.settings.display.fullscreen);
-        this.ui.syncExternalSettings(this.settings);
-        void this.bridge.saveSettings(this.settings);
-        return;
-      }
+    window.addEventListener(
+      'keyup',
+      (e) => {
+        this.keysDown.delete(e.code);
+        if (e.key === 'Shift') {
+          this.keysDown.delete('ShiftLeft');
+          this.keysDown.delete('ShiftRight');
+        }
+      },
+      { capture: true }
+    );
 
-      this.keysDown.add(e.code);
-    });
-
-    window.addEventListener('keyup', (e) => {
-      this.keysDown.delete(e.code);
-    });
-
-    window.addEventListener('blur', () => {
-      this.keysDown.clear();
-      this.lmbHeld = false;
+    window.addEventListener('blur', () => this.clearAllInput());
+    window.addEventListener('focus', () => this.clearAllInput());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.clearAllInput();
     });
 
     window.addEventListener(
@@ -254,7 +327,9 @@ class BezdariGameApplication {
         }
         if (
           e.target instanceof Element &&
-          e.target.closest('.inspector-drawer, .poe-inventory-drawer, .debug-overlay, .gothic-panel')
+          e.target.closest(
+            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .debug-overlay, .gothic-panel'
+          )
         ) {
           return;
         }
@@ -275,6 +350,12 @@ class BezdariGameApplication {
   }
 
   private readMovementAxes(): { right: number; forward: number; sprint: boolean } {
+    // Extra safety net: if OS window lost focus, flush stuck keys immediately
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
+      if (this.keysDown.size > 0) this.clearAllInput();
+      return { right: 0, forward: 0, sprint: false };
+    }
+
     const w = this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp') ? 1 : 0;
     const s = this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown') ? 1 : 0;
     const d = this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight') ? 1 : 0;
@@ -317,6 +398,14 @@ class BezdariGameApplication {
 
         this.lmbQueuedPulse = false;
         this.dodgeQueuedPulse = false;
+
+        if (stepOut.chestStateChanged === 'opened') {
+          this.soundscape.playChestOpen();
+          this.ui.onWorldChestOpened();
+        } else if (stepOut.chestStateChanged === 'closed') {
+          this.soundscape.playEquipMaterial('wood', false);
+          this.ui.syncVisibility();
+        }
 
         if (stepOut.dodgeTriggered) {
           this.soundscape.playDodgeRoll();

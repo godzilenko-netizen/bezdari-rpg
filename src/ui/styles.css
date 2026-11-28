@@ -1,7 +1,7 @@
 :root {
-  --stone-bg: rgba(14, 16, 22, 0.88);
-  --stone-panel: rgba(18, 20, 27, 0.95);
-  --bronze-border: #8b693c;
+  --stone-bg: rgba(14, 16, 22, 0.92);
+  --stone-panel: rgba(17, 19, 25, 0.96);
+  --bronze-border: #7d5f37;
   --bronze-bright: #d4a45a;
   --ember-accent: #ff8c32;
   --text-main: #e8dfd1;
@@ -176,7 +176,7 @@ body {
   background: rgba(6, 8, 12, 0.74);
   backdrop-filter: blur(3px);
   pointer-events: auto;
-  z-index: 40;
+  z-index: 60;
 }
 
 .gothic-panel {
@@ -260,11 +260,11 @@ select {
 }
 
 .small-btn {
-  padding: 8px 14px;
-  background: #1c202b;
+  padding: 7px 12px;
+  background: #1a1e28;
   border: 1px solid var(--bronze-border);
   color: var(--text-main);
-  font-size: 12px;
+  font-size: 11.5px;
   letter-spacing: 0.07em;
   text-transform: uppercase;
   cursor: pointer;
@@ -289,9 +289,9 @@ select {
 
 .hud-top-bar {
   position: absolute;
-  top: 14px;
-  left: 16px;
-  right: 16px;
+  top: 12px;
+  left: 14px;
+  right: 14px;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -299,35 +299,35 @@ select {
 }
 
 .zone-plaque {
-  padding: 9px 15px;
-  background: rgba(12, 15, 20, 0.84);
-  border-left: 3px solid var(--bronze-bright);
-  border-top: 1px solid rgba(139, 105, 60, 0.35);
-  border-right: 1px solid rgba(139, 105, 60, 0.35);
-  border-bottom: 1px solid rgba(139, 105, 60, 0.35);
+  padding: 7px 13px;
+  background: rgba(10, 12, 17, 0.78);
+  border-left: 2px solid var(--bronze-bright);
+  border-top: 1px solid rgba(139, 105, 60, 0.28);
+  border-right: 1px solid rgba(139, 105, 60, 0.28);
+  border-bottom: 1px solid rgba(139, 105, 60, 0.28);
 }
 
 .zone-name {
   font-family: Georgia, 'Times New Roman', serif;
-  font-size: 15px;
+  font-size: 13.5px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #f3e6cf;
+  color: #efe2cb;
 }
 
 .zone-sub {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
 }
 
 .hud-quick-buttons {
   display: flex;
-  gap: 7px;
+  gap: 6px;
   pointer-events: auto;
 }
 
-/* === WORLD INTERACTIVE LABELS & FLOATING DAMAGE === */
+/* === WORLD LABELS & FLOATING DAMAGE === */
 .world-labels-layer {
   position: absolute;
   inset: 0;
@@ -339,44 +339,23 @@ select {
 .loot-label {
   position: absolute;
   transform: translate(-50%, -100%);
-  padding: 4px 10px;
+  padding: 5px 11px;
   background: rgba(10, 12, 16, 0.88);
-  border: 1px solid var(--rarity-normal);
+  border: 1px solid #c98c42;
+  color: #ffe3bc;
+  font-family: Georgia, 'Times New Roman', serif;
   font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
   white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.7);
-  transition: transform 0.08s ease, background 0.1s ease;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.78);
+  transition: transform 0.08s ease, border-color 0.1s ease;
 }
 
 .loot-label:hover {
-  transform: translate(-50%, -106%) scale(1.04);
-  background: rgba(28, 32, 42, 0.96);
-}
-
-.loot-label.rarity-normal {
-  color: var(--rarity-normal);
-  border-color: rgba(200, 194, 184, 0.65);
-}
-
-.loot-label.rarity-magic {
-  color: #8ab4ff;
-  border-color: var(--rarity-magic);
-}
-
-.loot-label.rarity-rare {
-  color: #f7d674;
-  border-color: var(--rarity-rare);
-}
-
-.chest-label {
-  border-color: #d99343;
-  color: #ffe3bc;
-  padding: 6px 12px;
-  font-family: Georgia, 'Times New Roman', serif;
+  transform: translate(-50%, -106%) scale(1.03);
+  border-color: #ffbe6b;
 }
 
 .damage-floater {
@@ -398,51 +377,67 @@ select {
     0 2px 6px rgba(0, 0, 0, 0.98);
 }
 
-/* === PATH OF EXILE 2 BOTTOM GOTHIC HUD DOCK === */
-.poe-bottom-dock {
+/* ==========================================================================
+   PATH OF EXILE 2 AUTHENTIC SPLIT CORNER HUD (LEFT ORB+FLASKS / RIGHT SKILLS+ORB)
+   ========================================================================== */
+
+/* Left Bottom Corner Cluster: Life Orb + Stone Flask Console + Stamina Strip */
+.poe-corner-left {
   position: absolute;
-  bottom: 10px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  bottom: 0;
   display: flex;
   align-items: flex-end;
-  gap: 12px;
-  padding: 8px 16px 6px;
-  background: linear-gradient(180deg, rgba(16, 18, 24, 0.92) 0%, rgba(9, 10, 14, 0.97) 100%);
-  border: 1px solid #6b5231;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 219, 166, 0.16),
-    0 12px 32px rgba(0, 0, 0, 0.88);
   pointer-events: auto;
-  z-index: 20;
+  z-index: 22;
 }
 
-.vital-orb-wrap {
+/* Right Bottom Corner Cluster: 2-Row Skill Console + Dodge Strip + Mana Orb */
+.poe-corner-right {
+  position: absolute;
+  right: 0;
+  bottom: 0;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
+  align-items: flex-end;
+  pointer-events: auto;
+  z-index: 22;
 }
 
-.vital-readout {
-  font-size: 11.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: #e6dccb;
-  text-shadow: 0 1px 4px #000;
+.corner-orb-shell {
+  position: relative;
+  width: 116px;
+  height: 116px;
+  padding: 7px;
+  background: radial-gradient(circle at 50% 50%, #2a241d 0%, #12100e 72%, #08090c 100%);
+  border-top: 2px solid #8a6d43;
+  border-right: 2px solid #6e5534;
+  border-radius: 0 58px 0 0;
+  box-shadow: 0 -4px 22px rgba(0, 0, 0, 0.9);
+}
+
+.poe-corner-right .corner-orb-shell {
+  border-right: none;
+  border-left: 2px solid #6e5534;
+  border-radius: 58px 0 0 0;
 }
 
 .vital-orb {
   position: relative;
-  width: 82px;
-  height: 82px;
+  width: 100px;
+  height: 100px;
   border-radius: 50%;
-  background: radial-gradient(circle at 50% 35%, #1d2029 0%, #090b0f 100%);
-  border: 2px solid #967244;
+  background: radial-gradient(circle at 50% 32%, #1d2029 0%, #07080c 100%);
+  border: 2px solid #9c7948;
   box-shadow:
-    inset 0 0 16px rgba(0, 0, 0, 0.95),
-    0 0 12px rgba(0, 0, 0, 0.8);
+    inset 0 0 20px rgba(0, 0, 0, 0.96),
+    0 0 10px rgba(0, 0, 0, 0.9);
   overflow: hidden;
+}
+
+.vital-orb.hp {
+  box-shadow:
+    inset 0 0 18px rgba(0, 0, 0, 0.95),
+    0 0 10px rgba(120, 210, 235, 0.22); /* Subtle PoE 2 outer arcane rim */
 }
 
 .vital-orb-fill {
@@ -451,183 +446,281 @@ select {
   right: 0;
   bottom: 0;
   height: 100%;
-  transition: height 0.15s ease-out;
+  transition: height 0.14s ease-out;
 }
 
 .vital-orb.hp .vital-orb-fill {
-  background: linear-gradient(180deg, #cf342b 0%, #7d1310 55%, #470808 100%);
-  box-shadow: inset 0 3px 8px rgba(255, 160, 140, 0.45);
+  background: radial-gradient(circle at 42% 28%, #e03c31 0%, #8f1612 58%, #470707 100%);
+  box-shadow: inset 0 3px 10px rgba(255, 175, 155, 0.42);
 }
 
 .vital-orb.mp .vital-orb-fill {
-  background: linear-gradient(180deg, #2e75d4 0%, #163d82 55%, #0b1e47 100%);
-  box-shadow: inset 0 3px 8px rgba(155, 205, 255, 0.45);
+  background: radial-gradient(circle at 42% 28%, #3c88eb 0%, #18448f 58%, #0a1d47 100%);
+  box-shadow: inset 0 3px 10px rgba(170, 215, 255, 0.44);
 }
 
 .vital-orb-gloss {
   position: absolute;
-  top: 7px;
-  left: 12px;
-  width: 26px;
-  height: 16px;
+  top: 9px;
+  left: 15px;
+  width: 32px;
+  height: 19px;
   border-radius: 50%;
   background: radial-gradient(circle, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 75%);
   transform: rotate(-28deg);
   pointer-events: none;
 }
 
-.dock-center {
+.orb-value-tag {
+  position: absolute;
+  top: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #dfd4c1;
+  text-shadow: 0 1px 4px #000, 0 0 6px #000;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Left Stone Console (Flasks + System Mini-Buttons + Stamina Bar) */
+.left-flask-console {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-width: 410px;
+  gap: 5px;
+  padding: 7px 12px 8px 10px;
+  background: linear-gradient(180deg, #1d1f26 0%, #0f1116 100%);
+  border-top: 2px solid #6e5736;
+  border-right: 2px solid #57442a;
+  box-shadow: 4px -4px 18px rgba(0, 0, 0, 0.85);
 }
 
-/* Mini 2-Charge Dodge Bar */
-.dodge-Roll-strip {
+.stamina-bar-track {
+  width: 100%;
+  height: 6px;
+  background: #0d0f14;
+  border: 1px solid #4d422d;
+  overflow: hidden;
+}
+
+.stamina-bar-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #569943 0%, #a8db67 100%);
+  transition: width 0.06s linear;
+}
+
+.stamina-bar-track.exhausted {
+  border-color: #a83c32;
+}
+
+.stamina-bar-track.exhausted .stamina-bar-fill {
+  background: linear-gradient(90deg, #7a241d 0%, #cf4c3e 100%);
+}
+
+.flask-console-body {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.flask-slots-pair {
+  display: flex;
+  gap: 5px;
+}
+
+.poe-flask-slot {
+  position: relative;
+  width: 32px;
+  height: 58px;
+  background: linear-gradient(180deg, #161922 0%, #0c0e13 100%);
+  border: 1px solid #6e5738;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 4px;
+  justify-content: center;
 }
 
-.dodge-caption {
-  font-size: 10.5px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #c7b89e;
+.flask-glass {
+  width: 18px;
+  height: 40px;
+  margin-top: 8px;
+  border: 1px solid rgba(220, 210, 190, 0.42);
+  border-radius: 4px 4px 6px 6px;
+  position: relative;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.5);
 }
 
-.dodge-pips {
+.flask-glass.life::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 78%;
+  background: linear-gradient(180deg, #e03a30 0%, #7a110d 100%);
+}
+
+.flask-glass.mana::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 78%;
+  background: linear-gradient(180deg, #3983e6 0%, #143678 100%);
+}
+
+.console-aux-col {
   display: flex;
-  gap: 6px;
-  flex: 1;
-  max-width: 210px;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.console-sys-row {
+  display: flex;
+  gap: 4px;
+}
+
+.sys-mini-btn {
+  width: 28px;
+  height: 22px;
+  background: #232630;
+  border: 1px solid #6b5537;
+  color: #dfd2bc;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sys-mini-btn:hover {
+  border-color: var(--bronze-bright);
+  color: #fff;
+}
+
+.charm-slots-row {
+  display: flex;
+  gap: 4px;
+}
+
+.charm-socket {
+  width: 28px;
+  height: 30px;
+  background: #12141b;
+  border: 1px solid #4a3c29;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(180, 165, 140, 0.3);
+  font-size: 11px;
+}
+
+/* Right Stone Console (2-Row Skill Grid + Pure Label-Free 2-Charge Dodge Bar) */
+.right-skill-console {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px 8px 12px;
+  background: linear-gradient(180deg, #1d1f26 0%, #0f1116 100%);
+  border-top: 2px solid #6e5736;
+  border-left: 2px solid #57442a;
+  box-shadow: -4px -4px 18px rgba(0, 0, 0, 0.85);
+}
+
+/* Pure Label-Free 2-Pip Dodge Roll Strip */
+.dodge-pips-clean {
+  display: flex;
+  gap: 5px;
+  width: 100%;
 }
 
 .dodge-pip {
   position: relative;
   flex: 1;
-  height: 8px;
-  background: #14171f;
-  border: 1px solid #59462c;
+  height: 6px;
+  background: #0d0f14;
+  border: 1px solid #5c482d;
   overflow: hidden;
 }
 
 .dodge-pip-fill {
   height: 100%;
   width: 100%;
-  background: linear-gradient(90deg, #c97a2b 0%, #ffc46b 100%);
-  box-shadow: 0 0 8px rgba(255, 174, 72, 0.55);
+  background: linear-gradient(90deg, #c97a2b 0%, #ffd07b 100%);
+  box-shadow: 0 0 6px rgba(255, 180, 78, 0.5);
 }
 
 .dodge-pip.recharging .dodge-pip-fill {
-  background: linear-gradient(90deg, #6e4a24 0%, #b87b35 100%);
+  background: linear-gradient(90deg, #5e3f1f 0%, #a36d31 100%);
   box-shadow: none;
 }
 
-/* Flasks + Skill Slots Row */
-.dock-slots-row {
+.skill-rows-stack {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.flask-group,
-.skill-group {
+.skill-row {
   display: flex;
-  align-items: center;
-  gap: 5px;
+  justify-content: flex-end;
+  gap: 4px;
 }
 
-.flask-slot {
+.poe-skill-slot {
   position: relative;
-  width: 34px;
-  height: 46px;
-  background: linear-gradient(180deg, #1b1f2a 0%, #101218 100%);
-  border: 1px solid #6b5435;
+  width: 38px;
+  height: 38px;
+  background: linear-gradient(180deg, #1e222e 0%, #101219 100%);
+  border: 1px solid #695235;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 17px;
+  color: #efe2cb;
 }
 
-.flask-slot.life::after {
-  content: '';
-  position: absolute;
-  inset: auto 4px 4px 4px;
-  height: 55%;
-  background: rgba(196, 43, 35, 0.45);
-}
-
-.flask-slot.mana::after {
-  content: '';
-  position: absolute;
-  inset: auto 4px 4px 4px;
-  height: 55%;
-  background: rgba(45, 112, 212, 0.45);
-}
-
-.skill-slot {
-  position: relative;
-  width: 46px;
-  height: 46px;
-  background: linear-gradient(180deg, #212532 0%, #12151d 100%);
-  border: 1px solid #755b39;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 20px;
-  color: #f0e4ce;
-}
-
-.skill-slot.active-lmb {
+.poe-skill-slot.primary-lmb {
   border-color: var(--bronze-bright);
-  box-shadow: inset 0 0 12px rgba(255, 155, 60, 0.22);
+  box-shadow: inset 0 0 10px rgba(255, 155, 60, 0.22);
 }
 
-.skill-slot.bag-btn {
+.poe-skill-slot.utility-btn {
   cursor: pointer;
-  background: linear-gradient(180deg, #2d241b 0%, #191410 100%);
+  width: 32px;
+  background: #191c25;
+  font-size: 13px;
 }
 
-.skill-slot.bag-btn:hover {
-  border-color: #ffbe73;
+.poe-skill-slot.utility-btn:hover {
+  border-color: var(--bronze-bright);
 }
 
 .slot-bind {
   position: absolute;
-  top: 2px;
-  left: 3px;
-  font-size: 9.5px;
+  bottom: 1px;
+  right: 3px;
+  font-size: 8.5px;
   font-weight: 700;
-  color: #cbbba2;
+  color: #b8a88f;
   text-shadow: 0 1px 2px #000;
 }
 
-/* PoE 2 Segmented XP Bar */
-.xp-bar-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.xp-level-tag {
-  font-size: 10.5px;
-  color: var(--bronze-bright);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.xp-bar-track {
-  position: relative;
-  flex: 1;
-  height: 6px;
-  background: #101218;
-  border: 1px solid #4d3d28;
-  overflow: hidden;
+/* Slender Full-Edge Bottom XP Strip between Corner Consoles */
+.poe-edge-xp {
+  position: absolute;
+  bottom: 0;
+  left: 274px;
+  right: 334px;
+  height: 5px;
+  background: #0b0d12;
+  border-top: 1px solid #473926;
+  z-index: 21;
+  pointer-events: auto;
 }
 
 .xp-bar-fill {
@@ -643,26 +736,42 @@ select {
     90deg,
     transparent 0,
     transparent calc(10% - 1px),
-    rgba(0, 0, 0, 0.75) calc(10% - 1px),
-    rgba(0, 0, 0, 0.75) 10%
+    rgba(0, 0, 0, 0.8) calc(10% - 1px),
+    rgba(0, 0, 0, 0.8) 10%
   );
 }
 
-/* === PATH OF EXILE 2 RIGHT-SIDE INVENTORY PANEL [I] === */
+/* ==========================================================================
+   LEFT CHEST STASH WINDOW & RIGHT POE 2 INVENTORY WINDOW + MULTI-CELL HIGHLIGHT
+   ========================================================================== */
+
+.poe-chest-drawer {
+  position: absolute;
+  top: 56px;
+  left: 16px;
+  width: 316px;
+  padding: 15px 18px 18px;
+  background: linear-gradient(180deg, rgba(19, 21, 28, 0.97) 0%, rgba(12, 13, 18, 0.98) 100%);
+  border: 1px solid #916e3f;
+  box-shadow: 12px 18px 48px rgba(0, 0, 0, 0.88);
+  pointer-events: auto;
+  z-index: 28;
+}
+
 .poe-inventory-drawer {
   position: absolute;
   top: 56px;
   right: 16px;
   width: 454px;
-  max-height: calc(100vh - 134px);
+  max-height: calc(100vh - 182px);
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 16px 18px 18px;
+  padding: 15px 18px 18px;
   background: linear-gradient(180deg, rgba(19, 21, 28, 0.97) 0%, rgba(12, 13, 18, 0.98) 100%);
   border: 1px solid #916e3f;
   box-shadow: -12px 18px 48px rgba(0, 0, 0, 0.88);
   pointer-events: auto;
-  z-index: 26;
+  z-index: 28;
 }
 
 .inv-header {
@@ -676,8 +785,8 @@ select {
 
 .inv-title {
   font-family: Georgia, 'Times New Roman', serif;
-  font-size: 18px;
-  letter-spacing: 0.1em;
+  font-size: 17px;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
   color: #f2e4cc;
 }
@@ -686,11 +795,11 @@ select {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
-  padding: 7px 8px;
-  margin-bottom: 12px;
+  padding: 6px 8px;
+  margin-bottom: 10px;
   background: rgba(9, 11, 15, 0.72);
   border: 1px solid rgba(139, 105, 60, 0.3);
-  font-size: 11.5px;
+  font-size: 11px;
   text-align: center;
 }
 
@@ -698,14 +807,13 @@ select {
   display: block;
   font-weight: 700;
   color: #f4e3c3;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
-/* Paperdoll Equipment Slots */
 .paperdoll-stage {
   position: relative;
-  height: 286px;
-  margin-bottom: 12px;
+  height: 274px;
+  margin-bottom: 10px;
   background: radial-gradient(circle at 50% 48%, rgba(46, 36, 26, 0.34) 0%, rgba(10, 12, 16, 0.82) 78%);
   border: 1px solid rgba(139, 105, 60, 0.38);
 }
@@ -740,13 +848,22 @@ select {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease;
+  transition: border-color 0.1s ease, background 0.1s ease;
 }
 
-.eq-slot:hover,
-.eq-slot.drag-over {
+.eq-slot:hover {
   border-color: var(--bronze-bright);
-  background: rgba(40, 32, 23, 0.85);
+}
+
+.eq-slot.slot-valid-target {
+  border-color: #65d678;
+  background: rgba(42, 92, 52, 0.42);
+  box-shadow: inset 0 0 12px rgba(101, 214, 120, 0.35);
+}
+
+.eq-slot.slot-invalid-target {
+  border-color: #d94c43;
+  background: rgba(105, 32, 28, 0.42);
 }
 
 .eq-slot.filled {
@@ -755,16 +872,16 @@ select {
 }
 
 .eq-slot-placeholder {
-  font-size: 10px;
+  font-size: 9.5px;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: rgba(168, 154, 134, 0.42);
   text-align: center;
   padding: 2px;
 }
 
 .eq-item-glyph {
-  font-size: 24px;
+  font-size: 23px;
 }
 
 .eq-item-short {
@@ -772,11 +889,10 @@ select {
   color: #e8dcc8;
   text-align: center;
   padding: 0 3px;
-  margin-top: 3px;
-  line-height: 1.15;
+  margin-top: 2px;
+  line-height: 1.1;
 }
 
-/* PoE 2 12x5 Grid */
 .bag-grid-label {
   display: flex;
   justify-content: space-between;
@@ -785,15 +901,25 @@ select {
   margin-bottom: 5px;
 }
 
-.poe-bag-grid {
+.spatial-grid {
   position: relative;
-  width: 408px; /* 12 * 34px */
-  height: 170px; /* 5 * 34px */
   background: #0c0e13;
   border: 1px solid #735938;
   display: grid;
+}
+
+.poe-bag-grid {
+  width: 408px; /* 12 * 34px */
+  height: 170px; /* 5 * 34px */
   grid-template-columns: repeat(12, 34px);
   grid-template-rows: repeat(5, 34px);
+}
+
+.poe-chest-grid {
+  width: 272px; /* 8 * 34px */
+  height: 204px; /* 6 * 34px */
+  grid-template-columns: repeat(8, 34px);
+  grid-template-rows: repeat(6, 34px);
 }
 
 .bag-cell {
@@ -801,10 +927,18 @@ select {
   height: 34px;
   border-right: 1px solid rgba(120, 100, 72, 0.22);
   border-bottom: 1px solid rgba(120, 100, 72, 0.22);
+  transition: background-color 0.05s ease;
 }
 
-.bag-cell.drag-over {
-  background: rgba(212, 164, 90, 0.24);
+/* Multi-cell footprint highlights across ALL w x h cells of the held item! */
+.bag-cell.footprint-valid {
+  background: rgba(74, 189, 98, 0.36) !important;
+  box-shadow: inset 0 0 0 1px rgba(126, 235, 148, 0.72);
+}
+
+.bag-cell.footprint-invalid {
+  background: rgba(204, 59, 51, 0.4) !important;
+  box-shadow: inset 0 0 0 1px rgba(242, 102, 94, 0.75);
 }
 
 .bag-item-card {
@@ -818,11 +952,15 @@ select {
   cursor: grab;
   z-index: 4;
   padding: 2px;
-  transition: filter 0.1s ease;
 }
 
 .bag-item-card:hover {
-  filter: brightness(1.18);
+  filter: brightness(1.16);
+}
+
+.bag-item-card.being-held {
+  opacity: 0.28;
+  pointer-events: none;
 }
 
 .bag-item-card.rarity-magic {
@@ -835,7 +973,21 @@ select {
   background: linear-gradient(180deg, rgba(58, 46, 22, 0.94) 0%, rgba(28, 22, 12, 0.96) 100%);
 }
 
-/* PoE Floating Item Tooltip */
+/* Floating Cursor Ghost when holding/dragging an item */
+.held-item-ghost {
+  position: fixed;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(26, 31, 42, 0.86);
+  border: 1px solid var(--bronze-bright);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  z-index: 98;
+  transform: translate(-50%, -50%);
+}
+
+/* PoE Item Tooltip */
 .poe-tooltip {
   position: fixed;
   width: 286px;
@@ -843,7 +995,7 @@ select {
   border: 1px solid #967546;
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.92);
   pointer-events: none;
-  z-index: 90;
+  z-index: 95;
   text-align: center;
 }
 
@@ -901,20 +1053,20 @@ select {
   color: #7e8796;
 }
 
-/* === VISUAL LAB INSPECTOR (TAB) === */
+/* === VISUAL LAB INSPECTOR & F3 DEBUG === */
 .inspector-drawer {
   position: absolute;
   top: 56px;
   left: 16px;
-  width: 320px;
-  max-height: calc(100vh - 170px);
+  width: 316px;
+  max-height: calc(100vh - 185px);
   overflow-y: auto;
   padding: 15px 17px;
-  background: rgba(15, 18, 25, 0.93);
+  background: rgba(15, 18, 25, 0.94);
   border: 1px solid var(--bronze-border);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.75);
   pointer-events: auto;
-  z-index: 25;
+  z-index: 29;
 }
 
 .segmented-group {
@@ -941,9 +1093,10 @@ select {
 
 .debug-overlay {
   position: absolute;
-  top: 112px;
-  left: 16px;
-  width: min(430px, 88vw);
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, 88vw);
   padding: 10px 13px;
   background: rgba(8, 10, 14, 0.9);
   border: 1px solid #465366;
@@ -952,12 +1105,12 @@ select {
   line-height: 1.45;
   color: #bfd4eb;
   pointer-events: auto;
-  z-index: 22;
+  z-index: 24;
 }
 
 .debug-log-list {
   margin-top: 7px;
-  max-height: 100px;
+  max-height: 92px;
   overflow-y: auto;
   border-top: 1px solid rgba(120, 145, 175, 0.25);
   padding-top: 5px;

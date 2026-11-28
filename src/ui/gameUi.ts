@@ -4,13 +4,17 @@ import {
   ShadowQuality,
   createDefaultSettings,
 } from '../core/config/settings';
-import { InventorySystem, ItemInstance } from '../core/inventory/inventorySystem';
+import {
+  ItemInstance,
+  SpatialItemGrid,
+} from '../core/inventory/inventorySystem';
 import {
   EquipmentSlotId,
   ItemAudioMaterial,
   STARTER_CHEST_LOOT_IDS,
 } from '../core/items/itemDefinitions';
 import { DiagnosticLogger } from '../core/logging/logger';
+import { clamp } from '../core/math/vec2';
 import { AppStateMachine } from '../core/state/appStateMachine';
 import { PolygonWorld } from '../core/world/polygonWorld';
 import { ScreenProjection } from '../render/pipeline/worldRenderer';
@@ -22,8 +26,8 @@ export interface UiCallbacks {
   onQuitGame: () => void;
   onUiSound: (heavy?: boolean) => void;
   onEquipAudio: (material: ItemAudioMaterial, equipping: boolean) => void;
-  onOpenChestClicked: () => void;
-  onLootDropClicked: (dropId: string) => void;
+  onChestLabelClicked: () => void;
+  onChestClosedByUi: () => void;
 }
 
 interface FloatingDamageEntry {
@@ -44,21 +48,37 @@ interface PaperdollSlotSpec {
   height: number;
 }
 
+type ItemSourceRef =
+  | { kind: 'bag'; col: number; row: number }
+  | { kind: 'chest'; col: number; row: number }
+  | { kind: 'equip'; slot: EquipmentSlotId };
+
+interface ActiveHeldItem {
+  item: ItemInstance;
+  origin: ItemSourceRef;
+  startX: number;
+  startY: number;
+  movedEnoughForDrag: boolean;
+  stickyClickMode: boolean;
+}
+
+const CELL_PX = 34;
+
 const PAPERDOLL_SLOTS: readonly PaperdollSlotSpec[] = [
-  { slot: 'mainHand', label: 'Оружие I', left: 26, top: 44, width: 68, height: 112 },
-  { slot: 'gloves', label: 'Перчатки', left: 26, top: 168, width: 68, height: 68 },
-  { slot: 'ringLeft', label: 'Кольцо', left: 108, top: 192, width: 44, height: 44 },
+  { slot: 'mainHand', label: 'Оружие I', left: 26, top: 42, width: 68, height: 108 },
+  { slot: 'gloves', label: 'Перчатки', left: 26, top: 162, width: 68, height: 66 },
+  { slot: 'ringLeft', label: 'Кольцо', left: 108, top: 184, width: 44, height: 44 },
 
-  { slot: 'helm', label: 'Шлем', left: 168, top: 14, width: 70, height: 68 },
-  { slot: 'chest', label: 'Броня', left: 164, top: 90, width: 78, height: 104 },
-  { slot: 'belt', label: 'Пояс', left: 164, top: 202, width: 78, height: 40 },
+  { slot: 'helm', label: 'Шлем', left: 168, top: 12, width: 70, height: 66 },
+  { slot: 'chest', label: 'Броня', left: 164, top: 86, width: 78, height: 100 },
+  { slot: 'belt', label: 'Пояс', left: 164, top: 194, width: 78, height: 40 },
 
-  { slot: 'amulet', label: 'Амулет', left: 254, top: 52, width: 44, height: 44 },
-  { slot: 'ringRight', label: 'Кольцо', left: 254, top: 192, width: 44, height: 44 },
+  { slot: 'amulet', label: 'Амулет', left: 254, top: 48, width: 44, height: 44 },
+  { slot: 'ringRight', label: 'Кольцо', left: 254, top: 184, width: 44, height: 44 },
 
-  { slot: 'cloak', label: 'Накидка', left: 314, top: 26, width: 68, height: 96 },
-  { slot: 'offHand', label: 'Лев. рука', left: 314, top: 130, width: 68, height: 68 },
-  { slot: 'boots', label: 'Сапоги', left: 314, top: 206, width: 68, height: 68 },
+  { slot: 'cloak', label: 'Накидка', left: 314, top: 24, width: 68, height: 92 },
+  { slot: 'offHand', label: 'Лев. рука', left: 314, top: 124, width: 68, height: 66 },
+  { slot: 'boots', label: 'Сапоги', left: 314, top: 198, width: 68, height: 66 },
 ];
 
 export class GameUiController {
@@ -66,6 +86,7 @@ export class GameUiController {
   private settings: GameSettings;
   private inventoryOpen = false;
   private lastRenderedInvVersion = -1;
+  private lastChestOpenState = false;
 
   private mainMenuEl!: HTMLElement;
   private storyModalEl!: HTMLElement;
@@ -73,30 +94,34 @@ export class GameUiController {
   private settingsModalEl!: HTMLElement;
   private polygonHudEl!: HTMLElement;
   private inspectorEl!: HTMLElement;
+  private chestDrawerEl!: HTMLElement;
+  private chestGridEl!: HTMLElement;
   private inventoryDrawerEl!: HTMLElement;
   private paperdollStageEl!: HTMLElement;
   private bagGridEl!: HTMLElement;
   private invStatsStripEl!: HTMLElement;
   private tooltipEl!: HTMLElement;
+  private heldGhostEl!: HTMLElement;
   private worldLabelsEl!: HTMLElement;
   private debugOverlayEl!: HTMLElement;
   private debugStatsEl!: HTMLElement;
   private debugLogsEl!: HTMLElement;
 
-  // PoE 2 Bottom HUD refs
+  // PoE 2 Split Corner HUD refs
   private hpOrbFillEl!: HTMLElement;
   private hpReadoutEl!: HTMLElement;
   private mpOrbFillEl!: HTMLElement;
   private mpReadoutEl!: HTMLElement;
+  private staminaTrackEl!: HTMLElement;
+  private staminaFillEl!: HTMLElement;
   private xpFillEl!: HTMLElement;
   private lmbSlotGlyphEl!: HTMLElement;
   private dodgePipsContainerEl!: HTMLElement;
 
   private readonly damageFloaters: FloatingDamageEntry[] = [];
-  private draggedPayload:
-    | { from: 'bag'; instanceId: string }
-    | { from: 'equip'; slot: EquipmentSlotId }
-    | null = null;
+  private heldState: ActiveHeldItem | null = null;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
 
   constructor(
     container: HTMLElement,
@@ -109,6 +134,7 @@ export class GameUiController {
     this.root = container;
     this.settings = structuredClone(initialSettings);
     this.buildDom();
+    this.bindGlobalPointerDrag();
     this.bindStateEvents();
     this.syncVisibility();
   }
@@ -117,25 +143,54 @@ export class GameUiController {
     return this.inventoryOpen;
   }
 
+  public hasActiveHeldItem(): boolean {
+    return this.heldState !== null;
+  }
+
+  public cancelHeldItem(): void {
+    if (!this.heldState) return;
+    this.heldState = null;
+    this.heldGhostEl.classList.add('hidden');
+    this.clearAllFootprintHighlights();
+    this.renderInventoryAndChest(true);
+  }
+
   public toggleInventory(): boolean {
     this.inventoryOpen = !this.inventoryOpen;
-    this.hideTooltip();
+    if (!this.inventoryOpen) {
+      this.cancelHeldItem();
+      this.hideTooltip();
+    }
     this.syncVisibility();
-    this.renderInventoryContents(true);
+    this.renderInventoryAndChest(true);
     return this.inventoryOpen;
   }
 
   public setInventoryOpen(open: boolean): void {
     this.inventoryOpen = open;
-    if (!open) this.hideTooltip();
+    if (!open) {
+      this.cancelHeldItem();
+      this.hideTooltip();
+    }
     this.syncVisibility();
-    if (open) this.renderInventoryContents(true);
+    if (open) this.renderInventoryAndChest(true);
+  }
+
+  public onWorldChestOpened(): void {
+    // Opening the chest automatically opens Player Inventory on the right (PoE Stash UX!)
+    if (this.stateMachine.isPolygonInspectorOpen()) {
+      this.stateMachine.setPolygonInspectorOpen(false);
+    }
+    this.inventoryOpen = true;
+    this.syncVisibility();
+    this.renderInventoryAndChest(true);
   }
 
   public bindWorld(world: PolygonWorld): void {
+    this.cancelHeldItem();
     this.world = world;
     this.lastRenderedInvVersion = -1;
-    this.renderInventoryContents(true);
+    this.renderInventoryAndChest(true);
     this.refreshInspectorState();
   }
 
@@ -182,7 +237,7 @@ export class GameUiController {
         </nav>
 
         <div class="menu-footer">
-          Версия 0.2.0 (Milestone 2) &bull; Инвентарь PoE 2, Боёвка ЛКМ, Сундук и 2-зарядный Перекат
+          Версия 0.2.1 &bull; Разведённый HUD PoE 2, Сундук со слотами, Стамина спринта и Боёвка
         </div>
       </section>
 
@@ -193,10 +248,6 @@ export class GameUiController {
           <p class="panel-desc">
             Сюжетная кампания и уникальные классы участников Discord-сервера строятся поверх текущего
             боевого и ролевого ядра.
-          </p>
-          <p class="panel-desc">
-            Загляните на <strong>Тест-полигон</strong>: откройте стартовый сундук, примерьте снаряжение в
-            инвентаре <strong>[I]</strong>, протестируйте деревянный меч на <strong>ЛКМ</strong> и двойной перекат на <strong>Пробел</strong>!
           </p>
           <div class="panel-actions">
             <button id="btn-story-back" class="small-btn">Назад в меню</button>
@@ -211,16 +262,14 @@ export class GameUiController {
 
         <div class="hud-top-bar">
           <div class="zone-plaque">
-            <div class="zone-name">Тест-полигон: Святилище Руин</div>
+            <div class="zone-name">Святилище Руин</div>
             <div class="zone-sub">
-              WASD: Бег &bull; ЛКМ: Удар &bull; Space: Перекат &bull; F: Сундук/Лут &bull; I: Инвентарь
+              WASD: Шаг &bull; Shift: Спринт &bull; ЛКМ: Удар &bull; Space: Перекат &bull; F: Сундук &bull; I: Инвентарь
             </div>
           </div>
           <div class="hud-quick-buttons">
-            <button id="btn-hud-inventory" class="small-btn primary">Инвентарь [I]</button>
             <button id="btn-hud-inspector" class="small-btn">Визуал [Tab]</button>
             <button id="btn-hud-debug" class="small-btn">Лог [F3]</button>
-            <button id="btn-hud-pause" class="small-btn">Меню [Esc]</button>
           </div>
         </div>
 
@@ -267,13 +316,13 @@ export class GameUiController {
             </div>
           </div>
 
-          <div class="settings-section-title">Проверка Idle-анимаций и Шмота</div>
+          <div class="settings-section-title">Проверка Эмоций и Экипировки</div>
           <div style="display: flex; gap: 6px; margin-bottom: 6px;">
             <button id="btn-fidget-butt" class="small-btn" style="flex: 1; font-size: 11px;">Почесаться</button>
             <button id="btn-fidget-hand" class="small-btn" style="flex: 1; font-size: 11px;">Осмотреть руку</button>
           </div>
           <button id="btn-quick-equip-all" class="small-btn primary" style="width: 100%; margin-bottom: 6px;">
-            Выдать и надеть весь сет сразу
+            Надеть полный сет сразу
           </button>
 
           <div class="settings-section-title">Камера и Сцена</div>
@@ -291,27 +340,45 @@ export class GameUiController {
           </div>
         </aside>
 
-        <!-- PATH OF EXILE 2 RIGHT-SIDE INVENTORY PANEL [I] -->
+        <!-- LEFT INTERACTIVE SUPPLY CHEST WINDOW (8x6 SLOTS) -->
+        <aside id="poe-chest-drawer" class="poe-chest-drawer hidden">
+          <div class="inv-header">
+            <span class="inv-title">Сундук Безднаря</span>
+            <button id="btn-chest-close" class="small-btn" style="padding: 3px 9px;">✕</button>
+          </div>
+          <div class="bag-grid-label">
+            <span>Ячейки (8 &times; 6)</span>
+            <span>Перетащите или ПКМ</span>
+          </div>
+          <div id="poe-chest-grid" class="spatial-grid poe-chest-grid"></div>
+          <div style="margin-top: 10px; display: flex; justify-content: space-between; gap: 8px;">
+            <button id="btn-chest-take-all" class="small-btn primary" style="width: 100%;">
+              Забрать всё в рюкзак
+            </button>
+          </div>
+        </aside>
+
+        <!-- RIGHT PATH OF EXILE 2 INVENTORY PANEL [I] -->
         <aside id="poe-inventory" class="poe-inventory-drawer hidden">
           <div class="inv-header">
-            <span class="inv-title">Инвентарь Попаданца</span>
-            <button id="btn-inv-close" class="small-btn" style="padding: 4px 10px;">✕</button>
+            <span class="inv-title">Инвентарь</span>
+            <button id="btn-inv-close" class="small-btn" style="padding: 3px 9px;">✕</button>
           </div>
 
           <div id="inv-stats-strip" class="inv-stats-strip"></div>
 
           <div id="paperdoll-stage" class="paperdoll-stage">
             <div class="weapon-set-tabs">
-              <span class="ws-tab">Набор I</span>
-              <span class="ws-tab locked">Набор II</span>
+              <span class="ws-tab">I</span>
+              <span class="ws-tab locked">II</span>
             </div>
           </div>
 
           <div class="bag-grid-label">
             <span>Рюкзак (12 &times; 5)</span>
-            <span>Клик / ПКМ — надеть или снять</span>
+            <span>Перетащите / ПКМ</span>
           </div>
-          <div id="poe-bag-grid" class="poe-bag-grid"></div>
+          <div id="poe-bag-grid" class="spatial-grid poe-bag-grid"></div>
         </aside>
 
         <!-- DIAGNOSTICS OVERLAY [F3] -->
@@ -320,54 +387,84 @@ export class GameUiController {
           <div id="debug-logs" class="debug-log-list"></div>
         </div>
 
-        <!-- PATH OF EXILE 2 BOTTOM GOTHIC HUD DOCK -->
-        <div class="poe-bottom-dock">
-          <div class="vital-orb-wrap">
-            <div id="orb-hp-text" class="vital-readout">100 / 100</div>
+        <!-- ===============================================================
+             PATH OF EXILE 2 SPLIT CORNER HUD
+             =============================================================== -->
+
+        <!-- 1. BOTTOM-LEFT: LIFE ORB + FLASKS + SPRINT STAMINA BAR -->
+        <div class="poe-corner-left">
+          <div class="corner-orb-shell">
+            <div id="orb-hp-text" class="orb-value-tag">100 / 100</div>
             <div class="vital-orb hp">
               <div id="orb-hp-fill" class="vital-orb-fill"></div>
               <div class="vital-orb-gloss"></div>
             </div>
           </div>
 
-          <div class="dock-center">
-            <div class="dodge-Roll-strip">
-              <span class="dodge-caption">Перекат [Space]</span>
-              <div id="dodge-pips" class="dodge-pips"></div>
+          <div class="left-flask-console">
+            <div id="stamina-track" class="stamina-bar-track" title="Выносливость спринта [Shift]">
+              <div id="stamina-fill" class="stamina-bar-fill"></div>
             </div>
 
-            <div class="dock-slots-row">
-              <div class="flask-group">
-                <div class="flask-slot life" title="Фляга Жизни"><span class="slot-bind">1</span>🧪</div>
-                <div class="flask-slot mana" title="Фляга Маны"><span class="slot-bind">2</span>🧪</div>
+            <div class="flask-console-body">
+              <div class="flask-slots-pair">
+                <div class="poe-flask-slot" title="Фляга Жизни [1]">
+                  <span class="slot-bind">1</span>
+                  <div class="flask-glass life"></div>
+                </div>
+                <div class="poe-flask-slot" title="Фляга Маны [2]">
+                  <span class="slot-bind">2</span>
+                  <div class="flask-glass mana"></div>
+                </div>
               </div>
 
-              <div class="skill-group">
-                <div class="skill-slot active-lmb" title="Основная атака (ЛКМ)">
-                  <span class="slot-bind">ЛКМ</span>
+              <div class="console-aux-col">
+                <div class="console-sys-row">
+                  <button id="btn-corner-menu" class="sys-mini-btn" title="Меню [Esc]">☰</button>
+                  <button id="btn-corner-bag" class="sys-mini-btn" title="Инвентарь [I]">🎒</button>
+                </div>
+                <div class="charm-slots-row">
+                  <div class="charm-socket" title="Оберег">◇</div>
+                  <div class="charm-socket" title="Оберег">◇</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. SLENDER BOTTOM-EDGE XP BAR -->
+        <div class="poe-edge-xp" title="Опыт персонажа (Уровень 1)">
+          <div id="xp-bar-fill" class="xp-bar-fill"></div>
+          <div class="xp-bar-notches"></div>
+        </div>
+
+        <!-- 3. BOTTOM-RIGHT: 2-ROW SKILL CONSOLE + CLEAN 2-PIP DODGE BAR + MANA ORB -->
+        <div class="poe-corner-right">
+          <div class="right-skill-console">
+            <div id="dodge-pips" class="dodge-pips-clean" title="Заряды переката [Пробел]"></div>
+
+            <div class="skill-rows-stack">
+              <div class="skill-row">
+                <button id="btn-skill-inspect" class="poe-skill-slot utility-btn" title="Лаборатория визуала [Tab]">⚙</button>
+                <div class="poe-skill-slot primary-lmb" title="Основная атака [ЛКМ]">
                   <span id="lmb-skill-glyph">✊</span>
+                  <span class="slot-bind">ЛКМ</span>
                 </div>
-                <div class="skill-slot" title="Вторичное умение (ПКМ)"><span class="slot-bind">ПКМ</span>·</div>
-                <div class="skill-slot" title="Умение Q"><span class="slot-bind">Q</span>·</div>
-                <div class="skill-slot" title="Умение E"><span class="slot-bind">E</span>·</div>
-                <div class="skill-slot" title="Умение R"><span class="slot-bind">R</span>·</div>
-                <div id="btn-dock-bag" class="skill-slot bag-btn" title="Инвентарь [I]">
-                  <span class="slot-bind">I</span>🎒
-                </div>
+                <div class="poe-skill-slot" title="Слот СКМ"><span class="slot-bind">СКМ</span></div>
+                <div class="poe-skill-slot" title="Слот ПКМ"><span class="slot-bind">ПКМ</span></div>
               </div>
-            </div>
-
-            <div class="xp-bar-wrap">
-              <span class="xp-level-tag">Ур. 1</span>
-              <div class="xp-bar-track">
-                <div id="xp-bar-fill" class="xp-bar-fill"></div>
-                <div class="xp-bar-notches"></div>
+              <div class="skill-row">
+                <div class="poe-skill-slot"><span class="slot-bind">Q</span></div>
+                <div class="poe-skill-slot"><span class="slot-bind">E</span></div>
+                <div class="poe-skill-slot"><span class="slot-bind">R</span></div>
+                <div class="poe-skill-slot"><span class="slot-bind">T</span></div>
+                <div class="poe-skill-slot"><span class="slot-bind">V</span></div>
               </div>
             </div>
           </div>
 
-          <div class="vital-orb-wrap">
-            <div id="orb-mp-text" class="vital-readout">50 / 50</div>
+          <div class="corner-orb-shell">
+            <div id="orb-mp-text" class="orb-value-tag">50 / 50</div>
             <div class="vital-orb mp">
               <div id="orb-mp-fill" class="vital-orb-fill"></div>
               <div class="vital-orb-gloss"></div>
@@ -376,7 +473,8 @@ export class GameUiController {
         </div>
       </section>
 
-      <!-- FLOATING POE ITEM TOOLTIP -->
+      <!-- FLOATING CURSOR ITEM GHOST & POE TOOLTIP -->
+      <div id="held-item-ghost" class="held-item-ghost hidden"></div>
       <div id="poe-tooltip" class="poe-tooltip hidden"></div>
 
       <!-- PAUSE MODAL -->
@@ -466,17 +564,27 @@ export class GameUiController {
       </section>
     `;
 
+    // Prevent Spacebar from accidentally triggering focused HUD buttons!
+    this.root.addEventListener('click', () => {
+      if (document.activeElement instanceof HTMLButtonElement) {
+        document.activeElement.blur();
+      }
+    });
+
     this.mainMenuEl = this.q('#screen-main-menu');
     this.storyModalEl = this.q('#modal-story');
     this.pauseModalEl = this.q('#modal-pause');
     this.settingsModalEl = this.q('#modal-settings');
     this.polygonHudEl = this.q('#hud-polygon');
     this.inspectorEl = this.q('#polygon-inspector');
+    this.chestDrawerEl = this.q('#poe-chest-drawer');
+    this.chestGridEl = this.q('#poe-chest-grid');
     this.inventoryDrawerEl = this.q('#poe-inventory');
     this.paperdollStageEl = this.q('#paperdoll-stage');
     this.bagGridEl = this.q('#poe-bag-grid');
     this.invStatsStripEl = this.q('#inv-stats-strip');
     this.tooltipEl = this.q('#poe-tooltip');
+    this.heldGhostEl = this.q('#held-item-ghost');
     this.worldLabelsEl = this.q('#world-labels');
     this.debugOverlayEl = this.q('#debug-overlay');
     this.debugStatsEl = this.q('#debug-stats');
@@ -486,6 +594,8 @@ export class GameUiController {
     this.hpReadoutEl = this.q('#orb-hp-text');
     this.mpOrbFillEl = this.q('#orb-mp-fill');
     this.mpReadoutEl = this.q('#orb-mp-text');
+    this.staminaTrackEl = this.q('#stamina-track');
+    this.staminaFillEl = this.q('#stamina-fill');
     this.xpFillEl = this.q('#xp-bar-fill');
     this.lmbSlotGlyphEl = this.q('#lmb-skill-glyph');
     this.dodgePipsContainerEl = this.q('#dodge-pips');
@@ -494,10 +604,10 @@ export class GameUiController {
     this.wirePauseAndStory();
     this.wireSettingsModal();
     this.wirePolygonInspector();
-    this.wireInventoryButtons();
+    this.wireInventoryAndChestButtons();
     this.refreshSettingsControls();
     this.refreshInspectorState();
-    this.renderInventoryContents(true);
+    this.renderInventoryAndChest(true);
   }
 
   private q<T extends HTMLElement>(selector: string): T {
@@ -539,13 +649,25 @@ export class GameUiController {
       this.stateMachine.transitionTo('TEST_POLYGON');
     });
 
-    this.q('#btn-hud-pause').addEventListener('click', () => {
+    this.q('#btn-corner-menu').addEventListener('click', () => {
       this.callbacks.onUiSound();
       this.stateMachine.transitionTo('PAUSED');
     });
 
     this.q('#btn-hud-inspector').addEventListener('click', () => {
       this.callbacks.onUiSound();
+      if (this.world.chest.isOpen) {
+        this.world.closeChest();
+      }
+      this.stateMachine.togglePolygonInspector();
+      this.syncVisibility();
+    });
+
+    this.q('#btn-skill-inspect').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      if (this.world.chest.isOpen) {
+        this.world.closeChest();
+      }
       this.stateMachine.togglePolygonInspector();
       this.syncVisibility();
     });
@@ -569,6 +691,7 @@ export class GameUiController {
     this.q('#btn-pause-mainmenu').addEventListener('click', () => {
       this.callbacks.onUiSound();
       this.setInventoryOpen(false);
+      this.world.closeChest();
       this.stateMachine.transitionTo('MAIN_MENU');
     });
 
@@ -578,13 +701,8 @@ export class GameUiController {
     });
   }
 
-  private wireInventoryButtons(): void {
-    this.q('#btn-hud-inventory').addEventListener('click', () => {
-      this.callbacks.onUiSound();
-      this.toggleInventory();
-    });
-
-    this.q('#btn-dock-bag').addEventListener('click', () => {
+  private wireInventoryAndChestButtons(): void {
+    this.q('#btn-corner-bag').addEventListener('click', () => {
       this.callbacks.onUiSound();
       this.toggleInventory();
     });
@@ -593,6 +711,581 @@ export class GameUiController {
       this.callbacks.onUiSound();
       this.setInventoryOpen(false);
     });
+
+    this.q('#btn-chest-close').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.cancelHeldItem();
+      this.callbacks.onChestClosedByUi();
+      this.syncVisibility();
+    });
+
+    this.q('#btn-chest-take-all').addEventListener('click', () => {
+      const mat = this.world.takeAllFromChest();
+      if (mat) {
+        this.callbacks.onEquipAudio(mat, true);
+      } else {
+        this.callbacks.onUiSound();
+      }
+      this.renderInventoryAndChest(true);
+    });
+  }
+
+  // =========================================================================
+  // POINTER-DRIVEN ITEM DRAG / PICKUP + MULTI-CELL (W x H) FOOTPRINT HIGHLIGHT
+  // =========================================================================
+
+  private bindGlobalPointerDrag(): void {
+    window.addEventListener('pointermove', (e) => {
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      if (!this.heldState) return;
+
+      const dist = Math.hypot(
+        e.clientX - this.heldState.startX,
+        e.clientY - this.heldState.startY
+      );
+      if (dist > 5) {
+        this.heldState.movedEnoughForDrag = true;
+      }
+
+      this.updateHeldGhostAndFootprints(e.clientX, e.clientY);
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      if (!this.heldState || e.button !== 0) return;
+
+      if (!this.heldState.movedEnoughForDrag && !this.heldState.stickyClickMode) {
+        // Short click lifts item into sticky PoE cursor-hold mode so user can move mouse & click destination!
+        this.heldState.stickyClickMode = true;
+        this.updateHeldGhostAndFootprints(e.clientX, e.clientY);
+        return;
+      }
+
+      this.commitDropAtScreenPos(e.clientX, e.clientY);
+    });
+  }
+
+  private startPointerHold(item: ItemInstance, origin: ItemSourceRef, e: PointerEvent): void {
+    this.hideTooltip();
+    this.heldState = {
+      item,
+      origin,
+      startX: e.clientX,
+      startY: e.clientY,
+      movedEnoughForDrag: false,
+      stickyClickMode: false,
+    };
+
+    this.heldGhostEl.style.width = `${item.def.gridWidth * CELL_PX}px`;
+    this.heldGhostEl.style.height = `${item.def.gridHeight * CELL_PX}px`;
+    this.heldGhostEl.innerHTML = `<div class="eq-item-glyph">${item.def.iconGlyph}</div>`;
+    this.heldGhostEl.classList.remove('hidden');
+
+    this.callbacks.onUiSound();
+    this.renderInventoryAndChest(true);
+    this.updateHeldGhostAndFootprints(e.clientX, e.clientY);
+  }
+
+  private computeGridAnchorFromPointer(
+    gridEl: HTMLElement,
+    grid: SpatialItemGrid,
+    itemW: number,
+    itemH: number,
+    clientX: number,
+    clientY: number
+  ): { col: number; row: number } | null {
+    if (gridEl.offsetParent === null) return null;
+    const rect = gridEl.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return null;
+    }
+
+    const relX = clientX - rect.left;
+    const relY = clientY - rect.top;
+    const rawCol = Math.round(relX / CELL_PX - itemW / 2);
+    const rawRow = Math.round(relY / CELL_PX - itemH / 2);
+    return {
+      col: clamp(rawCol, 0, Math.max(0, grid.cols - itemW)),
+      row: clamp(rawRow, 0, Math.max(0, grid.rows - itemH)),
+    };
+  }
+
+  private clearAllFootprintHighlights(): void {
+    this.root
+      .querySelectorAll('.footprint-valid, .footprint-invalid')
+      .forEach((el) => el.classList.remove('footprint-valid', 'footprint-invalid'));
+    this.root
+      .querySelectorAll('.slot-valid-target, .slot-invalid-target')
+      .forEach((el) => el.classList.remove('slot-valid-target', 'slot-invalid-target'));
+  }
+
+  private highlightFootprintOnGrid(
+    gridEl: HTMLElement,
+    grid: SpatialItemGrid,
+    anchorCol: number,
+    anchorRow: number,
+    item: ItemInstance
+  ): void {
+    const check = grid.inspectFootprint(
+      anchorCol,
+      anchorRow,
+      item.def.gridWidth,
+      item.def.gridHeight,
+      item.instanceId,
+      true
+    );
+    const cls = check.valid ? 'footprint-valid' : 'footprint-invalid';
+
+    for (let r = anchorRow; r < anchorRow + item.def.gridHeight; r++) {
+      for (let c = anchorCol; c < anchorCol + item.def.gridWidth; c++) {
+        if (c >= 0 && c < grid.cols && r >= 0 && r < grid.rows) {
+          const idx = r * grid.cols + c;
+          const cellEl = gridEl.children[idx];
+          if (cellEl) {
+            cellEl.classList.add(cls);
+          }
+        }
+      }
+    }
+  }
+
+  public updateHeldGhostAndFootprints(clientX: number, clientY: number): void {
+    if (!this.heldState) return;
+    this.heldGhostEl.style.left = `${clientX}px`;
+    this.heldGhostEl.style.top = `${clientY}px`;
+    this.clearAllFootprintHighlights();
+
+    const { item } = this.heldState;
+
+    // 1. Check Backpack 12x5 footprint
+    const bagAnchor = this.computeGridAnchorFromPointer(
+      this.bagGridEl,
+      this.world.inventory.bag,
+      item.def.gridWidth,
+      item.def.gridHeight,
+      clientX,
+      clientY
+    );
+    if (bagAnchor) {
+      this.highlightFootprintOnGrid(
+        this.bagGridEl,
+        this.world.inventory.bag,
+        bagAnchor.col,
+        bagAnchor.row,
+        item
+      );
+      return;
+    }
+
+    // 2. Check Chest 8x6 footprint
+    if (this.world.chest.isOpen) {
+      const chestAnchor = this.computeGridAnchorFromPointer(
+        this.chestGridEl,
+        this.world.chest.grid,
+        item.def.gridWidth,
+        item.def.gridHeight,
+        clientX,
+        clientY
+      );
+      if (chestAnchor) {
+        this.highlightFootprintOnGrid(
+          this.chestGridEl,
+          this.world.chest.grid,
+          chestAnchor.col,
+          chestAnchor.row,
+          item
+        );
+        return;
+      }
+    }
+
+    // 3. Check Paperdoll Equipment Slot under pointer
+    const hitSlotEl = this.findEquipSlotAtPointer(clientX, clientY);
+    if (hitSlotEl) {
+      const targetSlot = hitSlotEl.dataset.slot as EquipmentSlotId;
+      hitSlotEl.classList.add(
+        targetSlot === item.def.slot ? 'slot-valid-target' : 'slot-invalid-target'
+      );
+    }
+  }
+
+  private findEquipSlotAtPointer(clientX: number, clientY: number): HTMLElement | null {
+    if (this.paperdollStageEl.offsetParent === null) return null;
+    const slots = Array.from(this.paperdollStageEl.querySelectorAll<HTMLElement>('.eq-slot'));
+    for (const s of slots) {
+      const rect = s.getBoundingClientRect();
+      if (
+        clientX >= rect.left &&
+        clientX <= rect.right &&
+        clientY >= rect.top &&
+        clientY <= rect.bottom
+      ) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  private removeItemFromOrigin(origin: ItemSourceRef, instanceId: string): void {
+    if (origin.kind === 'bag') {
+      this.world.inventory.bag.remove(instanceId);
+    } else if (origin.kind === 'chest') {
+      this.world.chest.grid.remove(instanceId);
+    } else {
+      this.world.inventory.removeEquipped(origin.slot);
+    }
+  }
+
+  private restoreItemToOrigin(origin: ItemSourceRef, item: ItemInstance): void {
+    if (origin.kind === 'bag') {
+      if (!this.world.inventory.bag.putAt(item, origin.col, origin.row)) {
+        this.world.inventory.bag.putFirstFree(item);
+      }
+    } else if (origin.kind === 'chest') {
+      if (!this.world.chest.grid.putAt(item, origin.col, origin.row)) {
+        this.world.chest.grid.putFirstFree(item);
+      }
+    } else {
+      this.world.inventory.equipItemInstance(item, origin.slot);
+    }
+    this.world.inventory.bumpVersion();
+  }
+
+  private commitDropAtScreenPos(clientX: number, clientY: number): void {
+    if (!this.heldState) return;
+    const held = this.heldState;
+    const { item, origin } = held;
+
+    // 1. Dropped onto Backpack Grid?
+    const bagAnchor = this.computeGridAnchorFromPointer(
+      this.bagGridEl,
+      this.world.inventory.bag,
+      item.def.gridWidth,
+      item.def.gridHeight,
+      clientX,
+      clientY
+    );
+    if (bagAnchor) {
+      this.executeDropIntoGrid(this.world.inventory.bag, 'bag', bagAnchor.col, bagAnchor.row, held);
+      return;
+    }
+
+    // 2. Dropped onto Chest Grid?
+    if (this.world.chest.isOpen) {
+      const chestAnchor = this.computeGridAnchorFromPointer(
+        this.chestGridEl,
+        this.world.chest.grid,
+        item.def.gridWidth,
+        item.def.gridHeight,
+        clientX,
+        clientY
+      );
+      if (chestAnchor) {
+        this.executeDropIntoGrid(
+          this.world.chest.grid,
+          'chest',
+          chestAnchor.col,
+          chestAnchor.row,
+          held
+        );
+        return;
+      }
+    }
+
+    // 3. Dropped onto Paperdoll Equipment Slot?
+    const hitSlotEl = this.findEquipSlotAtPointer(clientX, clientY);
+    if (hitSlotEl) {
+      const targetSlot = hitSlotEl.dataset.slot as EquipmentSlotId;
+      if (targetSlot === item.def.slot) {
+        this.removeItemFromOrigin(origin, item.instanceId);
+        const eqRes = this.world.inventory.equipItemInstance(item, targetSlot);
+        if (eqRes.ok) {
+          this.world.syncVitalsWithEquipment();
+          this.callbacks.onEquipAudio(item.def.audioMaterial, true);
+          if (eqRes.swappedOut) {
+            // Keep swapped-out item on cursor just like PoE 2!
+            this.heldState = {
+              item: eqRes.swappedOut,
+              origin: { kind: 'bag', col: 0, row: 0 },
+              startX: clientX,
+              startY: clientY,
+              movedEnoughForDrag: false,
+              stickyClickMode: true,
+            };
+            this.heldGhostEl.style.width = `${eqRes.swappedOut.def.gridWidth * CELL_PX}px`;
+            this.heldGhostEl.style.height = `${eqRes.swappedOut.def.gridHeight * CELL_PX}px`;
+            this.heldGhostEl.innerHTML = `<div class="eq-item-glyph">${eqRes.swappedOut.def.iconGlyph}</div>`;
+            this.renderInventoryAndChest(true);
+            this.updateHeldGhostAndFootprints(clientX, clientY);
+            return;
+          }
+          this.finishHold();
+          return;
+        }
+        this.restoreItemToOrigin(origin, item);
+      }
+      this.finishHold();
+      return;
+    }
+
+    // Clicked outside grids -> cancel back to origin safely
+    this.finishHold();
+  }
+
+  private executeDropIntoGrid(
+    targetGrid: SpatialItemGrid,
+    targetKind: 'bag' | 'chest',
+    col: number,
+    row: number,
+    held: ActiveHeldItem
+  ): void {
+    const { item, origin } = held;
+    this.removeItemFromOrigin(origin, item.instanceId);
+    const res = targetGrid.placeOrSwap(item, col, row);
+
+    if (!res.ok) {
+      this.restoreItemToOrigin(origin, item);
+      this.finishHold();
+      return;
+    }
+
+    this.world.inventory.bumpVersion();
+    this.world.syncVitalsWithEquipment();
+    this.callbacks.onEquipAudio(item.def.audioMaterial, false);
+
+    if (res.swappedOut) {
+      // PoE 2 cursor swap: lifted item stays on cursor!
+      this.heldState = {
+        item: res.swappedOut,
+        origin: { kind: targetKind, col, row },
+        startX: this.lastPointerX,
+        startY: this.lastPointerY,
+        movedEnoughForDrag: false,
+        stickyClickMode: true,
+      };
+      this.heldGhostEl.style.width = `${res.swappedOut.def.gridWidth * CELL_PX}px`;
+      this.heldGhostEl.style.height = `${res.swappedOut.def.gridHeight * CELL_PX}px`;
+      this.heldGhostEl.innerHTML = `<div class="eq-item-glyph">${res.swappedOut.def.iconGlyph}</div>`;
+      this.renderInventoryAndChest(true);
+      this.updateHeldGhostAndFootprints(this.lastPointerX, this.lastPointerY);
+      return;
+    }
+
+    this.finishHold();
+  }
+
+  private finishHold(): void {
+    this.heldState = null;
+    this.heldGhostEl.classList.add('hidden');
+    this.clearAllFootprintHighlights();
+    this.renderInventoryAndChest(true);
+  }
+
+  // =========================================================================
+  // RENDERING CHEST (8x6) + INVENTORY (12x5) + PAPERDOLL
+  // =========================================================================
+
+  public renderInventoryAndChest(force = false): void {
+    const ver = this.world.inventory.getVersion();
+    if (!force && ver === this.lastRenderedInvVersion) return;
+    this.lastRenderedInvVersion = ver;
+
+    const inv = this.world.inventory;
+    const stats = inv.computeCharacterStats();
+    const heldId = this.heldState?.item.instanceId ?? null;
+
+    // 1. Stats Strip
+    this.invStatsStripEl.innerHTML = `
+      <div>Урон ЛКМ<span class="inv-stat-val">${stats.weapon.minDamage}–${stats.weapon.maxDamage}</span></div>
+      <div>Броня<span class="inv-stat-val">${stats.armor}</span></div>
+      <div>Здоровье<span class="inv-stat-val">${stats.maxHp}</span></div>
+      <div>Бег<span class="inv-stat-val">${Math.round(stats.moveSpeedMultiplier * 100)}%</span></div>
+    `;
+
+    // 2. Paperdoll Slots
+    this.paperdollStageEl.querySelectorAll('.eq-slot').forEach((n) => n.remove());
+    for (const spec of PAPERDOLL_SLOTS) {
+      const equipped = inv.getEquipped(spec.slot);
+      const isHeld = equipped && equipped.instanceId === heldId;
+      const slotEl = document.createElement('div');
+      slotEl.className = `eq-slot${equipped && !isHeld ? ' filled' : ''}`;
+      slotEl.dataset.slot = spec.slot;
+      slotEl.style.left = `${spec.left}px`;
+      slotEl.style.top = `${spec.top}px`;
+      slotEl.style.width = `${spec.width}px`;
+      slotEl.style.height = `${spec.height}px`;
+
+      if (equipped && !isHeld) {
+        slotEl.innerHTML = `
+          <div class="eq-item-glyph">${equipped.def.iconGlyph}</div>
+          <div class="eq-item-short">${equipped.def.name.split(' ')[0]}</div>
+        `;
+        this.attachTooltipHandlers(slotEl, equipped, 'Перетащите ЛКМ | ПКМ — снять');
+
+        slotEl.addEventListener('pointerdown', (e) => {
+          if (this.heldState) return;
+          if (e.button === 2 || (e.button === 0 && e.ctrlKey)) {
+            e.preventDefault();
+            const res = inv.unequipSlotToBag(spec.slot);
+            if (res.ok && res.audioMaterial) {
+              this.world.syncVitalsWithEquipment();
+              this.callbacks.onEquipAudio(res.audioMaterial, false);
+              this.hideTooltip();
+              this.renderInventoryAndChest(true);
+            }
+            return;
+          }
+          if (e.button === 0) {
+            e.preventDefault();
+            this.startPointerHold(equipped, { kind: 'equip', slot: spec.slot }, e);
+          }
+        });
+        slotEl.addEventListener('contextmenu', (e) => e.preventDefault());
+      } else {
+        slotEl.innerHTML = `<span class="eq-slot-placeholder">${spec.label}</span>`;
+      }
+
+      this.paperdollStageEl.appendChild(slotEl);
+    }
+
+    // 3. Render Backpack Grid (12x5) & Chest Grid (8x6)
+    this.populateGridDom(this.bagGridEl, inv.bag, 'bag', heldId);
+    this.populateGridDom(this.chestGridEl, this.world.chest.grid, 'chest', heldId);
+  }
+
+  private populateGridDom(
+    gridEl: HTMLElement,
+    grid: SpatialItemGrid,
+    sourceKind: 'bag' | 'chest',
+    heldId: string | null
+  ): void {
+    gridEl.innerHTML = '';
+    for (let r = 0; r < grid.rows; r++) {
+      for (let c = 0; c < grid.cols; c++) {
+        const cell = document.createElement('div');
+        cell.className = 'bag-cell';
+        gridEl.appendChild(cell);
+      }
+    }
+
+    for (const placement of grid.getPlacements()) {
+      const { item, col, row } = placement;
+      const card = document.createElement('div');
+      card.className = `bag-item-card rarity-${item.def.rarity}${item.instanceId === heldId ? ' being-held' : ''}`;
+      card.dataset.defId = item.defId;
+      card.style.left = `${col * CELL_PX}px`;
+      card.style.top = `${row * CELL_PX}px`;
+      card.style.width = `${item.def.gridWidth * CELL_PX}px`;
+      card.style.height = `${item.def.gridHeight * CELL_PX}px`;
+      card.innerHTML = `<div class="eq-item-glyph">${item.def.iconGlyph}</div>`;
+
+      const hint =
+        sourceKind === 'chest'
+          ? 'Перетащите ЛКМ | ПКМ — забрать в рюкзак'
+          : 'Перетащите ЛКМ | ПКМ — надеть на героя';
+      this.attachTooltipHandlers(card, item, hint);
+
+      card.addEventListener('pointerdown', (e) => {
+        if (this.heldState) return;
+
+        // Right-Click or Ctrl+Click: Fast Transfer / Fast Equip!
+        if (e.button === 2 || (e.button === 0 && e.ctrlKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (sourceKind === 'chest') {
+            const res = this.world.inventory.transferGridToGrid(
+              this.world.chest.grid,
+              this.world.inventory.bag,
+              item.instanceId
+            );
+            if (res.ok && res.audioMaterial) {
+              this.callbacks.onEquipAudio(res.audioMaterial, false);
+              this.hideTooltip();
+              this.renderInventoryAndChest(true);
+            }
+          } else if (e.ctrlKey && this.world.chest.isOpen) {
+            const res = this.world.inventory.transferGridToGrid(
+              this.world.inventory.bag,
+              this.world.chest.grid,
+              item.instanceId
+            );
+            if (res.ok && res.audioMaterial) {
+              this.callbacks.onEquipAudio(res.audioMaterial, false);
+              this.hideTooltip();
+              this.renderInventoryAndChest(true);
+            }
+          } else {
+            const res = this.world.inventory.equipFromBag(item.instanceId);
+            if (res.ok && res.audioMaterial) {
+              this.world.syncVitalsWithEquipment();
+              this.callbacks.onEquipAudio(res.audioMaterial, true);
+              this.hideTooltip();
+              this.renderInventoryAndChest(true);
+            }
+          }
+          return;
+        }
+
+        if (e.button === 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.startPointerHold(item, { kind: sourceKind, col, row }, e);
+        }
+      });
+
+      card.addEventListener('contextmenu', (e) => e.preventDefault());
+      gridEl.appendChild(card);
+    }
+  }
+
+  private attachTooltipHandlers(el: HTMLElement, item: ItemInstance, actionHint: string): void {
+    el.addEventListener('mouseenter', (e) => {
+      if (this.heldState) return;
+      const d = item.def;
+      this.tooltipEl.innerHTML = `
+        <div class="tt-header rarity-${d.rarity}">
+          <div class="tt-name">${d.name}</div>
+          <div class="tt-type">${d.typeLine} (${d.gridWidth}&times;${d.gridHeight})</div>
+        </div>
+        <div class="tt-body">
+          ${d.statLines.map((s) => `<div class="tt-stat">${s}</div>`).join('')}
+          <div class="tt-flavor">&laquo;${d.flavorText}&raquo;</div>
+          <div class="tt-hint">${actionHint}</div>
+        </div>
+      `;
+      this.tooltipEl.classList.remove('hidden');
+      this.positionTooltip(e.clientX, e.clientY);
+    });
+
+    el.addEventListener('mousemove', (e) => {
+      if (this.heldState) return;
+      this.positionTooltip(e.clientX, e.clientY);
+    });
+
+    el.addEventListener('mouseleave', () => {
+      this.hideTooltip();
+    });
+  }
+
+  private positionTooltip(clientX: number, clientY: number): void {
+    const w = 292;
+    const h = this.tooltipEl.offsetHeight || 190;
+    const left =
+      clientX > window.innerWidth * 0.55
+        ? Math.max(10, clientX - w - 16)
+        : Math.min(window.innerWidth - w - 12, clientX + 18);
+    const top = Math.max(10, Math.min(window.innerHeight - h - 12, clientY - 24));
+    this.tooltipEl.style.left = `${left}px`;
+    this.tooltipEl.style.top = `${top}px`;
+  }
+
+  private hideTooltip(): void {
+    this.tooltipEl.classList.add('hidden');
   }
 
   private wireSettingsModal(): void {
@@ -715,7 +1408,7 @@ export class GameUiController {
       }
       this.world.syncVitalsWithEquipment();
       this.callbacks.onEquipAudio('iron', true);
-      this.renderInventoryContents(true);
+      this.renderInventoryAndChest(true);
     });
 
     this.q('#btn-insp-reset-pos').addEventListener('click', () => {
@@ -730,196 +1423,6 @@ export class GameUiController {
     });
   }
 
-  public renderInventoryContents(force = false): void {
-    const ver = this.world.inventory.getVersion();
-    if (!force && ver === this.lastRenderedInvVersion) return;
-    this.lastRenderedInvVersion = ver;
-
-    const inv = this.world.inventory;
-    const stats = inv.computeCharacterStats();
-
-    // 1. Live Character Stats Strip
-    this.invStatsStripEl.innerHTML = `
-      <div>Урон ЛКМ<span class="inv-stat-val">${stats.weapon.minDamage}–${stats.weapon.maxDamage}</span></div>
-      <div>Броня<span class="inv-stat-val">${stats.armor}</span></div>
-      <div>Здоровье<span class="inv-stat-val">${stats.maxHp}</span></div>
-      <div>Бег<span class="inv-stat-val">${Math.round(stats.moveSpeedMultiplier * 100)}%</span></div>
-    `;
-
-    // 2. Paperdoll Slots
-    this.paperdollStageEl.querySelectorAll('.eq-slot').forEach((n) => n.remove());
-    for (const spec of PAPERDOLL_SLOTS) {
-      const equipped = inv.getEquipped(spec.slot);
-      const slotEl = document.createElement('div');
-      slotEl.className = `eq-slot${equipped ? ' filled' : ''}`;
-      slotEl.dataset.slot = spec.slot;
-      slotEl.style.left = `${spec.left}px`;
-      slotEl.style.top = `${spec.top}px`;
-      slotEl.style.width = `${spec.width}px`;
-      slotEl.style.height = `${spec.height}px`;
-
-      if (equipped) {
-        slotEl.draggable = true;
-        slotEl.innerHTML = `
-          <div class="eq-item-glyph">${equipped.def.iconGlyph}</div>
-          <div class="eq-item-short">${equipped.def.name.split(' ')[0]}</div>
-        `;
-        this.attachTooltipHandlers(slotEl, equipped, 'Клик / ПКМ — снять в рюкзак');
-
-        const handleUnequip = (e: MouseEvent) => {
-          e.preventDefault();
-          const res = inv.unequipSlotToBag(spec.slot);
-          if (res.ok && res.audioMaterial) {
-            this.world.syncVitalsWithEquipment();
-            this.callbacks.onEquipAudio(res.audioMaterial, false);
-            this.hideTooltip();
-            this.renderInventoryContents(true);
-          }
-        };
-        slotEl.addEventListener('click', handleUnequip);
-        slotEl.addEventListener('contextmenu', handleUnequip);
-        slotEl.addEventListener('dragstart', () => {
-          this.draggedPayload = { from: 'equip', slot: spec.slot };
-          this.hideTooltip();
-        });
-      } else {
-        slotEl.innerHTML = `<span class="eq-slot-placeholder">${spec.label}</span>`;
-      }
-
-      slotEl.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        slotEl.classList.add('drag-over');
-      });
-      slotEl.addEventListener('dragleave', () => slotEl.classList.remove('drag-over'));
-      slotEl.addEventListener('drop', (e) => {
-        e.preventDefault();
-        slotEl.classList.remove('drag-over');
-        if (this.draggedPayload?.from === 'bag') {
-          const res = inv.equipFromBag(this.draggedPayload.instanceId, spec.slot);
-          if (res.ok && res.audioMaterial) {
-            this.world.syncVitalsWithEquipment();
-            this.callbacks.onEquipAudio(res.audioMaterial, true);
-            this.renderInventoryContents(true);
-          }
-        }
-        this.draggedPayload = null;
-      });
-
-      this.paperdollStageEl.appendChild(slotEl);
-    }
-
-    // 3. 12x5 Grid Cells + Placed Items
-    this.bagGridEl.innerHTML = '';
-    for (let r = 0; r < InventorySystem.ROWS; r++) {
-      for (let c = 0; c < InventorySystem.COLS; c++) {
-        const cell = document.createElement('div');
-        cell.className = 'bag-cell';
-        cell.addEventListener('dragover', (e) => {
-          e.preventDefault();
-          cell.classList.add('drag-over');
-        });
-        cell.addEventListener('dragleave', () => cell.classList.remove('drag-over'));
-        cell.addEventListener('drop', (e) => {
-          e.preventDefault();
-          cell.classList.remove('drag-over');
-          if (!this.draggedPayload) return;
-          if (this.draggedPayload.from === 'bag') {
-            if (inv.moveBagItem(this.draggedPayload.instanceId, c, r)) {
-              this.callbacks.onUiSound();
-              this.renderInventoryContents(true);
-            }
-          } else if (this.draggedPayload.from === 'equip') {
-            const res = inv.unequipSlotToBag(this.draggedPayload.slot, c, r);
-            if (res.ok && res.audioMaterial) {
-              this.world.syncVitalsWithEquipment();
-              this.callbacks.onEquipAudio(res.audioMaterial, false);
-              this.renderInventoryContents(true);
-            }
-          }
-          this.draggedPayload = null;
-        });
-        this.bagGridEl.appendChild(cell);
-      }
-    }
-
-    for (const placement of inv.getBagPlacements()) {
-      const { item, col, row } = placement;
-      const card = document.createElement('div');
-      card.className = `bag-item-card rarity-${item.def.rarity}`;
-      card.draggable = true;
-      card.style.left = `${col * 34}px`;
-      card.style.top = `${row * 34}px`;
-      card.style.width = `${item.def.gridWidth * 34}px`;
-      card.style.height = `${item.def.gridHeight * 34}px`;
-      card.innerHTML = `<div class="eq-item-glyph">${item.def.iconGlyph}</div>`;
-
-      this.attachTooltipHandlers(card, item, 'Клик / ПКМ — надеть на персонажа');
-
-      const equipHandler = (e: MouseEvent) => {
-        e.preventDefault();
-        const res = inv.equipFromBag(item.instanceId);
-        if (res.ok && res.audioMaterial) {
-          this.world.syncVitalsWithEquipment();
-          this.callbacks.onEquipAudio(res.audioMaterial, true);
-          this.hideTooltip();
-          this.renderInventoryContents(true);
-        }
-      };
-      card.addEventListener('click', equipHandler);
-      card.addEventListener('contextmenu', equipHandler);
-      card.addEventListener('dragstart', () => {
-        this.draggedPayload = { from: 'bag', instanceId: item.instanceId };
-        this.hideTooltip();
-      });
-
-      this.bagGridEl.appendChild(card);
-    }
-  }
-
-  private attachTooltipHandlers(el: HTMLElement, item: ItemInstance, actionHint: string): void {
-    el.addEventListener('mouseenter', (e) => {
-      const d = item.def;
-      this.tooltipEl.innerHTML = `
-        <div class="tt-header rarity-${d.rarity}">
-          <div class="tt-name">${d.name}</div>
-          <div class="tt-type">${d.typeLine} (${d.gridWidth}&times;${d.gridHeight})</div>
-        </div>
-        <div class="tt-body">
-          ${d.statLines.map((s) => `<div class="tt-stat">${s}</div>`).join('')}
-          <div class="tt-flavor">&laquo;${d.flavorText}&raquo;</div>
-          <div class="tt-hint">${actionHint}</div>
-        </div>
-      `;
-      this.tooltipEl.classList.remove('hidden');
-      this.positionTooltip(e.clientX, e.clientY);
-    });
-
-    el.addEventListener('mousemove', (e) => {
-      this.positionTooltip(e.clientX, e.clientY);
-    });
-
-    el.addEventListener('mouseleave', () => {
-      this.hideTooltip();
-    });
-  }
-
-  private positionTooltip(clientX: number, clientY: number): void {
-    const w = 292;
-    const h = this.tooltipEl.offsetHeight || 190;
-    const left = Math.max(10, Math.min(window.innerWidth - w - 12, clientX - w - 16));
-    const top = Math.max(10, Math.min(window.innerHeight - h - 12, clientY - 24));
-    this.tooltipEl.style.left = `${left}px`;
-    this.tooltipEl.style.top = `${top}px`;
-  }
-
-  private hideTooltip(): void {
-    this.tooltipEl.classList.add('hidden');
-  }
-
-  /**
-   * Per-frame update of PoE 2 Bottom HUD Orbs, Dodge Pips, LMB Skill Icon,
-   * World Chest/Loot Labels, and Floating Damage Numbers.
-   */
   public updateLiveHudAndProjections(
     dt: number,
     projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
@@ -929,17 +1432,34 @@ export class GameUiController {
     const p = this.world.player;
     const stats = this.world.inventory.computeCharacterStats();
 
-    // 1. HP & Mana Orbs + XP Bar + LMB Icon
+    // Sync Chest UI visibility when chest auto-opens or auto-closes on walking away
+    if (this.world.chest.isOpen !== this.lastChestOpenState) {
+      this.lastChestOpenState = this.world.chest.isOpen;
+      if (this.world.chest.isOpen) {
+        this.onWorldChestOpened();
+      } else {
+        this.cancelHeldItem();
+        this.syncVisibility();
+      }
+    }
+
+    // 1. HP, Mana, Stamina & XP
     const hpPct = p.maxHp > 0 ? Math.round((p.hp / p.maxHp) * 100) : 100;
     const mpPct = p.maxMana > 0 ? Math.round((p.mana / p.maxMana) * 100) : 100;
+    const stamPct = p.maxStamina > 0 ? Math.round((p.stamina / p.maxStamina) * 100) : 100;
+
     this.hpOrbFillEl.style.height = `${hpPct}%`;
     this.hpReadoutEl.textContent = `${p.hp} / ${p.maxHp}`;
     this.mpOrbFillEl.style.height = `${mpPct}%`;
     this.mpReadoutEl.textContent = `${p.mana} / ${p.maxMana}`;
+
+    this.staminaFillEl.style.width = `${stamPct}%`;
+    this.staminaTrackEl.classList.toggle('exhausted', p.staminaExhausted);
+
     this.xpFillEl.style.width = `${Math.round(p.xpRatio * 100)}%`;
     this.lmbSlotGlyphEl.textContent = stats.isUnarmed ? '✊' : '🗡';
 
-    // 2. 2-Charge Mini Dodge Roll Bar
+    // 2. Clean 2-Pip Dodge Bar (no text)
     const maxC = this.world.dodgeProfile.maxCharges;
     if (this.dodgePipsContainerEl.children.length !== maxC) {
       this.dodgePipsContainerEl.innerHTML = Array.from({ length: maxC })
@@ -961,14 +1481,35 @@ export class GameUiController {
       }
     }
 
-    if (this.inventoryOpen) {
-      this.renderInventoryContents(false);
+    if (this.inventoryOpen || this.world.chest.isOpen) {
+      this.renderInventoryAndChest(false);
     }
 
-    // 3. Reconcile World Chest Plaque & Ground Loot Nameplates
-    this.syncWorldInteractiveLabels(projectFn);
+    // 3. World Chest Interactive Label (hidden while chest window is open)
+    let chestBtn = this.worldLabelsEl.querySelector<HTMLElement>('[data-chest-label]');
+    if (!this.world.chest.isOpen) {
+      if (!chestBtn) {
+        chestBtn = document.createElement('div');
+        chestBtn.dataset.chestLabel = '1';
+        chestBtn.className = 'loot-label';
+        this.worldLabelsEl.appendChild(chestBtn);
+        chestBtn.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          this.callbacks.onChestLabelClicked();
+        });
+      }
+      const count = this.world.chest.grid.getPlacements().length;
+      chestBtn.textContent =
+        count > 0 ? `📦 Сундук Безднаря (${count}) [F]` : '📦 Сундук Безднаря [F]';
+      const cProj = projectFn(this.world.chest.x, 1.18, this.world.chest.z);
+      chestBtn.style.left = `${cProj.x}px`;
+      chestBtn.style.top = `${cProj.y}px`;
+      chestBtn.classList.toggle('hidden', !cProj.visible);
+    } else if (chestBtn) {
+      chestBtn.remove();
+    }
 
-    // 4. Animate Floating Damage Numbers
+    // 4. Floating Damage Numbers
     for (let i = this.damageFloaters.length - 1; i >= 0; i--) {
       const f = this.damageFloaters[i]!;
       f.age += dt;
@@ -983,65 +1524,6 @@ export class GameUiController {
       f.el.style.top = `${proj.y}px`;
       f.el.style.opacity = String(1 - Math.pow(f.age / f.maxAge, 1.6));
     }
-  }
-
-  private syncWorldInteractiveLabels(
-    projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
-  ): void {
-    // Chest Plaque
-    let chestBtn = this.worldLabelsEl.querySelector<HTMLElement>('[data-chest-label]');
-    if (!this.world.chest.isOpen) {
-      if (!chestBtn) {
-        chestBtn = document.createElement('div');
-        chestBtn.dataset.chestLabel = '1';
-        chestBtn.className = 'loot-label chest-label';
-        chestBtn.textContent = '📦 Сундук Безднаря [Клик / F]';
-        chestBtn.addEventListener('pointerdown', (e) => {
-          e.stopPropagation();
-          this.callbacks.onOpenChestClicked();
-        });
-        this.worldLabelsEl.appendChild(chestBtn);
-      }
-      const cProj = projectFn(this.world.chest.x, 1.18, this.world.chest.z);
-      chestBtn.style.left = `${cProj.x}px`;
-      chestBtn.style.top = `${cProj.y}px`;
-      chestBtn.classList.toggle('hidden', !cProj.visible);
-    } else if (chestBtn) {
-      chestBtn.remove();
-    }
-
-    // Ground Loot Nameplates
-    const activeDropIds = new Set(this.world.groundDrops.map((d) => d.dropId));
-    this.worldLabelsEl.querySelectorAll<HTMLElement>('[data-drop-id]').forEach((el) => {
-      if (!activeDropIds.has(el.dataset.dropId!)) {
-        el.remove();
-      }
-    });
-
-    this.world.groundDrops.forEach((drop, idx) => {
-      let labelEl = this.worldLabelsEl.querySelector<HTMLElement>(
-        `[data-drop-id="${drop.dropId}"]`
-      );
-      if (!labelEl) {
-        labelEl = document.createElement('div');
-        labelEl.dataset.dropId = drop.dropId;
-        labelEl.className = `loot-label rarity-${drop.rarity}`;
-        labelEl.textContent = drop.name;
-        labelEl.addEventListener('pointerdown', (e) => {
-          e.stopPropagation();
-          this.callbacks.onLootDropClicked(drop.dropId);
-        });
-        this.worldLabelsEl.appendChild(labelEl);
-      }
-
-      const k = drop.spawnAnim;
-      const wx = drop.startX + (drop.x - drop.startX) * k;
-      const wz = drop.startZ + (drop.z - drop.startZ) * k;
-      const proj = projectFn(wx, 0.45 + (idx % 3) * 0.28, wz);
-      labelEl.style.left = `${proj.x}px`;
-      labelEl.style.top = `${proj.y}px`;
-      labelEl.classList.toggle('hidden', !proj.visible);
-    });
   }
 
   private bindStateEvents(): void {
@@ -1059,9 +1541,15 @@ export class GameUiController {
     this.pauseModalEl.classList.toggle('hidden', state !== 'PAUSED' || settingsOpen);
     this.settingsModalEl.classList.toggle('hidden', !settingsOpen);
 
+    this.chestDrawerEl.classList.toggle(
+      'hidden',
+      state !== 'TEST_POLYGON' || !this.world.chest.isOpen
+    );
     this.inspectorEl.classList.toggle(
       'hidden',
-      state !== 'TEST_POLYGON' || !this.stateMachine.isPolygonInspectorOpen()
+      state !== 'TEST_POLYGON' ||
+        !this.stateMachine.isPolygonInspectorOpen() ||
+        this.world.chest.isOpen
     );
     this.inventoryDrawerEl.classList.toggle(
       'hidden',
@@ -1118,8 +1606,8 @@ export class GameUiController {
     const p = this.world.player;
     const speed = Math.hypot(p.velocity.x, p.velocity.z);
     this.debugStatsEl.innerHTML =
-      `<strong>FPS:</strong> ${Math.round(fps)} | <strong>Tick:</strong> ${this.world.getTickCount()} | <strong>Dodge:</strong> ${p.dodgeCharges}/${this.world.dodgeProfile.maxCharges} | <strong>Fidget:</strong> ${p.activeFidget}<br/>` +
-      `<strong>Pos XZ:</strong> (${p.position.x.toFixed(2)}, ${p.position.z.toFixed(2)}) | <strong>Speed:</strong> ${speed.toFixed(2)} m/s | <strong>Bag Items:</strong> ${this.world.inventory.getBagPlacements().length}`;
+      `<strong>FPS:</strong> ${Math.round(fps)} | <strong>Stamina:</strong> ${Math.round(p.stamina)}/${p.maxStamina}${p.staminaExhausted ? ' (EXHAUSTED)' : ''} | <strong>Dodge:</strong> ${p.dodgeCharges}/${this.world.dodgeProfile.maxCharges}<br/>` +
+      `<strong>Pos XZ:</strong> (${p.position.x.toFixed(2)}, ${p.position.z.toFixed(2)}) | <strong>Speed:</strong> ${speed.toFixed(2)} m/s | <strong>Chest Open:</strong> ${this.world.chest.isOpen}`;
 
     const recent = this.logger.getTechnicalLogs().slice(-5);
     this.debugLogsEl.innerHTML = recent

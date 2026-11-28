@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SeededRandom } from '../../core/math/random';
 import { Vec2 } from '../../core/math/vec2';
-import { GroundLootDrop, PolygonWorld, WorldProp } from '../../core/world/polygonWorld';
+import { PolygonWorld, WorldProp } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 
 interface BrazierFlameInstance {
@@ -28,13 +28,8 @@ interface DummyVisualNode {
   springPivot: THREE.Group;
 }
 
-interface LootDropVisualNode {
-  dropId: string;
-  group: THREE.Group;
-}
-
 /**
- * 3D Sanctuary Environment with Interactive Supply Chest, Glowing Ground Loot Drops,
+ * 3D Sanctuary Environment with Interactive Supply Chest,
  * Spring-Physics Straw Training Dummies, Blazing Braziers, and Valheim Mist.
  */
 export class SanctuaryEnvironment {
@@ -50,7 +45,6 @@ export class SanctuaryEnvironment {
   private readonly chestLidPivot = new THREE.Group();
   private readonly chestGlowLight: THREE.PointLight;
   private readonly dummyNodes = new Map<string, DummyVisualNode>();
-  private readonly dropNodes = new Map<string, LootDropVisualNode>();
 
   private readonly puffGeo = new THREE.DodecahedronGeometry(0.082, 0);
   private readonly splinterGeo = new THREE.BoxGeometry(0.035, 0.14, 0.035);
@@ -267,78 +261,6 @@ export class SanctuaryEnvironment {
     springPivot.add(post, crossArms, strawBody, ropeBelt, strawHead, targetMark);
     this.group.add(baseHolder);
     this.dummyNodes.set(id, { id, springPivot });
-  }
-
-  private syncGroundDrops(drops: readonly GroundLootDrop[]): void {
-    const activeIds = new Set(drops.map((d) => d.dropId));
-
-    for (const [id, node] of this.dropNodes.entries()) {
-      if (!activeIds.has(id)) {
-        this.group.remove(node.group);
-        this.dropNodes.delete(id);
-      }
-    }
-
-    for (const d of drops) {
-      let node = this.dropNodes.get(d.dropId);
-      if (!node) {
-        const g = new THREE.Group();
-        const beamColor =
-          d.rarity === 'rare' ? '#f0c351' : d.rarity === 'magic' ? '#6699ff' : '#dfd8c8';
-
-        // Miniature 3D Loot Parcel / Weapon glint
-        const parcel = this.shadowMesh(
-          d.defId === 'wooden_sword'
-            ? new THREE.BoxGeometry(0.12, 0.08, 0.65)
-            : new THREE.DodecahedronGeometry(0.18, 0),
-          d.defId === 'iron_nasal_helm'
-            ? this.mats.hammeredIron
-            : d.defId === 'crimson_cloak'
-              ? this.mats.cloakFabric
-              : this.mats.roughTimber
-        );
-        parcel.position.y = 0.14;
-
-        // Vertical PoE / Diablo Loot Light Beam
-        const beam = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.025, 0.14, 1.45, 6, 1, true),
-          new THREE.MeshBasicMaterial({
-            color: beamColor,
-            transparent: true,
-            opacity: 0.34,
-            blending: THREE.AdditiveBlending,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          })
-        );
-        beam.position.y = 0.72;
-
-        const baseRing = new THREE.Mesh(
-          new THREE.RingGeometry(0.16, 0.25, 12),
-          new THREE.MeshBasicMaterial({
-            color: beamColor,
-            transparent: true,
-            opacity: 0.55,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          })
-        );
-        baseRing.rotation.x = -Math.PI / 2;
-        baseRing.position.y = 0.025;
-
-        g.add(parcel, beam, baseRing);
-        this.group.add(g);
-        node = { dropId: d.dropId, group: g };
-        this.dropNodes.set(d.dropId, node);
-      }
-
-      const k = d.spawnAnim;
-      const curX = d.startX + (d.x - d.startX) * k;
-      const curZ = d.startZ + (d.z - d.startZ) * k;
-      const hopY = Math.sin(k * Math.PI) * 0.95;
-      node.group.position.set(curX, hopY, curZ);
-      node.group.children[0]!.rotation.y = this.clock * 1.4;
-    }
   }
 
   public spawnDummyHitSplinters(worldX: number, worldZ: number, isCrit: boolean): void {
@@ -651,15 +573,13 @@ export class SanctuaryEnvironment {
   public update(dt: number, torchMultiplier: number): void {
     this.clock += dt;
 
-    // 1. Supply Chest Lid & Glow
+    // 1. Supply Chest Lid & Warm Interior Glint (when items remain inside)
     this.chestLidPivot.rotation.x = -this.world.chest.openAnim * 1.95;
+    const hasItemsInside = this.world.chest.grid.getPlacements().length > 0;
     this.chestGlowLight.intensity =
-      (this.world.chest.isOpen ? 0.55 : 1.35 + Math.sin(this.clock * 3.2) * 0.35) *
-      torchMultiplier;
+      (hasItemsInside ? 1.35 + Math.sin(this.clock * 3.2) * 0.3 : 0.25) * torchMultiplier;
 
-    // 2. Sync Ground Loot Drops & Training Dummy Spring Wobble
-    this.syncGroundDrops(this.world.groundDrops);
-
+    // 2. Training Dummy Spring Wobble
     for (const d of this.world.dummies) {
       const node = this.dummyNodes.get(d.id);
       if (!node) continue;
