@@ -5,7 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { GameSettings, LightingPresetId } from '../../core/config/settings';
-import { clamp, damp } from '../../core/math/vec2';
+import { Vec2, clamp, damp } from '../../core/math/vec2';
 import { InterpolatedPlayerView, PolygonWorld } from '../../core/world/polygonWorld';
 import { WandererRig } from '../actors/wandererRig';
 import { SanctuaryEnvironment } from '../environment/sanctuaryScene';
@@ -32,7 +32,6 @@ const RetroDitherVignetteShader = {
     uniform float uVignetteStrength;
     varying vec2 vUv;
 
-    // 4x4 Bayer ordered dithering for authentic Diablo II / Valheim retro banding texture
     float bayer4x4(vec2 pos) {
       int x = int(mod(pos.x, 4.0));
       int y = int(mod(pos.y, 4.0));
@@ -93,9 +92,9 @@ const LIGHTING_PRESETS: Record<LightingPresetId, PresetPalette> = {
     baseFogDensity: 0.038,
     hemiSky: '#5878a0',
     hemiGround: '#1b1815',
-    hemiIntensity: 0.72,
+    hemiIntensity: 0.75,
     moonColor: '#9ab9e0',
-    moonIntensity: 1.05,
+    moonIntensity: 1.08,
   },
   diablo_catacombs: {
     skyColor: '#090b10',
@@ -103,9 +102,9 @@ const LIGHTING_PRESETS: Record<LightingPresetId, PresetPalette> = {
     baseFogDensity: 0.056,
     hemiSky: '#2c3648',
     hemiGround: '#120e0c',
-    hemiIntensity: 0.34,
+    hemiIntensity: 0.38,
     moonColor: '#566b88',
-    moonIntensity: 0.42,
+    moonIntensity: 0.45,
   },
   ember_dusk: {
     skyColor: '#21161c',
@@ -113,11 +112,17 @@ const LIGHTING_PRESETS: Record<LightingPresetId, PresetPalette> = {
     baseFogDensity: 0.034,
     hemiSky: '#b56e57',
     hemiGround: '#211512',
-    hemiIntensity: 0.78,
+    hemiIntensity: 0.8,
     moonColor: '#f2a672',
     moonIntensity: 1.25,
   },
 };
+
+export interface ScreenProjection {
+  x: number;
+  y: number;
+  visible: boolean;
+}
 
 export class WorldRenderer {
   public readonly renderer: THREE.WebGLRenderer;
@@ -131,12 +136,15 @@ export class WorldRenderer {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly directionalMoon: THREE.DirectionalLight;
   private readonly fog: THREE.FogExp2;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly tempVec3 = new THREE.Vector3();
 
   private materials: PixelMaterialSet;
-  private environment: SanctuaryEnvironment;
+  public environment: SanctuaryEnvironment;
   private heroRig: WandererRig;
 
-  private readonly camTarget = new THREE.Vector3(0, 0.9, 3.4);
+  private readonly camTarget = new THREE.Vector3(0, 0.9, 3.6);
   private menuOrbitAngle = 0.65;
   private currentSettings: GameSettings;
   private lastKnownStep = 0;
@@ -145,7 +153,7 @@ export class WorldRenderer {
     this.currentSettings = structuredClone(initialSettings);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: false, // Intentional crisp Valheim / D2 faceted pixel aesthetic
+      antialias: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -164,13 +172,12 @@ export class WorldRenderer {
     this.scene.fog = this.fog;
     this.scene.background = new THREE.Color('#131c27');
 
-    // Classic ARPG 38° narrow-FOV isometric-feel perspective camera
     this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 95);
 
-    this.hemiLight = new THREE.HemisphereLight('#5878a0', '#1b1815', 0.72);
+    this.hemiLight = new THREE.HemisphereLight('#5878a0', '#1b1815', 0.75);
     this.scene.add(this.hemiLight);
 
-    this.directionalMoon = new THREE.DirectionalLight('#9ab9e0', 1.05);
+    this.directionalMoon = new THREE.DirectionalLight('#9ab9e0', 1.08);
     this.directionalMoon.position.set(16, 26, 14);
     this.directionalMoon.castShadow = true;
     this.directionalMoon.shadow.camera.left = -22;
@@ -189,7 +196,6 @@ export class WorldRenderer {
     this.scene.add(this.environment.group);
     this.scene.add(this.heroRig.root);
 
-    // Post-processing Composer
     this.composer = new EffectComposer(this.renderer);
     const renderPass = new RenderPass(this.scene, this.camera);
     this.bloomPass = new UnrealBloomPass(
@@ -223,6 +229,25 @@ export class WorldRenderer {
     this.scene.add(this.heroRig.root);
     this.lastKnownStep = world.player.stepCount;
     this.applySettings(this.currentSettings);
+  }
+
+  public screenToGroundXZ(clientX: number, clientY: number): Vec2 | null {
+    const ndcX = (clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+    const ndcY = -(clientY / Math.max(1, window.innerHeight)) * 2 + 1;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    const hit = this.raycaster.ray.intersectPlane(this.groundPlane, this.tempVec3);
+    if (!hit) return null;
+    return { x: hit.x, z: hit.z };
+  }
+
+  public projectWorldToScreen(worldX: number, worldY: number, worldZ: number): ScreenProjection {
+    this.tempVec3.set(worldX, worldY, worldZ).project(this.camera);
+    const visible = this.tempVec3.z >= -1 && this.tempVec3.z <= 1;
+    return {
+      x: (this.tempVec3.x * 0.5 + 0.5) * window.innerWidth,
+      y: (-this.tempVec3.y * 0.5 + 0.5) * window.innerHeight,
+      visible,
+    };
   }
 
   public applySettings(settings: GameSettings): void {
@@ -278,11 +303,10 @@ export class WorldRenderer {
     playerView: InterpolatedPlayerView,
     dt: number,
     inMainMenuDiorama: boolean,
-    onFootstepSound?: (stepIndex: number) => void
+    onFootstepSound?: (stepIndex: number, isBarefoot: boolean) => void
   ): void {
     const torchMult = this.currentSettings.display.torchIntensity;
 
-    // Trigger stone dust & footstep audio when simulation records a foot strike
     if (!inMainMenuDiorama && playerView.stepCount > this.lastKnownStep) {
       this.lastKnownStep = playerView.stepCount;
       this.environment.spawnFootstepDust(
@@ -290,14 +314,13 @@ export class WorldRenderer {
         playerView.facingAngle,
         playerView.stepCount
       );
-      onFootstepSound?.(playerView.stepCount);
+      onFootstepSound?.(playerView.stepCount, playerView.isBarefoot);
     }
 
     this.heroRig.update(playerView, dt, torchMult);
     this.environment.update(dt, torchMult);
 
     if (inMainMenuDiorama) {
-      // Cinematic slow Valheim-style camera drift around the Sanctuary & Hero in Main Menu
       this.menuOrbitAngle += dt * 0.11;
       const dist = 11.8;
       const lookX = 0;
@@ -314,9 +337,8 @@ export class WorldRenderer {
       );
       this.camera.lookAt(this.camTarget);
     } else {
-      // Classic Diablo II / Path of Exile damped isometric follow camera
       const dist = this.currentSettings.gameplay.cameraZoom;
-      const pitchRad = 0.76; // ~43.5 degrees elevation
+      const pitchRad = 0.76;
       const azimuthRad = (this.currentSettings.gameplay.cameraAzimuthDeg * Math.PI) / 180;
 
       this.camTarget.set(

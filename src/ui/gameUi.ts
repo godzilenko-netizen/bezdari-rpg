@@ -4,9 +4,16 @@ import {
   ShadowQuality,
   createDefaultSettings,
 } from '../core/config/settings';
+import { InventorySystem, ItemInstance } from '../core/inventory/inventorySystem';
+import {
+  EquipmentSlotId,
+  ItemAudioMaterial,
+  STARTER_CHEST_LOOT_IDS,
+} from '../core/items/itemDefinitions';
 import { DiagnosticLogger } from '../core/logging/logger';
 import { AppStateMachine } from '../core/state/appStateMachine';
-import { HeadgearStyle, PolygonWorld } from '../core/world/polygonWorld';
+import { PolygonWorld } from '../core/world/polygonWorld';
+import { ScreenProjection } from '../render/pipeline/worldRenderer';
 
 export interface UiCallbacks {
   onSettingsUpdated: (next: GameSettings) => void;
@@ -14,11 +21,51 @@ export interface UiCallbacks {
   onRegenerateSeed: (newSeed: number) => void;
   onQuitGame: () => void;
   onUiSound: (heavy?: boolean) => void;
+  onEquipAudio: (material: ItemAudioMaterial, equipping: boolean) => void;
+  onOpenChestClicked: () => void;
+  onLootDropClicked: (dropId: string) => void;
 }
+
+interface FloatingDamageEntry {
+  el: HTMLElement;
+  worldX: number;
+  worldY: number;
+  worldZ: number;
+  age: number;
+  maxAge: number;
+}
+
+interface PaperdollSlotSpec {
+  slot: EquipmentSlotId;
+  label: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+const PAPERDOLL_SLOTS: readonly PaperdollSlotSpec[] = [
+  { slot: 'mainHand', label: 'Оружие I', left: 26, top: 44, width: 68, height: 112 },
+  { slot: 'gloves', label: 'Перчатки', left: 26, top: 168, width: 68, height: 68 },
+  { slot: 'ringLeft', label: 'Кольцо', left: 108, top: 192, width: 44, height: 44 },
+
+  { slot: 'helm', label: 'Шлем', left: 168, top: 14, width: 70, height: 68 },
+  { slot: 'chest', label: 'Броня', left: 164, top: 90, width: 78, height: 104 },
+  { slot: 'belt', label: 'Пояс', left: 164, top: 202, width: 78, height: 40 },
+
+  { slot: 'amulet', label: 'Амулет', left: 254, top: 52, width: 44, height: 44 },
+  { slot: 'ringRight', label: 'Кольцо', left: 254, top: 192, width: 44, height: 44 },
+
+  { slot: 'cloak', label: 'Накидка', left: 314, top: 26, width: 68, height: 96 },
+  { slot: 'offHand', label: 'Лев. рука', left: 314, top: 130, width: 68, height: 68 },
+  { slot: 'boots', label: 'Сапоги', left: 314, top: 206, width: 68, height: 68 },
+];
 
 export class GameUiController {
   private readonly root: HTMLElement;
   private settings: GameSettings;
+  private inventoryOpen = false;
+  private lastRenderedInvVersion = -1;
 
   private mainMenuEl!: HTMLElement;
   private storyModalEl!: HTMLElement;
@@ -26,11 +73,30 @@ export class GameUiController {
   private settingsModalEl!: HTMLElement;
   private polygonHudEl!: HTMLElement;
   private inspectorEl!: HTMLElement;
+  private inventoryDrawerEl!: HTMLElement;
+  private paperdollStageEl!: HTMLElement;
+  private bagGridEl!: HTMLElement;
+  private invStatsStripEl!: HTMLElement;
+  private tooltipEl!: HTMLElement;
+  private worldLabelsEl!: HTMLElement;
   private debugOverlayEl!: HTMLElement;
-  private controlsHintEl!: HTMLElement;
-
   private debugStatsEl!: HTMLElement;
   private debugLogsEl!: HTMLElement;
+
+  // PoE 2 Bottom HUD refs
+  private hpOrbFillEl!: HTMLElement;
+  private hpReadoutEl!: HTMLElement;
+  private mpOrbFillEl!: HTMLElement;
+  private mpReadoutEl!: HTMLElement;
+  private xpFillEl!: HTMLElement;
+  private lmbSlotGlyphEl!: HTMLElement;
+  private dodgePipsContainerEl!: HTMLElement;
+
+  private readonly damageFloaters: FloatingDamageEntry[] = [];
+  private draggedPayload:
+    | { from: 'bag'; instanceId: string }
+    | { from: 'equip'; slot: EquipmentSlotId }
+    | null = null;
 
   constructor(
     container: HTMLElement,
@@ -47,8 +113,29 @@ export class GameUiController {
     this.syncVisibility();
   }
 
+  public isInventoryOpen(): boolean {
+    return this.inventoryOpen;
+  }
+
+  public toggleInventory(): boolean {
+    this.inventoryOpen = !this.inventoryOpen;
+    this.hideTooltip();
+    this.syncVisibility();
+    this.renderInventoryContents(true);
+    return this.inventoryOpen;
+  }
+
+  public setInventoryOpen(open: boolean): void {
+    this.inventoryOpen = open;
+    if (!open) this.hideTooltip();
+    this.syncVisibility();
+    if (open) this.renderInventoryContents(true);
+  }
+
   public bindWorld(world: PolygonWorld): void {
     this.world = world;
+    this.lastRenderedInvVersion = -1;
+    this.renderInventoryContents(true);
     this.refreshInspectorState();
   }
 
@@ -56,6 +143,21 @@ export class GameUiController {
     this.settings = structuredClone(next);
     this.refreshSettingsControls();
     this.refreshInspectorState();
+  }
+
+  public spawnFloatingDamage(worldX: number, worldZ: number, damage: number, isCrit: boolean): void {
+    const el = document.createElement('div');
+    el.className = `damage-floater${isCrit ? ' crit' : ''}`;
+    el.textContent = isCrit ? `${damage}!` : String(damage);
+    this.worldLabelsEl.appendChild(el);
+    this.damageFloaters.push({
+      el,
+      worldX: worldX + (Math.random() - 0.5) * 0.25,
+      worldY: 1.75,
+      worldZ,
+      age: 0,
+      maxAge: 0.82,
+    });
   }
 
   private buildDom(): void {
@@ -71,36 +173,30 @@ export class GameUiController {
         </div>
 
         <nav class="menu-nav" aria-label="Главное меню">
-          <button id="btn-menu-play" class="gothic-btn">
-            Играть
-          </button>
+          <button id="btn-menu-play" class="gothic-btn">Играть</button>
           <button id="btn-menu-polygon" class="gothic-btn polygon-highlight">
             Тест-полигон <span class="btn-badge">DEV LAB</span>
           </button>
-          <button id="btn-menu-settings" class="gothic-btn">
-            Настройки
-          </button>
-          <button id="btn-menu-quit" class="gothic-btn danger">
-            Выход
-          </button>
+          <button id="btn-menu-settings" class="gothic-btn">Настройки</button>
+          <button id="btn-menu-quit" class="gothic-btn danger">Выход</button>
         </nav>
 
         <div class="menu-footer">
-          Версия 0.1.0 (Prototype M1) &bull; Движок: Simulation Core 60Hz + Valheim&times;D2 Shaders
+          Версия 0.2.0 (Milestone 2) &bull; Инвентарь PoE 2, Боёвка ЛКМ, Сундук и 2-зарядный Перекат
         </div>
       </section>
 
-      <!-- STORY PREVIEW MODAL ("ИГРАТЬ") -->
+      <!-- STORY PREVIEW MODAL -->
       <section id="modal-story" class="modal-backdrop hidden">
         <div class="gothic-panel">
           <h2 class="panel-title">Акт I: Падение с Сервера</h2>
           <p class="panel-desc">
-            Сюжетная кампания и выбор аутентичных классов участников Discord-сервера откроются после
-            утверждения базового визуала, света и плавности движения на <strong>Тест-полигоне</strong>.
+            Сюжетная кампания и уникальные классы участников Discord-сервера строятся поверх текущего
+            боевого и ролевого ядра.
           </p>
           <p class="panel-desc">
-            Сейчас вы можете сразу перейти на <strong>Тест-полигон</strong>, побегать базовым странником на
-            <strong>WASD</strong>, приблизить камеру колесом мыши и настроить атмосферу.
+            Загляните на <strong>Тест-полигон</strong>: откройте стартовый сундук, примерьте снаряжение в
+            инвентаре <strong>[I]</strong>, протестируйте деревянный меч на <strong>ЛКМ</strong> и двойной перекат на <strong>Пробел</strong>!
           </p>
           <div class="panel-actions">
             <button id="btn-story-back" class="small-btn">Назад в меню</button>
@@ -109,26 +205,28 @@ export class GameUiController {
         </div>
       </section>
 
-      <!-- TEST POLYGON HUD -->
+      <!-- TEST POLYGON HUD & OVERLAYS -->
       <section id="hud-polygon" class="polygon-hud hidden">
+        <div id="world-labels" class="world-labels-layer"></div>
+
         <div class="hud-top-bar">
           <div class="zone-plaque">
             <div class="zone-name">Тест-полигон: Святилище Руин</div>
-            <div class="zone-sub">Базовая модель &bull; Проверка визуала Valheim &times; Diablo II и движения WASD</div>
+            <div class="zone-sub">
+              WASD: Бег &bull; ЛКМ: Удар &bull; Space: Перекат &bull; F: Сундук/Лут &bull; I: Инвентарь
+            </div>
           </div>
           <div class="hud-quick-buttons">
-            <button id="btn-hud-inspector" class="small-btn primary">Лаборатория визуала [Tab]</button>
-            <button id="btn-hud-debug" class="small-btn">Телеметрия [F3]</button>
+            <button id="btn-hud-inventory" class="small-btn primary">Инвентарь [I]</button>
+            <button id="btn-hud-inspector" class="small-btn">Визуал [Tab]</button>
+            <button id="btn-hud-debug" class="small-btn">Лог [F3]</button>
             <button id="btn-hud-pause" class="small-btn">Меню [Esc]</button>
           </div>
         </div>
 
-        <!-- VISUAL INSPECTOR DRAWER -->
+        <!-- VISUAL LAB DRAWER (LEFT SIDE) -->
         <aside id="polygon-inspector" class="inspector-drawer hidden">
-          <div class="panel-title" style="font-size: 17px;">Лаборатория Визуала</div>
-          <p class="panel-desc" style="margin-bottom: 10px; font-size: 12.5px;">
-            Настраивайте освещение, туман, пикселизацию и экипировку модели прямо на ходу.
-          </p>
+          <div class="panel-title" style="font-size: 16px;">Лаборатория Визуала</div>
 
           <div class="settings-section-title">Атмосфера и Свет</div>
           <div class="segmented-group">
@@ -169,21 +267,14 @@ export class GameUiController {
             </div>
           </div>
 
-          <div class="settings-section-title">Базовая модель героя</div>
-          <div class="segmented-group">
-            <button data-headgear="hood" class="seg-btn">Капюшон</button>
-            <button data-headgear="helm" class="seg-btn">Шлем</button>
-            <button data-headgear="bare" class="seg-btn">Без шлема</button>
+          <div class="settings-section-title">Проверка Idle-анимаций и Шмота</div>
+          <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+            <button id="btn-fidget-butt" class="small-btn" style="flex: 1; font-size: 11px;">Почесаться</button>
+            <button id="btn-fidget-hand" class="small-btn" style="flex: 1; font-size: 11px;">Осмотреть руку</button>
           </div>
-
-          <div class="setting-row" style="margin-top: 6px;">
-            <label>Походный плащ</label>
-            <input id="insp-cloak" type="checkbox" checked />
-          </div>
-          <div class="setting-row">
-            <label>Поясной фонарь (Light Radius)</label>
-            <input id="insp-lantern" type="checkbox" checked />
-          </div>
+          <button id="btn-quick-equip-all" class="small-btn primary" style="width: 100%; margin-bottom: 6px;">
+            Выдать и надеть весь сет сразу
+          </button>
 
           <div class="settings-section-title">Камера и Сцена</div>
           <div class="setting-row">
@@ -194,26 +285,99 @@ export class GameUiController {
             </div>
           </div>
 
-          <div style="display: flex; gap: 8px; margin-top: 12px;">
+          <div style="display: flex; gap: 8px; margin-top: 10px;">
             <button id="btn-insp-reset-pos" class="small-btn" style="flex: 1;">В центр</button>
             <button id="btn-insp-reseed" class="small-btn" style="flex: 1;">Новый Seed</button>
           </div>
         </aside>
 
-        <!-- DIAGNOSTICS OVERLAY (F3) -->
+        <!-- PATH OF EXILE 2 RIGHT-SIDE INVENTORY PANEL [I] -->
+        <aside id="poe-inventory" class="poe-inventory-drawer hidden">
+          <div class="inv-header">
+            <span class="inv-title">Инвентарь Попаданца</span>
+            <button id="btn-inv-close" class="small-btn" style="padding: 4px 10px;">✕</button>
+          </div>
+
+          <div id="inv-stats-strip" class="inv-stats-strip"></div>
+
+          <div id="paperdoll-stage" class="paperdoll-stage">
+            <div class="weapon-set-tabs">
+              <span class="ws-tab">Набор I</span>
+              <span class="ws-tab locked">Набор II</span>
+            </div>
+          </div>
+
+          <div class="bag-grid-label">
+            <span>Рюкзак (12 &times; 5)</span>
+            <span>Клик / ПКМ — надеть или снять</span>
+          </div>
+          <div id="poe-bag-grid" class="poe-bag-grid"></div>
+        </aside>
+
+        <!-- DIAGNOSTICS OVERLAY [F3] -->
         <div id="debug-overlay" class="debug-overlay hidden">
           <div id="debug-stats"></div>
           <div id="debug-logs" class="debug-log-list"></div>
         </div>
 
-        <div id="controls-hint" class="controls-hint-bar">
-          Движение: <span class="key-cap">W</span><span class="key-cap">A</span><span class="key-cap">S</span><span class="key-cap">D</span>
-          &bull; Ускорение: <span class="key-cap">Shift</span>
-          &bull; Камера: <span class="key-cap">Колесо мыши</span>
-          &bull; Визуал: <span class="key-cap">Tab</span>
-          &bull; Пауза: <span class="key-cap">Esc</span>
+        <!-- PATH OF EXILE 2 BOTTOM GOTHIC HUD DOCK -->
+        <div class="poe-bottom-dock">
+          <div class="vital-orb-wrap">
+            <div id="orb-hp-text" class="vital-readout">100 / 100</div>
+            <div class="vital-orb hp">
+              <div id="orb-hp-fill" class="vital-orb-fill"></div>
+              <div class="vital-orb-gloss"></div>
+            </div>
+          </div>
+
+          <div class="dock-center">
+            <div class="dodge-Roll-strip">
+              <span class="dodge-caption">Перекат [Space]</span>
+              <div id="dodge-pips" class="dodge-pips"></div>
+            </div>
+
+            <div class="dock-slots-row">
+              <div class="flask-group">
+                <div class="flask-slot life" title="Фляга Жизни"><span class="slot-bind">1</span>🧪</div>
+                <div class="flask-slot mana" title="Фляга Маны"><span class="slot-bind">2</span>🧪</div>
+              </div>
+
+              <div class="skill-group">
+                <div class="skill-slot active-lmb" title="Основная атака (ЛКМ)">
+                  <span class="slot-bind">ЛКМ</span>
+                  <span id="lmb-skill-glyph">✊</span>
+                </div>
+                <div class="skill-slot" title="Вторичное умение (ПКМ)"><span class="slot-bind">ПКМ</span>·</div>
+                <div class="skill-slot" title="Умение Q"><span class="slot-bind">Q</span>·</div>
+                <div class="skill-slot" title="Умение E"><span class="slot-bind">E</span>·</div>
+                <div class="skill-slot" title="Умение R"><span class="slot-bind">R</span>·</div>
+                <div id="btn-dock-bag" class="skill-slot bag-btn" title="Инвентарь [I]">
+                  <span class="slot-bind">I</span>🎒
+                </div>
+              </div>
+            </div>
+
+            <div class="xp-bar-wrap">
+              <span class="xp-level-tag">Ур. 1</span>
+              <div class="xp-bar-track">
+                <div id="xp-bar-fill" class="xp-bar-fill"></div>
+                <div class="xp-bar-notches"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="vital-orb-wrap">
+            <div id="orb-mp-text" class="vital-readout">50 / 50</div>
+            <div class="vital-orb mp">
+              <div id="orb-mp-fill" class="vital-orb-fill"></div>
+              <div class="vital-orb-gloss"></div>
+            </div>
+          </div>
         </div>
       </section>
+
+      <!-- FLOATING POE ITEM TOOLTIP -->
+      <div id="poe-tooltip" class="poe-tooltip hidden"></div>
 
       <!-- PAUSE MODAL -->
       <section id="modal-pause" class="modal-backdrop hidden">
@@ -294,12 +458,6 @@ export class GameUiController {
             </div>
           </div>
 
-          <div class="settings-section-title">Интерфейс</div>
-          <div class="setting-row">
-            <label for="set-hints">Показывать подсказку клавиш внизу</label>
-            <input id="set-hints" type="checkbox" />
-          </div>
-
           <div class="panel-actions">
             <button id="btn-settings-defaults" class="small-btn">Сбросить по умолчанию</button>
             <button id="btn-settings-close" class="small-btn primary">Готово</button>
@@ -314,17 +472,32 @@ export class GameUiController {
     this.settingsModalEl = this.q('#modal-settings');
     this.polygonHudEl = this.q('#hud-polygon');
     this.inspectorEl = this.q('#polygon-inspector');
+    this.inventoryDrawerEl = this.q('#poe-inventory');
+    this.paperdollStageEl = this.q('#paperdoll-stage');
+    this.bagGridEl = this.q('#poe-bag-grid');
+    this.invStatsStripEl = this.q('#inv-stats-strip');
+    this.tooltipEl = this.q('#poe-tooltip');
+    this.worldLabelsEl = this.q('#world-labels');
     this.debugOverlayEl = this.q('#debug-overlay');
-    this.controlsHintEl = this.q('#controls-hint');
     this.debugStatsEl = this.q('#debug-stats');
     this.debugLogsEl = this.q('#debug-logs');
+
+    this.hpOrbFillEl = this.q('#orb-hp-fill');
+    this.hpReadoutEl = this.q('#orb-hp-text');
+    this.mpOrbFillEl = this.q('#orb-mp-fill');
+    this.mpReadoutEl = this.q('#orb-mp-text');
+    this.xpFillEl = this.q('#xp-bar-fill');
+    this.lmbSlotGlyphEl = this.q('#lmb-skill-glyph');
+    this.dodgePipsContainerEl = this.q('#dodge-pips');
 
     this.wireMainMenu();
     this.wirePauseAndStory();
     this.wireSettingsModal();
     this.wirePolygonInspector();
+    this.wireInventoryButtons();
     this.refreshSettingsControls();
     this.refreshInspectorState();
+    this.renderInventoryContents(true);
   }
 
   private q<T extends HTMLElement>(selector: string): T {
@@ -395,12 +568,30 @@ export class GameUiController {
 
     this.q('#btn-pause-mainmenu').addEventListener('click', () => {
       this.callbacks.onUiSound();
+      this.setInventoryOpen(false);
       this.stateMachine.transitionTo('MAIN_MENU');
     });
 
     this.q('#btn-pause-quit').addEventListener('click', () => {
       this.callbacks.onUiSound(true);
       this.callbacks.onQuitGame();
+    });
+  }
+
+  private wireInventoryButtons(): void {
+    this.q('#btn-hud-inventory').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.toggleInventory();
+    });
+
+    this.q('#btn-dock-bag').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.toggleInventory();
+    });
+
+    this.q('#btn-inv-close').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.setInventoryOpen(false);
     });
   }
 
@@ -451,11 +642,6 @@ export class GameUiController {
       emit();
     });
 
-    this.q<HTMLInputElement>('#set-hints').addEventListener('change', (e) => {
-      this.settings.gameplay.showControlsOverlay = (e.target as HTMLInputElement).checked;
-      emit();
-    });
-
     this.q('#btn-settings-defaults').addEventListener('click', () => {
       this.callbacks.onUiSound();
       this.settings = createDefaultSettings();
@@ -485,15 +671,6 @@ export class GameUiController {
       });
     });
 
-    this.root.querySelectorAll<HTMLButtonElement>('[data-headgear]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.callbacks.onUiSound();
-        const style = btn.dataset.headgear as HeadgearStyle;
-        this.world.setHeadgear(style);
-        this.refreshInspectorState();
-      });
-    });
-
     this.q<HTMLInputElement>('#insp-fog').addEventListener('input', (e) => {
       this.settings.display.fogDensity = Number((e.target as HTMLInputElement).value);
       emit();
@@ -519,12 +696,26 @@ export class GameUiController {
       emit();
     });
 
-    this.q<HTMLInputElement>('#insp-cloak').addEventListener('change', (e) => {
-      this.world.setCloakVisible((e.target as HTMLInputElement).checked);
+    this.q('#btn-fidget-butt').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.world.triggerFidgetManual('scratch_butt');
     });
 
-    this.q<HTMLInputElement>('#insp-lantern').addEventListener('change', (e) => {
-      this.world.setLanternVisible((e.target as HTMLInputElement).checked);
+    this.q('#btn-fidget-hand').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.world.triggerFidgetManual('inspect_hand');
+    });
+
+    this.q('#btn-quick-equip-all').addEventListener('click', () => {
+      for (const defId of STARTER_CHEST_LOOT_IDS) {
+        const added = this.world.inventory.addItemByDefId(defId);
+        if (added.ok && added.item) {
+          this.world.inventory.equipFromBag(added.item.instanceId);
+        }
+      }
+      this.world.syncVitalsWithEquipment();
+      this.callbacks.onEquipAudio('iron', true);
+      this.renderInventoryContents(true);
     });
 
     this.q('#btn-insp-reset-pos').addEventListener('click', () => {
@@ -536,6 +727,320 @@ export class GameUiController {
       this.callbacks.onUiSound(true);
       const nextSeed = Math.floor(Math.random() * 900000) + 100000;
       this.callbacks.onRegenerateSeed(nextSeed);
+    });
+  }
+
+  public renderInventoryContents(force = false): void {
+    const ver = this.world.inventory.getVersion();
+    if (!force && ver === this.lastRenderedInvVersion) return;
+    this.lastRenderedInvVersion = ver;
+
+    const inv = this.world.inventory;
+    const stats = inv.computeCharacterStats();
+
+    // 1. Live Character Stats Strip
+    this.invStatsStripEl.innerHTML = `
+      <div>Урон ЛКМ<span class="inv-stat-val">${stats.weapon.minDamage}–${stats.weapon.maxDamage}</span></div>
+      <div>Броня<span class="inv-stat-val">${stats.armor}</span></div>
+      <div>Здоровье<span class="inv-stat-val">${stats.maxHp}</span></div>
+      <div>Бег<span class="inv-stat-val">${Math.round(stats.moveSpeedMultiplier * 100)}%</span></div>
+    `;
+
+    // 2. Paperdoll Slots
+    this.paperdollStageEl.querySelectorAll('.eq-slot').forEach((n) => n.remove());
+    for (const spec of PAPERDOLL_SLOTS) {
+      const equipped = inv.getEquipped(spec.slot);
+      const slotEl = document.createElement('div');
+      slotEl.className = `eq-slot${equipped ? ' filled' : ''}`;
+      slotEl.dataset.slot = spec.slot;
+      slotEl.style.left = `${spec.left}px`;
+      slotEl.style.top = `${spec.top}px`;
+      slotEl.style.width = `${spec.width}px`;
+      slotEl.style.height = `${spec.height}px`;
+
+      if (equipped) {
+        slotEl.draggable = true;
+        slotEl.innerHTML = `
+          <div class="eq-item-glyph">${equipped.def.iconGlyph}</div>
+          <div class="eq-item-short">${equipped.def.name.split(' ')[0]}</div>
+        `;
+        this.attachTooltipHandlers(slotEl, equipped, 'Клик / ПКМ — снять в рюкзак');
+
+        const handleUnequip = (e: MouseEvent) => {
+          e.preventDefault();
+          const res = inv.unequipSlotToBag(spec.slot);
+          if (res.ok && res.audioMaterial) {
+            this.world.syncVitalsWithEquipment();
+            this.callbacks.onEquipAudio(res.audioMaterial, false);
+            this.hideTooltip();
+            this.renderInventoryContents(true);
+          }
+        };
+        slotEl.addEventListener('click', handleUnequip);
+        slotEl.addEventListener('contextmenu', handleUnequip);
+        slotEl.addEventListener('dragstart', () => {
+          this.draggedPayload = { from: 'equip', slot: spec.slot };
+          this.hideTooltip();
+        });
+      } else {
+        slotEl.innerHTML = `<span class="eq-slot-placeholder">${spec.label}</span>`;
+      }
+
+      slotEl.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        slotEl.classList.add('drag-over');
+      });
+      slotEl.addEventListener('dragleave', () => slotEl.classList.remove('drag-over'));
+      slotEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        slotEl.classList.remove('drag-over');
+        if (this.draggedPayload?.from === 'bag') {
+          const res = inv.equipFromBag(this.draggedPayload.instanceId, spec.slot);
+          if (res.ok && res.audioMaterial) {
+            this.world.syncVitalsWithEquipment();
+            this.callbacks.onEquipAudio(res.audioMaterial, true);
+            this.renderInventoryContents(true);
+          }
+        }
+        this.draggedPayload = null;
+      });
+
+      this.paperdollStageEl.appendChild(slotEl);
+    }
+
+    // 3. 12x5 Grid Cells + Placed Items
+    this.bagGridEl.innerHTML = '';
+    for (let r = 0; r < InventorySystem.ROWS; r++) {
+      for (let c = 0; c < InventorySystem.COLS; c++) {
+        const cell = document.createElement('div');
+        cell.className = 'bag-cell';
+        cell.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          cell.classList.add('drag-over');
+        });
+        cell.addEventListener('dragleave', () => cell.classList.remove('drag-over'));
+        cell.addEventListener('drop', (e) => {
+          e.preventDefault();
+          cell.classList.remove('drag-over');
+          if (!this.draggedPayload) return;
+          if (this.draggedPayload.from === 'bag') {
+            if (inv.moveBagItem(this.draggedPayload.instanceId, c, r)) {
+              this.callbacks.onUiSound();
+              this.renderInventoryContents(true);
+            }
+          } else if (this.draggedPayload.from === 'equip') {
+            const res = inv.unequipSlotToBag(this.draggedPayload.slot, c, r);
+            if (res.ok && res.audioMaterial) {
+              this.world.syncVitalsWithEquipment();
+              this.callbacks.onEquipAudio(res.audioMaterial, false);
+              this.renderInventoryContents(true);
+            }
+          }
+          this.draggedPayload = null;
+        });
+        this.bagGridEl.appendChild(cell);
+      }
+    }
+
+    for (const placement of inv.getBagPlacements()) {
+      const { item, col, row } = placement;
+      const card = document.createElement('div');
+      card.className = `bag-item-card rarity-${item.def.rarity}`;
+      card.draggable = true;
+      card.style.left = `${col * 34}px`;
+      card.style.top = `${row * 34}px`;
+      card.style.width = `${item.def.gridWidth * 34}px`;
+      card.style.height = `${item.def.gridHeight * 34}px`;
+      card.innerHTML = `<div class="eq-item-glyph">${item.def.iconGlyph}</div>`;
+
+      this.attachTooltipHandlers(card, item, 'Клик / ПКМ — надеть на персонажа');
+
+      const equipHandler = (e: MouseEvent) => {
+        e.preventDefault();
+        const res = inv.equipFromBag(item.instanceId);
+        if (res.ok && res.audioMaterial) {
+          this.world.syncVitalsWithEquipment();
+          this.callbacks.onEquipAudio(res.audioMaterial, true);
+          this.hideTooltip();
+          this.renderInventoryContents(true);
+        }
+      };
+      card.addEventListener('click', equipHandler);
+      card.addEventListener('contextmenu', equipHandler);
+      card.addEventListener('dragstart', () => {
+        this.draggedPayload = { from: 'bag', instanceId: item.instanceId };
+        this.hideTooltip();
+      });
+
+      this.bagGridEl.appendChild(card);
+    }
+  }
+
+  private attachTooltipHandlers(el: HTMLElement, item: ItemInstance, actionHint: string): void {
+    el.addEventListener('mouseenter', (e) => {
+      const d = item.def;
+      this.tooltipEl.innerHTML = `
+        <div class="tt-header rarity-${d.rarity}">
+          <div class="tt-name">${d.name}</div>
+          <div class="tt-type">${d.typeLine} (${d.gridWidth}&times;${d.gridHeight})</div>
+        </div>
+        <div class="tt-body">
+          ${d.statLines.map((s) => `<div class="tt-stat">${s}</div>`).join('')}
+          <div class="tt-flavor">&laquo;${d.flavorText}&raquo;</div>
+          <div class="tt-hint">${actionHint}</div>
+        </div>
+      `;
+      this.tooltipEl.classList.remove('hidden');
+      this.positionTooltip(e.clientX, e.clientY);
+    });
+
+    el.addEventListener('mousemove', (e) => {
+      this.positionTooltip(e.clientX, e.clientY);
+    });
+
+    el.addEventListener('mouseleave', () => {
+      this.hideTooltip();
+    });
+  }
+
+  private positionTooltip(clientX: number, clientY: number): void {
+    const w = 292;
+    const h = this.tooltipEl.offsetHeight || 190;
+    const left = Math.max(10, Math.min(window.innerWidth - w - 12, clientX - w - 16));
+    const top = Math.max(10, Math.min(window.innerHeight - h - 12, clientY - 24));
+    this.tooltipEl.style.left = `${left}px`;
+    this.tooltipEl.style.top = `${top}px`;
+  }
+
+  private hideTooltip(): void {
+    this.tooltipEl.classList.add('hidden');
+  }
+
+  /**
+   * Per-frame update of PoE 2 Bottom HUD Orbs, Dodge Pips, LMB Skill Icon,
+   * World Chest/Loot Labels, and Floating Damage Numbers.
+   */
+  public updateLiveHudAndProjections(
+    dt: number,
+    projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
+  ): void {
+    if (this.stateMachine.getState() !== 'TEST_POLYGON') return;
+
+    const p = this.world.player;
+    const stats = this.world.inventory.computeCharacterStats();
+
+    // 1. HP & Mana Orbs + XP Bar + LMB Icon
+    const hpPct = p.maxHp > 0 ? Math.round((p.hp / p.maxHp) * 100) : 100;
+    const mpPct = p.maxMana > 0 ? Math.round((p.mana / p.maxMana) * 100) : 100;
+    this.hpOrbFillEl.style.height = `${hpPct}%`;
+    this.hpReadoutEl.textContent = `${p.hp} / ${p.maxHp}`;
+    this.mpOrbFillEl.style.height = `${mpPct}%`;
+    this.mpReadoutEl.textContent = `${p.mana} / ${p.maxMana}`;
+    this.xpFillEl.style.width = `${Math.round(p.xpRatio * 100)}%`;
+    this.lmbSlotGlyphEl.textContent = stats.isUnarmed ? '✊' : '🗡';
+
+    // 2. 2-Charge Mini Dodge Roll Bar
+    const maxC = this.world.dodgeProfile.maxCharges;
+    if (this.dodgePipsContainerEl.children.length !== maxC) {
+      this.dodgePipsContainerEl.innerHTML = Array.from({ length: maxC })
+        .map(() => `<div class="dodge-pip"><div class="dodge-pip-fill"></div></div>`)
+        .join('');
+    }
+    for (let i = 0; i < maxC; i++) {
+      const pip = this.dodgePipsContainerEl.children[i] as HTMLElement;
+      const fill = pip.firstElementChild as HTMLElement;
+      if (i < p.dodgeCharges) {
+        pip.classList.remove('recharging');
+        fill.style.width = '100%';
+      } else if (i === p.dodgeCharges) {
+        pip.classList.add('recharging');
+        fill.style.width = `${Math.round(p.dodgeRechargeProgress * 100)}%`;
+      } else {
+        pip.classList.add('recharging');
+        fill.style.width = '0%';
+      }
+    }
+
+    if (this.inventoryOpen) {
+      this.renderInventoryContents(false);
+    }
+
+    // 3. Reconcile World Chest Plaque & Ground Loot Nameplates
+    this.syncWorldInteractiveLabels(projectFn);
+
+    // 4. Animate Floating Damage Numbers
+    for (let i = this.damageFloaters.length - 1; i >= 0; i--) {
+      const f = this.damageFloaters[i]!;
+      f.age += dt;
+      if (f.age >= f.maxAge) {
+        f.el.remove();
+        this.damageFloaters.splice(i, 1);
+        continue;
+      }
+      f.worldY += dt * 1.15;
+      const proj = projectFn(f.worldX, f.worldY, f.worldZ);
+      f.el.style.left = `${proj.x}px`;
+      f.el.style.top = `${proj.y}px`;
+      f.el.style.opacity = String(1 - Math.pow(f.age / f.maxAge, 1.6));
+    }
+  }
+
+  private syncWorldInteractiveLabels(
+    projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
+  ): void {
+    // Chest Plaque
+    let chestBtn = this.worldLabelsEl.querySelector<HTMLElement>('[data-chest-label]');
+    if (!this.world.chest.isOpen) {
+      if (!chestBtn) {
+        chestBtn = document.createElement('div');
+        chestBtn.dataset.chestLabel = '1';
+        chestBtn.className = 'loot-label chest-label';
+        chestBtn.textContent = '📦 Сундук Безднаря [Клик / F]';
+        chestBtn.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          this.callbacks.onOpenChestClicked();
+        });
+        this.worldLabelsEl.appendChild(chestBtn);
+      }
+      const cProj = projectFn(this.world.chest.x, 1.18, this.world.chest.z);
+      chestBtn.style.left = `${cProj.x}px`;
+      chestBtn.style.top = `${cProj.y}px`;
+      chestBtn.classList.toggle('hidden', !cProj.visible);
+    } else if (chestBtn) {
+      chestBtn.remove();
+    }
+
+    // Ground Loot Nameplates
+    const activeDropIds = new Set(this.world.groundDrops.map((d) => d.dropId));
+    this.worldLabelsEl.querySelectorAll<HTMLElement>('[data-drop-id]').forEach((el) => {
+      if (!activeDropIds.has(el.dataset.dropId!)) {
+        el.remove();
+      }
+    });
+
+    this.world.groundDrops.forEach((drop, idx) => {
+      let labelEl = this.worldLabelsEl.querySelector<HTMLElement>(
+        `[data-drop-id="${drop.dropId}"]`
+      );
+      if (!labelEl) {
+        labelEl = document.createElement('div');
+        labelEl.dataset.dropId = drop.dropId;
+        labelEl.className = `loot-label rarity-${drop.rarity}`;
+        labelEl.textContent = drop.name;
+        labelEl.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          this.callbacks.onLootDropClicked(drop.dropId);
+        });
+        this.worldLabelsEl.appendChild(labelEl);
+      }
+
+      const k = drop.spawnAnim;
+      const wx = drop.startX + (drop.x - drop.startX) * k;
+      const wz = drop.startZ + (drop.z - drop.startZ) * k;
+      const proj = projectFn(wx, 0.45 + (idx % 3) * 0.28, wz);
+      labelEl.style.left = `${proj.x}px`;
+      labelEl.style.top = `${proj.y}px`;
+      labelEl.classList.toggle('hidden', !proj.visible);
     });
   }
 
@@ -558,17 +1063,19 @@ export class GameUiController {
       'hidden',
       state !== 'TEST_POLYGON' || !this.stateMachine.isPolygonInspectorOpen()
     );
+    this.inventoryDrawerEl.classList.toggle(
+      'hidden',
+      state !== 'TEST_POLYGON' || !this.inventoryOpen
+    );
     this.debugOverlayEl.classList.toggle(
       'hidden',
       state !== 'TEST_POLYGON' || !this.stateMachine.isDebugOverlayOpen()
     );
-    this.controlsHintEl.classList.toggle('hidden', !this.settings.gameplay.showControlsOverlay);
   }
 
   private refreshSettingsControls(): void {
     const d = this.settings.display;
     const a = this.settings.audio;
-    const g = this.settings.gameplay;
 
     this.q<HTMLInputElement>('#set-fullscreen').checked = d.fullscreen;
     this.q<HTMLSelectElement>('#set-shadows').value = d.shadows;
@@ -584,9 +1091,6 @@ export class GameUiController {
     this.q('#set-master-val').textContent = `${Math.round(a.masterVolume * 100)}%`;
     this.q<HTMLInputElement>('#set-sfx').value = String(a.sfxVolume);
     this.q('#set-sfx-val').textContent = `${Math.round(a.sfxVolume * 100)}%`;
-
-    this.q<HTMLInputElement>('#set-hints').checked = g.showControlsOverlay;
-    this.controlsHintEl.classList.toggle('hidden', !g.showControlsOverlay);
   }
 
   private refreshInspectorState(): void {
@@ -597,27 +1101,16 @@ export class GameUiController {
       btn.classList.toggle('active', btn.dataset.preset === d.lightingPreset);
     });
 
-    this.root.querySelectorAll<HTMLButtonElement>('[data-headgear]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.headgear === this.world.player.headgear);
-    });
-
     this.q<HTMLInputElement>('#insp-fog').value = String(d.fogDensity);
     this.q('#insp-fog-val').textContent = `${Math.round(d.fogDensity * 100)}%`;
-
     this.q<HTMLInputElement>('#insp-torch').value = String(d.torchIntensity);
     this.q('#insp-torch-val').textContent = `${Math.round(d.torchIntensity * 100)}%`;
-
     this.q<HTMLInputElement>('#insp-pixel').value = String(d.pixelStep);
     this.q('#insp-pixel-val').textContent = `${d.pixelStep.toFixed(2)}x`;
-
     this.q<HTMLInputElement>('#insp-dither').value = String(d.retroDither);
     this.q('#insp-dither-val').textContent = `${Math.round(d.retroDither * 100)}%`;
-
     this.q<HTMLInputElement>('#insp-azimuth').value = String(g.cameraAzimuthDeg);
     this.q('#insp-azimuth-val').textContent = `${Math.round(g.cameraAzimuthDeg)}°`;
-
-    this.q<HTMLInputElement>('#insp-cloak').checked = this.world.player.cloakVisible;
-    this.q<HTMLInputElement>('#insp-lantern').checked = this.world.player.lanternVisible;
   }
 
   public updateDiagnostics(fps: number): void {
@@ -625,10 +1118,10 @@ export class GameUiController {
     const p = this.world.player;
     const speed = Math.hypot(p.velocity.x, p.velocity.z);
     this.debugStatsEl.innerHTML =
-      `<strong>FPS:</strong> ${Math.round(fps)} | <strong>Sim Tick:</strong> ${this.world.getTickCount()} (60 Hz) | <strong>Seed:</strong> ${this.world.seed}<br/>` +
-      `<strong>Pos XZ:</strong> (${p.position.x.toFixed(2)}, ${p.position.z.toFixed(2)}) | <strong>Speed:</strong> ${speed.toFixed(2)} m/s | <strong>Steps:</strong> ${p.stepCount}`;
+      `<strong>FPS:</strong> ${Math.round(fps)} | <strong>Tick:</strong> ${this.world.getTickCount()} | <strong>Dodge:</strong> ${p.dodgeCharges}/${this.world.dodgeProfile.maxCharges} | <strong>Fidget:</strong> ${p.activeFidget}<br/>` +
+      `<strong>Pos XZ:</strong> (${p.position.x.toFixed(2)}, ${p.position.z.toFixed(2)}) | <strong>Speed:</strong> ${speed.toFixed(2)} m/s | <strong>Bag Items:</strong> ${this.world.inventory.getBagPlacements().length}`;
 
-    const recent = this.logger.getTechnicalLogs().slice(-6);
+    const recent = this.logger.getTechnicalLogs().slice(-5);
     this.debugLogsEl.innerHTML = recent
       .map((e) => `[${e.level}] ${e.category}:${e.eventId} — ${e.message}`)
       .join('<br/>');

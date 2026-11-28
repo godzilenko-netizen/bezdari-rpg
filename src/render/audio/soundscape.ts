@@ -1,8 +1,9 @@
 import { AudioSettings } from '../../core/config/settings';
+import { ItemAudioMaterial } from '../../core/items/itemDefinitions';
 
 /**
- * Procedural WebAudio synthesizer for crisp stone footsteps, UI clicks,
- * and subtle Valheim-like hearth/wind ambience (zero external audio files needed).
+ * Procedural WebAudio synthesizer for immersive material-based equipment sounds,
+ * barefoot vs booted footsteps, chest creaks, dodge rolls, sword swings, and dummy hits.
  */
 export class ProceduralSoundscape {
   private ctx: AudioContext | null = null;
@@ -24,12 +25,13 @@ export class ProceduralSoundscape {
     }
 
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.connect(this.ctx.destination);
 
-      // Subtle dark cathedral wind / distant hearth rumble
       const bufferSize = this.ctx.sampleRate * 2;
       const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
       const output = noiseBuffer.getChannelData(0);
@@ -57,7 +59,7 @@ export class ProceduralSoundscape {
       this.initialized = true;
       this.applySettings(this.settings);
     } catch {
-      // Ignore environments without audio output devices
+      // Ignore headless/no-audio device errors
     }
   }
 
@@ -69,41 +71,218 @@ export class ProceduralSoundscape {
     this.ambientGain.gain.setTargetAtTime(next.ambientVolume * 0.45, this.ctx.currentTime, 0.08);
   }
 
-  public playStoneFootstep(stepIndex: number): void {
-    if (!this.ctx || !this.masterGain || this.settings.muted) return;
-    if (this.ctx.state === 'suspended') return;
+  private ready(): boolean {
+    return Boolean(
+      this.ctx &&
+        this.masterGain &&
+        !this.settings.muted &&
+        this.ctx.state !== 'suspended'
+    );
+  }
 
+  public playFootstep(stepIndex: number, isBarefoot: boolean): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
-    const dur = 0.075;
+    const dur = isBarefoot ? 0.055 : 0.085;
     const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < data.length; i++) {
-      const env = Math.exp(-i / (data.length * 0.24));
+      const env = Math.exp(-i / (data.length * (isBarefoot ? 0.18 : 0.26)));
       data[i] = (Math.random() * 2 - 1) * env;
     }
 
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
 
-    const bandpass = this.ctx.createBiquadFilter();
-    bandpass.type = 'bandpass';
-    bandpass.frequency.value = stepIndex % 2 === 0 ? 310 : 355;
-    bandpass.Q.value = 1.4;
+    const filter = this.ctx.createBiquadFilter();
+    if (isBarefoot) {
+      // Soft fleshy slap on stone
+      filter.type = 'bandpass';
+      filter.frequency.value = stepIndex % 2 === 0 ? 520 : 590;
+      filter.Q.value = 0.9;
+    } else {
+      // Heavy heeled leather boot thud
+      filter.type = 'lowpass';
+      filter.frequency.value = stepIndex % 2 === 0 ? 255 : 295;
+    }
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(this.settings.sfxVolume * 0.24, now);
+    gain.gain.setValueAtTime(this.settings.sfxVolume * (isBarefoot ? 0.16 : 0.3), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
-    src.connect(bandpass);
-    bandpass.connect(gain);
+    src.connect(filter);
+    filter.connect(gain);
     gain.connect(this.masterGain);
     src.start(now);
   }
 
-  public playUiClick(heavy = false): void {
-    if (!this.ctx || !this.masterGain || this.settings.muted) return;
-    if (this.ctx.state === 'suspended') return;
+  public playEquipMaterial(material: ItemAudioMaterial, equipping = true): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const v = this.settings.sfxVolume;
 
+    if (material === 'iron' || material === 'lantern_chain') {
+      // Crisp metallic clink + harmonic ring
+      const freqs = material === 'lantern_chain' ? [880, 1320, 1760] : [420, 690];
+      freqs.forEach((f, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const osc = this.ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(equipping ? f : f * 0.85, now + idx * 0.028);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(v * 0.22, now + idx * 0.028);
+        g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.028 + 0.18);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now + idx * 0.028);
+        osc.stop(now + idx * 0.028 + 0.19);
+      });
+      return;
+    }
+
+    if (material === 'wood') {
+      // Dry ash-wood grip clack
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(equipping ? 260 : 210, now);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.09);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(v * 0.32, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.1);
+      return;
+    }
+
+    // Leather / Cloth tactile rustle & strap snap
+    const dur = material === 'cloth' ? 0.19 : 0.14;
+    const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      const env = Math.sin((i / data.length) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = material === 'cloth' ? 920 : 380;
+    filter.Q.value = 1.2;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(v * 0.28, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  public playChestOpen(): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const v = this.settings.sfxVolume;
+
+    // Iron latch clank + oak hinge creak
+    const creak = this.ctx.createOscillator();
+    creak.type = 'sawtooth';
+    creak.frequency.setValueAtTime(135, now);
+    creak.frequency.linearRampToValueAtTime(195, now + 0.16);
+    creak.frequency.exponentialRampToValueAtTime(92, now + 0.34);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 480;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(v * 0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+
+    creak.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    creak.start(now);
+    creak.stop(now + 0.36);
+  }
+
+  public playSwingWhoosh(isUnarmed: boolean): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const dur = isUnarmed ? 0.1 : 0.16;
+    const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.sin((i / data.length) * Math.PI);
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isUnarmed ? 460 : 620, now);
+    bp.frequency.exponentialRampToValueAtTime(220, now + dur);
+    bp.Q.value = 1.6;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(this.settings.sfxVolume * 0.26, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  public playDummyImpact(isCrit: boolean, isUnarmed: boolean): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    const startFreq = isUnarmed ? 150 : isCrit ? 265 : 210;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(58, now + 0.12);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(this.settings.sfxVolume * (isCrit ? 0.44 : 0.32), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  public playDodgeRoll(): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const dur = 0.24;
+    const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (data.length * 0.45));
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 540;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(this.settings.sfxVolume * 0.28, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+  }
+
+  public playUiClick(heavy = false): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';

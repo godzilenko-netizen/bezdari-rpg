@@ -14,6 +14,8 @@ export interface PixelMaterialSet {
   quiltedLeather: THREE.MeshStandardMaterial;
   darkBootsLeather: THREE.MeshStandardMaterial;
   cloakFabric: THREE.MeshStandardMaterial;
+  linenUnderwear: THREE.MeshStandardMaterial;
+  strawBurlap: THREE.MeshStandardMaterial;
   skinTone: THREE.MeshStandardMaterial;
   darkHair: THREE.MeshStandardMaterial;
   runeStoneGlow: THREE.MeshStandardMaterial;
@@ -47,7 +49,7 @@ function makePixelTexture(
 }
 
 function writePixel(
-  buf: Uint8Array,
+  buf: Uint8Array<ArrayBuffer>,
   idx: number,
   r: number,
   g: number,
@@ -61,10 +63,6 @@ function writePixel(
   buf[o + 3] = clamp(Math.round(a), 0, 255);
 }
 
-/**
- * Generates crisp, unfiltered (NearestFilter) procedural pixel textures & bump maps
- * inspired by Valheim's tactile pixel-PBR aesthetic.
- */
 export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
   const texturesToDispose: THREE.Texture[] = [];
   const materialsToDispose: THREE.Material[] = [];
@@ -85,7 +83,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         const idx = y * size + x;
         const p = painter(x, y, rng);
         writePixel(albedoBuf, idx, p.r, p.g, p.b, 255);
-        writePixel(bumpBuf, idx, p.h, p.h, p.h, 255);
+        writePixel(bumpBuf, idx, p.h, p.h, p.h, p.h === undefined ? 255 : 255);
       }
     }
 
@@ -95,7 +93,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     return { albedo, bump };
   };
 
-  // 1. Mossy Flagstone Courtyard Floor (64x64 tiled)
+  // 1. Mossy Flagstone Courtyard Floor
   const floorMaps = registerMaps(
     64,
     18,
@@ -112,35 +110,25 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
       const grain = rng.range(-9, 9);
 
       if (isMortar) {
-        const mossChance = ((x * 13 + y * 29) % 19) < 7;
+        const mossChance = (x * 13 + y * 29) % 19 < 7;
         if (mossChance) {
           return { r: 34 + grain * 0.5, g: 52 + grain, b: 32 + grain * 0.4, h: 38 };
         }
         return { r: 24 + grain * 0.4, g: 26 + grain * 0.4, b: 30 + grain * 0.4, h: 20 };
       }
-
       if (isBevel) {
         return { r: 52 + slabHash, g: 56 + slabHash, b: 63 + slabHash, h: 115 };
       }
-
-      // Subtle Valheim moss tufts near stone edges
       const nearJoint = localX < 4 || localY < 3;
       if (nearJoint && rng.chance(0.16)) {
         return { r: 44 + grain, g: 66 + grain, b: 39 + grain * 0.5, h: 145 };
       }
-
       const base = 66 + slabHash + grain;
-      return {
-        r: base * 0.94,
-        g: base * 0.98,
-        b: base * 1.07,
-        h: 175 + grain * 3,
-      };
+      return { r: base * 0.94, g: base * 0.98, b: base * 1.07, h: 175 + grain * 3 };
     },
     0x101
   );
 
-  // 2. Carved Ruin Stone (Pillars, Arches)
   const carvedMaps = registerMaps(
     32,
     2,
@@ -158,7 +146,6 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     0x202
   );
 
-  // 3. Mossy Nordic Boulder
   const boulderMaps = registerMaps(
     32,
     2,
@@ -174,7 +161,6 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     0x303
   );
 
-  // 4. Hammered Forged Iron (Armor Pauldrons, Helm, Braziers)
   const ironMaps = registerMaps(
     32,
     2,
@@ -182,17 +168,14 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     (x, y, rng) => {
       const cell = ((Math.floor(x / 4) * 19 + Math.floor(y / 4) * 31) % 13) - 6;
       const dent = rng.range(-10, 10);
-      const rivet = (x % 16 === 2 && y % 16 === 2);
-      if (rivet) {
-        return { r: 155, g: 158, b: 168, h: 245 };
-      }
+      const rivet = x % 16 === 2 && y % 16 === 2;
+      if (rivet) return { r: 155, g: 158, b: 168, h: 245 };
       const v = 96 + cell * 2.2 + dent;
       return { r: v * 0.96, g: v * 0.99, b: v * 1.06, h: 165 + cell * 6 + dent * 2 };
     },
     0x404
   );
 
-  // 5. Rough Nordic Timber Planks
   const woodMaps = registerMaps(
     32,
     2,
@@ -200,20 +183,17 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     (x, y, rng) => {
       const plankSeam = x % 8 === 0;
       const grainWave = Math.sin(y * 0.55 + x * 0.3) * 8 + rng.range(-7, 7);
-      if (plankSeam) {
-        return { r: 36, g: 24, b: 16, h: 40 };
-      }
+      if (plankSeam) return { r: 36, g: 24, b: 16, h: 40 };
       return {
-        r: 98 + grainWave,
-        g: 68 + grainWave * 0.72,
-        b: 43 + grainWave * 0.48,
+        r: 108 + grainWave,
+        g: 75 + grainWave * 0.72,
+        b: 46 + grainWave * 0.48,
         h: 155 + grainWave * 3,
       };
     },
     0x505
   );
 
-  // 6. Pine Bark & Dark Valheim Pine Foliage
   const barkMaps = registerMaps(
     32,
     1,
@@ -237,17 +217,11 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     2,
     (_x, _y, rng) => {
       const n = rng.range(-12, 12);
-      return {
-        r: 26 + n * 0.5,
-        g: 54 + n,
-        b: 42 + n * 0.7,
-        h: 130 + n * 4,
-      };
+      return { r: 26 + n * 0.5, g: 54 + n, b: 42 + n * 0.7, h: 130 + n * 4 };
     },
     0x707
   );
 
-  // 7. Quilted Brigandine Tunic & Weathered Crimson-Charcoal Cloak
   const leatherMaps = registerMaps(
     32,
     2,
@@ -256,10 +230,8 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
       const diagA = (x + y) % 8 === 0;
       const diagB = (x - y + 32) % 8 === 0;
       const n = rng.range(-6, 6);
-      if (diagA || diagB) {
-        return { r: 38 + n, g: 27 + n, b: 21 + n, h: 75 };
-      }
-      return { r: 74 + n, g: 52 + n * 0.8, b: 39 + n * 0.7, h: 185 + n * 3 };
+      if (diagA || diagB) return { r: 38 + n, g: 27 + n, b: 21 + n, h: 75 };
+      return { r: 78 + n, g: 55 + n * 0.8, b: 41 + n * 0.7, h: 185 + n * 3 };
     },
     0x808
   );
@@ -273,13 +245,58 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
       const fray = y > 27 ? -16 : 0;
       const n = rng.range(-6, 6);
       return {
-        r: 92 + weave + fray + n,
+        r: 96 + weave + fray + n,
         g: 28 + weave * 0.4 + fray * 0.4 + n * 0.4,
         b: 32 + weave * 0.5 + fray * 0.4 + n * 0.5,
         h: 150 + weave * 5,
       };
     },
     0x909
+  );
+
+  // Coarse unbleached pixel linen boxers for naked starter hero
+  const linenMaps = registerMaps(
+    16,
+    2,
+    1,
+    (x, y, rng) => {
+      const waistband = y <= 2;
+      const weave = (x + y) % 2 === 0 ? 6 : -5;
+      const n = rng.range(-5, 5);
+      if (waistband) return { r: 92 + n, g: 76 + n, b: 58 + n, h: 195 };
+      return { r: 168 + weave + n, g: 156 + weave + n, b: 134 + weave + n, h: 145 + weave * 4 };
+    },
+    0xb0b
+  );
+
+  // Pixel skin texture with subtle warm Valheim pixel grain
+  const skinMaps = registerMaps(
+    16,
+    1,
+    1,
+    (_x, _y, rng) => {
+      const n = rng.range(-6, 6);
+      return { r: 212 + n, g: 162 + n * 0.85, b: 130 + n * 0.75, h: 150 + n * 2 };
+    },
+    0xc0c
+  );
+
+  // Coarse golden straw/burlap for training dummies
+  const strawMaps = registerMaps(
+    32,
+    2,
+    2,
+    (x, y, rng) => {
+      const cross = (x % 4 === 0 || y % 4 === 0) ? -10 : 5;
+      const n = rng.range(-12, 12);
+      return {
+        r: 178 + cross + n,
+        g: 142 + cross * 0.8 + n * 0.8,
+        b: 78 + cross * 0.5 + n * 0.5,
+        h: 155 + cross * 5,
+      };
+    },
+    0xd0d
   );
 
   const runeMaps = registerMaps(
@@ -292,9 +309,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         (cx === 3 && y > 5 && y < 27) ||
         (cx < 7 && (y === 9 || y === 16 || y === 23) && cx > 1);
       const n = rng.range(-8, 8);
-      if (isGlyph) {
-        return { r: 255, g: 168, b: 72, h: 60 };
-      }
+      if (isGlyph) return { r: 255, g: 168, b: 72, h: 60 };
       const v = 62 + n;
       return { r: v * 0.92, g: v * 0.96, b: v * 1.08, h: 175 + n * 2 };
     },
@@ -306,185 +321,177 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     return m;
   };
 
-  const stoneFloor = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: floorMaps.albedo,
-      bumpMap: floorMaps.bump,
-      bumpScale: 0.14,
-      roughness: 0.84,
-      metalness: 0.06,
-    })
-  );
-
-  const carvedStone = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: carvedMaps.albedo,
-      bumpMap: carvedMaps.bump,
-      bumpScale: 0.16,
-      roughness: 0.86,
-      metalness: 0.05,
-      flatShading: true,
-    })
-  );
-
-  const mossyBoulder = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: boulderMaps.albedo,
-      bumpMap: boulderMaps.bump,
-      bumpScale: 0.18,
-      roughness: 0.9,
-      metalness: 0.03,
-      flatShading: true,
-    })
-  );
-
-  const hammeredIron = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: ironMaps.albedo,
-      bumpMap: ironMaps.bump,
-      bumpScale: 0.09,
-      roughness: 0.38,
-      metalness: 0.78,
-      flatShading: true,
-    })
-  );
-
-  const agedBronze = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#b98948'),
-      bumpMap: ironMaps.bump,
-      bumpScale: 0.06,
-      roughness: 0.42,
-      metalness: 0.75,
-      flatShading: true,
-    })
-  );
-
-  const roughTimber = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: woodMaps.albedo,
-      bumpMap: woodMaps.bump,
-      bumpScale: 0.14,
-      roughness: 0.88,
-      metalness: 0.04,
-      flatShading: true,
-    })
-  );
-
-  const pineBark = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: barkMaps.albedo,
-      bumpMap: barkMaps.bump,
-      bumpScale: 0.16,
-      roughness: 0.92,
-      metalness: 0.02,
-      flatShading: true,
-    })
-  );
-
-  const pineFoliage = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: foliageMaps.albedo,
-      bumpMap: foliageMaps.bump,
-      bumpScale: 0.12,
-      roughness: 0.88,
-      metalness: 0.02,
-      flatShading: true,
-    })
-  );
-
-  const quiltedLeather = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: leatherMaps.albedo,
-      bumpMap: leatherMaps.bump,
-      bumpScale: 0.11,
-      roughness: 0.74,
-      metalness: 0.1,
-      flatShading: true,
-    })
-  );
-
-  const darkBootsLeather = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#2c2019'),
-      bumpMap: leatherMaps.bump,
-      bumpScale: 0.08,
-      roughness: 0.7,
-      metalness: 0.12,
-      flatShading: true,
-    })
-  );
-
-  const cloakFabric = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: cloakMaps.albedo,
-      bumpMap: cloakMaps.bump,
-      bumpScale: 0.1,
-      roughness: 0.92,
-      metalness: 0.02,
-      side: THREE.DoubleSide,
-      flatShading: true,
-    })
-  );
-
-  const skinTone = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#d2a384'),
-      roughness: 0.78,
-      metalness: 0.02,
-      flatShading: true,
-    })
-  );
-
-  const darkHair = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#281f1b'),
-      roughness: 0.88,
-      metalness: 0.04,
-      flatShading: true,
-    })
-  );
-
-  const runeStoneGlow = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: runeMaps.albedo,
-      bumpMap: runeMaps.bump,
-      bumpScale: 0.15,
-      emissive: new THREE.Color('#ff8c2a'),
-      emissiveMap: runeMaps.albedo,
-      emissiveIntensity: 0.65,
-      roughness: 0.82,
-      metalness: 0.08,
-      flatShading: true,
-    })
-  );
-
-  const emberGlow = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#ff6a18'),
-      emissive: new THREE.Color('#ff5500'),
-      emissiveIntensity: 2.3,
-      roughness: 0.5,
-      flatShading: true,
-    })
-  );
-
   return {
-    stoneFloor,
-    carvedStone,
-    mossyBoulder,
-    hammeredIron,
-    agedBronze,
-    roughTimber,
-    pineBark,
-    pineFoliage,
-    quiltedLeather,
-    darkBootsLeather,
-    cloakFabric,
-    skinTone,
-    darkHair,
-    runeStoneGlow,
-    emberGlow,
+    stoneFloor: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: floorMaps.albedo,
+        bumpMap: floorMaps.bump,
+        bumpScale: 0.14,
+        roughness: 0.84,
+        metalness: 0.06,
+      })
+    ),
+    carvedStone: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: carvedMaps.albedo,
+        bumpMap: carvedMaps.bump,
+        bumpScale: 0.16,
+        roughness: 0.86,
+        metalness: 0.05,
+        flatShading: true,
+      })
+    ),
+    mossyBoulder: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: boulderMaps.albedo,
+        bumpMap: boulderMaps.bump,
+        bumpScale: 0.18,
+        roughness: 0.9,
+        metalness: 0.03,
+        flatShading: true,
+      })
+    ),
+    hammeredIron: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: ironMaps.albedo,
+        bumpMap: ironMaps.bump,
+        bumpScale: 0.09,
+        roughness: 0.38,
+        metalness: 0.78,
+        flatShading: true,
+      })
+    ),
+    agedBronze: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#b98948'),
+        bumpMap: ironMaps.bump,
+        bumpScale: 0.06,
+        roughness: 0.42,
+        metalness: 0.75,
+        flatShading: true,
+      })
+    ),
+    roughTimber: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: woodMaps.albedo,
+        bumpMap: woodMaps.bump,
+        bumpScale: 0.14,
+        roughness: 0.88,
+        metalness: 0.04,
+        flatShading: true,
+      })
+    ),
+    pineBark: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: barkMaps.albedo,
+        bumpMap: barkMaps.bump,
+        bumpScale: 0.16,
+        roughness: 0.92,
+        metalness: 0.02,
+        flatShading: true,
+      })
+    ),
+    pineFoliage: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: foliageMaps.albedo,
+        bumpMap: foliageMaps.bump,
+        bumpScale: 0.12,
+        roughness: 0.88,
+        metalness: 0.02,
+        flatShading: true,
+      })
+    ),
+    quiltedLeather: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: leatherMaps.albedo,
+        bumpMap: leatherMaps.bump,
+        bumpScale: 0.11,
+        roughness: 0.74,
+        metalness: 0.1,
+        flatShading: true,
+      })
+    ),
+    darkBootsLeather: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#2c2019'),
+        bumpMap: leatherMaps.bump,
+        bumpScale: 0.08,
+        roughness: 0.7,
+        metalness: 0.12,
+        flatShading: true,
+      })
+    ),
+    cloakFabric: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: cloakMaps.albedo,
+        bumpMap: cloakMaps.bump,
+        bumpScale: 0.1,
+        roughness: 0.92,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+        flatShading: true,
+      })
+    ),
+    linenUnderwear: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: linenMaps.albedo,
+        bumpMap: linenMaps.bump,
+        bumpScale: 0.08,
+        roughness: 0.92,
+        metalness: 0.01,
+        flatShading: true,
+      })
+    ),
+    strawBurlap: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: strawMaps.albedo,
+        bumpMap: strawMaps.bump,
+        bumpScale: 0.16,
+        roughness: 0.94,
+        metalness: 0.01,
+        flatShading: true,
+      })
+    ),
+    skinTone: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: skinMaps.albedo,
+        bumpMap: skinMaps.bump,
+        bumpScale: 0.04,
+        roughness: 0.76,
+        metalness: 0.02,
+        flatShading: true,
+      })
+    ),
+    darkHair: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#281f1b'),
+        roughness: 0.88,
+        metalness: 0.04,
+        flatShading: true,
+      })
+    ),
+    runeStoneGlow: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: runeMaps.albedo,
+        bumpMap: runeMaps.bump,
+        bumpScale: 0.15,
+        emissive: new THREE.Color('#ff8c2a'),
+        emissiveMap: runeMaps.albedo,
+        emissiveIntensity: 0.65,
+        roughness: 0.82,
+        metalness: 0.08,
+        flatShading: true,
+      })
+    ),
+    emberGlow: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#ff6a18'),
+        emissive: new THREE.Color('#ff5500'),
+        emissiveIntensity: 2.3,
+        roughness: 0.5,
+        flatShading: true,
+      })
+    ),
     dispose: () => {
       texturesToDispose.forEach((t) => t.dispose());
       materialsToDispose.forEach((m) => m.dispose());

@@ -1,3 +1,10 @@
+import { InventorySystem } from '../inventory/inventorySystem';
+import {
+  ITEM_DEFINITIONS,
+  ItemAudioMaterial,
+  ItemRarity,
+  STARTER_CHEST_LOOT_IDS,
+} from '../items/itemDefinitions';
 import { DiagnosticLogger } from '../logging/logger';
 import { SeededRandom } from '../math/random';
 import {
@@ -6,13 +13,16 @@ import {
   cloneVec2,
   damp,
   dampAngle,
+  distanceVec2,
   lengthVec2,
   lerpAngle,
   lerpVec2,
+  normalizeVec2,
   screenInputToIsoWorld,
+  wrapAngle,
 } from '../math/vec2';
 
-export type HeadgearStyle = 'hood' | 'helm' | 'bare';
+export type IdleFidgetKind = 'none' | 'scratch_butt' | 'inspect_hand';
 
 export interface CircleCollider {
   kind: 'circle';
@@ -53,15 +63,94 @@ export interface WorldProp {
   scale: number;
 }
 
+export interface SupplyChestState {
+  id: string;
+  x: number;
+  z: number;
+  rotationY: number;
+  isOpen: boolean;
+  /** 0 = closed, 1 = wide open lid */
+  openAnim: number;
+}
+
+export interface GroundLootDrop {
+  dropId: string;
+  defId: string;
+  name: string;
+  rarity: ItemRarity;
+  audioMaterial: ItemAudioMaterial;
+  startX: number;
+  startZ: number;
+  x: number;
+  z: number;
+  /** 0..1 parabolic pop-out animation progress */
+  spawnAnim: number;
+}
+
+export interface TrainingDummyState {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  rotationY: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  /** Spring wobble intensity 0..1 after taking a hit */
+  hitWobble: number;
+  hitAngle: number;
+  wobblePhase: number;
+}
+
+export interface DodgeProfile {
+  id: string;
+  maxCharges: number;
+  rechargeSec: number;
+  rollDurationSec: number;
+  invulnerableSec: number;
+  rollDistance: number;
+  chainCooldownSec: number;
+}
+
+export const STARTER_DODGE_PROFILE: DodgeProfile = {
+  id: 'wanderer_roll',
+  maxCharges: 2,
+  rechargeSec: 3.2,
+  rollDurationSec: 0.42,
+  invulnerableSec: 0.25,
+  rollDistance: 3.35,
+  chainCooldownSec: 0.1,
+};
+
+export interface CombatHitFeedback {
+  dummyId: string;
+  worldX: number;
+  worldZ: number;
+  damage: number;
+  isCrit: boolean;
+  isUnarmed: boolean;
+}
+
+export interface WorldStepFeedback {
+  hits: CombatHitFeedback[];
+  swingTriggered: boolean;
+  swingIsUnarmed: boolean;
+  dodgeTriggered: boolean;
+  chestOpened: boolean;
+  pickedUpMaterials: ItemAudioMaterial[];
+}
+
 export interface PlayerInputCommand {
-  /** D (+1) / A (-1) */
   moveRight: number;
-  /** W (+1) / S (-1) */
   moveForward: number;
-  /** Sprint modifier (Shift) */
   sprint?: boolean;
-  /** Camera azimuth in radians so WASD stays screen-aligned */
   cameraAzimuthRad: number;
+  /** Cursor point projected onto Y=0 ground plane */
+  aimWorldPoint?: Vec2;
+  /** LMB pressed or held */
+  attackRequested?: boolean;
+  /** Spacebar pressed this frame */
+  dodgeRequested?: boolean;
 }
 
 export interface PlayerSimState {
@@ -72,17 +161,45 @@ export interface PlayerSimState {
   prevFacingAngle: number;
   radius: number;
   baseMoveSpeed: number;
-  /** 0..1 smoothed locomotion blend (0 = idle, 1 = full run) */
+  hp: number;
+  maxHp: number;
+  mana: number;
+  maxMana: number;
+  level: number;
+  xpRatio: number;
+
+  // Locomotion
   strideBlend: number;
   prevStrideBlend: number;
-  /** Continuous cycle angle in radians for skeletal legs & arms */
   gaitPhase: number;
   prevGaitPhase: number;
-  /** Monotonic counter incremented every foot strike */
   stepCount: number;
-  headgear: HeadgearStyle;
-  cloakVisible: boolean;
-  lanternVisible: boolean;
+
+  // Idle & Fidgets
+  idleStillSeconds: number;
+  nextFidgetThreshold: number;
+  activeFidget: IdleFidgetKind;
+  fidgetElapsed: number;
+  fidgetDuration: number;
+
+  // Dodge Roll (Class-dependent profile)
+  dodgeCharges: number;
+  /** 0..1 progress of currently refilling charge */
+  dodgeRechargeProgress: number;
+  isDodging: boolean;
+  dodgeElapsed: number;
+  dodgeDir: Vec2;
+  postDodgeDelay: number;
+
+  // Melee / Fist Attack
+  isAttacking: boolean;
+  attackElapsed: number;
+  attackDuration: number;
+  attackImpactApplied: boolean;
+  comboIndex: 0 | 1;
+  comboResetTimer: number;
+  attackCooldown: number;
+  lastSwingUnarmed: boolean;
 }
 
 export interface InterpolatedPlayerView {
@@ -93,9 +210,33 @@ export interface InterpolatedPlayerView {
   strideBlend: number;
   gaitPhase: number;
   stepCount: number;
-  headgear: HeadgearStyle;
-  cloakVisible: boolean;
-  lanternVisible: boolean;
+  isBarefoot: boolean;
+
+  // Idle fidgets
+  activeFidget: IdleFidgetKind;
+  fidgetProgress: number;
+
+  // Dodge
+  isDodging: boolean;
+  dodgeProgress: number;
+  dodgeCharges: number;
+  dodgeMaxCharges: number;
+  dodgeRechargeProgress: number;
+
+  // Attack
+  isAttacking: boolean;
+  attackProgress: number;
+  comboIndex: 0 | 1;
+  isUnarmedSwing: boolean;
+
+  // Visual Paperdoll from Inventory
+  hasHelm: boolean;
+  hasChest: boolean;
+  hasGloves: boolean;
+  hasBoots: boolean;
+  hasCloak: boolean;
+  hasBeltLantern: boolean;
+  mainHandDefId: string | null;
 }
 
 export class PolygonWorld {
@@ -104,27 +245,78 @@ export class PolygonWorld {
   public readonly seed: number;
   public readonly colliders: StaticCollider[] = [];
   public readonly props: WorldProp[] = [];
+  public readonly inventory = new InventorySystem();
+  public readonly dodgeProfile: DodgeProfile = { ...STARTER_DODGE_PROFILE };
+  public readonly chest: SupplyChestState;
+  public readonly groundDrops: GroundLootDrop[] = [];
+  public readonly dummies: TrainingDummyState[] = [];
   public readonly player: PlayerSimState;
+
+  private readonly fidgetRng: SeededRandom;
+  private readonly combatRng: SeededRandom;
   private tickCounter = 0;
+  private dropIdSeq = 1;
+  private lastFidgetWasScratch = false;
+  private hitstopTimer = 0;
 
   constructor(seed: number, private readonly logger: DiagnosticLogger) {
     this.seed = seed >>> 0;
+    this.fidgetRng = new SeededRandom(this.seed ^ 0x51f2a);
+    this.combatRng = new SeededRandom(this.seed ^ 0x99b31);
+
+    // Starter supply chest right beside player spawn near warm brazier
+    this.chest = {
+      id: 'starter_supply_chest',
+      x: -2.35,
+      z: 2.15,
+      rotationY: 0.58,
+      isOpen: false,
+      openAnim: 0,
+    };
+
+    // Hero spawns BAREFOOT in linen boxers!
     this.player = {
-      position: { x: 0, z: 3.4 },
-      prevPosition: { x: 0, z: 3.4 },
+      position: { x: 0, z: 3.6 },
+      prevPosition: { x: 0, z: 3.6 },
       velocity: { x: 0, z: 0 },
-      facingAngle: 0,
-      prevFacingAngle: 0,
+      facingAngle: Math.PI,
+      prevFacingAngle: Math.PI,
       radius: 0.46,
-      baseMoveSpeed: 5.4,
+      baseMoveSpeed: 5.25,
+      hp: 100,
+      maxHp: 100,
+      mana: 50,
+      maxMana: 50,
+      level: 1,
+      xpRatio: 0.34,
+
       strideBlend: 0,
       prevStrideBlend: 0,
       gaitPhase: 0,
       prevGaitPhase: 0,
       stepCount: 0,
-      headgear: 'hood',
-      cloakVisible: true,
-      lanternVisible: true,
+
+      idleStillSeconds: 0,
+      nextFidgetThreshold: 5.2,
+      activeFidget: 'none',
+      fidgetElapsed: 0,
+      fidgetDuration: 2.4,
+
+      dodgeCharges: this.dodgeProfile.maxCharges,
+      dodgeRechargeProgress: 0,
+      isDodging: false,
+      dodgeElapsed: 0,
+      dodgeDir: { x: 0, z: -1 },
+      postDodgeDelay: 0,
+
+      isAttacking: false,
+      attackElapsed: 0,
+      attackDuration: 0.38,
+      attackImpactApplied: false,
+      comboIndex: 0,
+      comboResetTimer: 0,
+      attackCooldown: 0,
+      lastSwingUnarmed: true,
     };
 
     this.generateSanctuaryLayout();
@@ -138,24 +330,64 @@ export class PolygonWorld {
     const rng = new SeededRandom(this.seed);
     this.colliders.length = 0;
     this.props.length = 0;
+    this.dummies.length = 0;
 
-    // 1. Central Ancient Runestone Plinth at (0, -1.8)
-    this.addPropWithCircle('runestone_center', 'runestone', 0, -1.8, 0, 1.0, 0.95);
+    // 0. Supply Chest Box Collider
+    this.colliders.push({
+      kind: 'box',
+      id: 'starter_chest_col',
+      x: this.chest.x,
+      z: this.chest.z,
+      halfWidth: 0.62,
+      halfDepth: 0.44,
+    });
 
-    // 2. Four Symmetrical Blazing Iron Braziers framing the inner courtyard
+    // 1. Three Straw/Timber Training Dummies in Courtyard East-NorthEast
+    const dummySpecs: Array<{ id: string; name: string; x: number; z: number; rot: number }> = [
+      { id: 'dummy_solo', name: 'Манекен Безднаря', x: 2.45, z: 1.45, rot: -0.65 },
+      { id: 'dummy_pair_a', name: 'Групповой манекен I', x: 3.75, z: -0.95, rot: -0.85 },
+      { id: 'dummy_pair_b', name: 'Групповой манекен II', x: 4.55, z: -0.15, rot: -0.95 },
+    ];
+    for (const d of dummySpecs) {
+      this.dummies.push({
+        id: d.id,
+        name: d.name,
+        x: d.x,
+        z: d.z,
+        rotationY: d.rot,
+        radius: 0.44,
+        hp: 250,
+        maxHp: 250,
+        hitWobble: 0,
+        hitAngle: 0,
+        wobblePhase: 0,
+      });
+      this.colliders.push({
+        kind: 'circle',
+        id: `${d.id}_col`,
+        x: d.x,
+        z: d.z,
+        radius: 0.44,
+      });
+    }
+
+    // 2. Central Ancient Runestone Plinth at (0, -2.2)
+    this.addPropWithCircle('runestone_center', 'runestone', 0, -2.2, 0, 1.0, 0.95);
+
+    // 3. Four Symmetrical Blazing Iron Braziers framing the inner courtyard
     const brazierCoords: Array<[number, number]> = [
-      [-4.6, -4.6],
-      [4.6, -4.6],
-      [-4.6, 4.2],
-      [4.6, 4.2],
+      [-4.8, -4.6],
+      [4.8, -4.6],
+      [-4.8, 4.4],
+      [4.8, 4.4],
     ];
     brazierCoords.forEach(([bx, bz], idx) => {
       this.addPropWithCircle(`brazier_${idx}`, 'brazier', bx, bz, rng.range(0, Math.PI * 2), 1.0, 0.62);
     });
 
-    // 3. Outer Ring of Gothic Ruined Pillars & Arches
+    // 4. Outer Ring of Gothic Ruined Pillars
     const ringCount = 8;
-    const ringRadius = 11.2;
+    const ringRadius = 11.4;
     for (let i = 0; i < ringCount; i++) {
       const angle = (i / ringCount) * Math.PI * 2 + Math.PI / 8;
       const px = Math.cos(angle) * ringRadius;
@@ -186,11 +418,11 @@ export class PolygonWorld {
       { kind: 'box', id: 'north_arch_right', x: 2.2, z: -10.8, halfWidth: 0.65, halfDepth: 0.65 }
     );
 
-    // 4. Quartermaster Camp Props (Weapon Racks & Iron-bound Crates aligned cleanly with AABB colliders)
+    // 5. Quartermaster Camp Props
     this.props.push({
       id: 'weapon_rack_west',
       kind: 'weapon_rack',
-      x: -7.4,
+      x: -7.6,
       z: -0.6,
       rotationY: 0,
       scale: 1.0,
@@ -198,7 +430,7 @@ export class PolygonWorld {
     this.colliders.push({
       kind: 'box',
       id: 'weapon_rack_west_col',
-      x: -7.4,
+      x: -7.6,
       z: -0.6,
       halfWidth: 0.48,
       halfDepth: 1.12,
@@ -207,25 +439,24 @@ export class PolygonWorld {
     this.props.push({
       id: 'crates_east',
       kind: 'crate_cluster',
-      x: 7.5,
-      z: 0.5,
+      x: 7.8,
+      z: 0.6,
       rotationY: -0.35,
       scale: 1.0,
     });
     this.colliders.push({
       kind: 'box',
       id: 'crates_east_col',
-      x: 7.5,
-      z: 0.5,
+      x: 7.8,
+      z: 0.6,
       halfWidth: 0.95,
       halfDepth: 0.85,
     });
 
-    // Two extra outer torches/braziers flanking the northern arch
     this.addPropWithCircle('brazier_arch_l', 'brazier', -3.6, -9.2, 0.2, 0.92, 0.58);
     this.addPropWithCircle('brazier_arch_r', 'brazier', 3.6, -9.2, 1.4, 0.92, 0.58);
 
-    // 5. Valheim Perimeter Pines & Mossy Boulders around outer mist border
+    // 6. Valheim Perimeter Pines & Mossy Boulders
     const treeCount = 24;
     for (let i = 0; i < treeCount; i++) {
       const baseAngle = (i / treeCount) * Math.PI * 2 + rng.range(-0.08, 0.08);
@@ -259,10 +490,10 @@ export class PolygonWorld {
       );
     }
 
-    this.logger.recordGameEvent('WORLD_GENERATED', 'Sanctuary polygon generated deterministically', {
+    this.logger.recordGameEvent('WORLD_GENERATED', 'Sanctuary polygon generated with chest & dummies', {
       seed: this.seed,
       propsCount: this.props.length,
-      collidersCount: this.colliders.length,
+      dummiesCount: this.dummies.length,
     });
   }
 
@@ -279,93 +510,425 @@ export class PolygonWorld {
     this.colliders.push({ kind: 'circle', id: `${id}_col`, x, z, radius: colliderRadius });
   }
 
+  public syncVitalsWithEquipment(): void {
+    const stats = this.inventory.computeCharacterStats();
+    const hpPct = this.player.maxHp > 0 ? this.player.hp / this.player.maxHp : 1;
+    const mpPct = this.player.maxMana > 0 ? this.player.mana / this.player.maxMana : 1;
+    this.player.maxHp = stats.maxHp;
+    this.player.maxMana = stats.maxMana;
+    this.player.hp = Math.round(stats.maxHp * clamp(hpPct, 0.1, 1));
+    this.player.mana = Math.round(stats.maxMana * clamp(mpPct, 0.1, 1));
+  }
+
+  public openStarterChest(forceRegardlessOfDistance = false): boolean {
+    if (this.chest.isOpen) return false;
+    const dist = distanceVec2(this.player.position, { x: this.chest.x, z: this.chest.z });
+    if (!forceRegardlessOfDistance && dist > 3.25) {
+      return false;
+    }
+
+    this.chest.isOpen = true;
+    const count = STARTER_CHEST_LOOT_IDS.length;
+
+    // Fan items neatly into the open courtyard toward (+X, +Z) so nothing lands inside walls
+    STARTER_CHEST_LOOT_IDS.forEach((defId, idx) => {
+      const def = ITEM_DEFINITIONS[defId]!;
+      const spreadT = count > 1 ? idx / (count - 1) - 0.5 : 0;
+      const fanAngle = this.chest.rotationY + spreadT * 1.65;
+      const ringDist = 1.25 + (idx % 2) * 0.52;
+      const targetX = this.chest.x + Math.sin(fanAngle) * ringDist;
+      const targetZ = this.chest.z + Math.cos(fanAngle) * ringDist;
+
+      this.groundDrops.push({
+        dropId: `drop_${this.dropIdSeq++}`,
+        defId,
+        name: def.name,
+        rarity: def.rarity,
+        audioMaterial: def.audioMaterial,
+        startX: this.chest.x,
+        startZ: this.chest.z,
+        x: targetX,
+        z: targetZ,
+        spawnAnim: 0,
+      });
+    });
+
+    this.logger.info('World', 'CHEST_OPENED', 'Starter supply chest opened, loot spawned', {
+      drops: count,
+    });
+    return true;
+  }
+
+  public pickupGroundDrop(dropId: string, ignoreRange = false): ItemAudioMaterial | null {
+    const idx = this.groundDrops.findIndex((d) => d.dropId === dropId);
+    if (idx === -1) return null;
+    const drop = this.groundDrops[idx]!;
+    if (!ignoreRange) {
+      const dist = distanceVec2(this.player.position, { x: drop.x, z: drop.z });
+      if (dist > 3.6) return null;
+    }
+
+    const added = this.inventory.addItemByDefId(drop.defId);
+    if (!added.ok) {
+      this.logger.warn('Inventory', 'BAG_FULL', `Could not pick up ${drop.defId}: bag full`);
+      return null;
+    }
+
+    this.groundDrops.splice(idx, 1);
+    this.logger.info('Inventory', 'ITEM_PICKED_UP', `Picked up ${drop.name}`);
+    return drop.audioMaterial;
+  }
+
+  public pickupNearestDrop(): ItemAudioMaterial | null {
+    let bestId: string | null = null;
+    let bestDist = 2.85;
+    for (const d of this.groundDrops) {
+      const dist = distanceVec2(this.player.position, { x: d.x, z: d.z });
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = d.dropId;
+      }
+    }
+    return bestId ? this.pickupGroundDrop(bestId, true) : null;
+  }
+
+  public triggerFidgetManual(kind: 'scratch_butt' | 'inspect_hand'): void {
+    const p = this.player;
+    if (p.isDodging || p.isAttacking) return;
+    p.velocity.x = 0;
+    p.velocity.z = 0;
+    p.activeFidget = kind;
+    p.fidgetElapsed = 0;
+    p.fidgetDuration = kind === 'scratch_butt' ? 2.35 : 2.65;
+    p.idleStillSeconds = 0;
+  }
+
   public resetPlayerPosition(): void {
-    this.player.position = { x: 0, z: 3.4 };
-    this.player.prevPosition = { x: 0, z: 3.4 };
+    this.player.position = { x: 0, z: 3.6 };
+    this.player.prevPosition = { x: 0, z: 3.6 };
     this.player.velocity = { x: 0, z: 0 };
     this.player.strideBlend = 0;
     this.player.prevStrideBlend = 0;
-    this.logger.info('PolygonWorld', 'PLAYER_RESET', 'Player returned to sanctuary spawn');
+    this.player.isDodging = false;
+    this.player.isAttacking = false;
+    this.player.activeFidget = 'none';
   }
 
-  public setHeadgear(style: HeadgearStyle): void {
-    this.player.headgear = style;
-    this.logger.recordGameEvent('EQUIPMENT_TOGGLED', `Headgear switched to ${style}`, { style });
-  }
-
-  public setCloakVisible(visible: boolean): void {
-    this.player.cloakVisible = visible;
-    this.logger.recordGameEvent('EQUIPMENT_TOGGLED', `Cloak visibility: ${visible}`, { visible });
-  }
-
-  public setLanternVisible(visible: boolean): void {
-    this.player.lanternVisible = visible;
-    this.logger.recordGameEvent('EQUIPMENT_TOGGLED', `Belt lantern visibility: ${visible}`, { visible });
-  }
-
-  public step(input: PlayerInputCommand, dt = PolygonWorld.FIXED_DT): void {
+  public step(input: PlayerInputCommand, dt = PolygonWorld.FIXED_DT): WorldStepFeedback {
     this.tickCounter++;
+    const feedback: WorldStepFeedback = {
+      hits: [],
+      swingTriggered: false,
+      swingIsUnarmed: false,
+      dodgeTriggered: false,
+      chestOpened: false,
+      pickedUpMaterials: [],
+    };
+
     const p = this.player;
+    const stats = this.inventory.computeCharacterStats();
+    p.maxHp = stats.maxHp;
+    p.maxMana = stats.maxMana;
+    p.hp = Math.min(p.hp, p.maxHp);
+    p.mana = Math.min(p.mana, p.maxMana);
 
     p.prevPosition = cloneVec2(p.position);
     p.prevFacingAngle = p.facingAngle;
     p.prevStrideBlend = p.strideBlend;
     p.prevGaitPhase = p.gaitPhase;
 
+    // Animate chest lid & loot drop arcs & dummy spring recoil even during brief hitstop
+    if (this.chest.isOpen && this.chest.openAnim < 1) {
+      this.chest.openAnim = Math.min(1, this.chest.openAnim + dt * 4.2);
+    }
+    for (const drop of this.groundDrops) {
+      if (drop.spawnAnim < 1) {
+        drop.spawnAnim = Math.min(1, drop.spawnAnim + dt * 2.8);
+      }
+    }
+    for (const d of this.dummies) {
+      if (d.hitWobble > 0.001) {
+        d.wobblePhase += dt * 28;
+        d.hitWobble = Math.max(0, d.hitWobble - dt * 2.4);
+      }
+    }
+
+    // Sequential 2-charge Dodge Recharge
+    if (p.dodgeCharges < this.dodgeProfile.maxCharges) {
+      p.dodgeRechargeProgress += dt / this.dodgeProfile.rechargeSec;
+      if (p.dodgeRechargeProgress >= 1) {
+        p.dodgeCharges++;
+        p.dodgeRechargeProgress =
+          p.dodgeCharges < this.dodgeProfile.maxCharges ? p.dodgeRechargeProgress - 1 : 0;
+      }
+    } else {
+      p.dodgeRechargeProgress = 0;
+    }
+
+    if (p.postDodgeDelay > 0) p.postDodgeDelay = Math.max(0, p.postDodgeDelay - dt);
+    if (p.attackCooldown > 0) p.attackCooldown = Math.max(0, p.attackCooldown - dt);
+    if (p.comboResetTimer > 0) {
+      p.comboResetTimer = Math.max(0, p.comboResetTimer - dt);
+      if (p.comboResetTimer === 0) p.comboIndex = 0;
+    }
+
+    // Micro-hitstop freeze on heavy impact for melee juice
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return feedback;
+    }
+
     const wishDir = screenInputToIsoWorld(
       clamp(input.moveRight, -1, 1),
       clamp(input.moveForward, -1, 1),
       input.cameraAzimuthRad
     );
+    const hasMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
 
-    const hasInput = wishDir.x !== 0 || wishDir.z !== 0;
-    const maxSpeed = p.baseMoveSpeed * (input.sprint ? 1.32 : 1.0);
-    const targetVx = wishDir.x * maxSpeed;
-    const targetVz = wishDir.z * maxSpeed;
+    // 1. DODGE ROLL TRIGGER (Cancels active attack or idle fidget immediately!)
+    if (
+      input.dodgeRequested &&
+      !p.isDodging &&
+      p.dodgeCharges > 0 &&
+      p.postDodgeDelay <= 0
+    ) {
+      p.dodgeCharges--;
+      p.isDodging = true;
+      p.dodgeElapsed = 0;
+      p.isAttacking = false;
+      p.activeFidget = 'none';
+      p.idleStillSeconds = 0;
 
-    // Snappy ARPG acceleration & grounded stop
-    const responseLambda = hasInput ? 16.0 : 19.0;
+      if (hasMoveInput) {
+        p.dodgeDir = wishDir;
+      } else if (input.aimWorldPoint) {
+        const toAim = normalizeVec2({
+          x: input.aimWorldPoint.x - p.position.x,
+          z: input.aimWorldPoint.z - p.position.z,
+        });
+        p.dodgeDir =
+          toAim.x !== 0 || toAim.z !== 0
+            ? toAim
+            : { x: Math.sin(p.facingAngle), z: Math.cos(p.facingAngle) };
+      } else {
+        p.dodgeDir = { x: Math.sin(p.facingAngle), z: Math.cos(p.facingAngle) };
+      }
+
+      p.facingAngle = Math.atan2(p.dodgeDir.x, p.dodgeDir.z);
+      p.prevFacingAngle = p.facingAngle;
+      feedback.dodgeTriggered = true;
+    }
+
+    // 2. ACTIVE DODGE ROLL KINEMATICS
+    if (p.isDodging) {
+      p.dodgeElapsed += dt;
+      const t = clamp(p.dodgeElapsed / this.dodgeProfile.rollDurationSec, 0, 1);
+
+      // PoE 2 velocity curve: brisk burst in first 58%, grounded recovery in final 42%
+      const speedCurve = t < 0.58 ? 1.42 : 0.42 * (1 - (t - 0.58) / 0.42) + 0.15;
+      const avgRollSpeed = this.dodgeProfile.rollDistance / this.dodgeProfile.rollDurationSec;
+      const curSpeed = avgRollSpeed * speedCurve;
+
+      p.velocity.x = p.dodgeDir.x * curSpeed;
+      p.velocity.z = p.dodgeDir.z * curSpeed;
+      p.position.x += p.velocity.x * dt;
+      p.position.z += p.velocity.z * dt;
+      this.resolveCollisions(p);
+
+      p.strideBlend = damp(p.strideBlend, 0.25, 10, dt);
+
+      if (p.dodgeElapsed >= this.dodgeProfile.rollDurationSec) {
+        p.isDodging = false;
+        p.postDodgeDelay = this.dodgeProfile.chainCooldownSec;
+      }
+      return feedback;
+    }
+
+    // 3. MELEE / FIST ATTACK TRIGGER ON LMB
+    if (input.attackRequested && !p.isAttacking && p.attackCooldown <= 0) {
+      p.isAttacking = true;
+      p.attackElapsed = 0;
+      p.attackDuration = 1 / stats.weapon.attackSpeed;
+      p.attackImpactApplied = false;
+      p.lastSwingUnarmed = stats.isUnarmed;
+      p.activeFidget = 'none';
+      p.idleStillSeconds = 0;
+
+      if (input.aimWorldPoint) {
+        const dx = input.aimWorldPoint.x - p.position.x;
+        const dz = input.aimWorldPoint.z - p.position.z;
+        if (Math.hypot(dx, dz) > 0.08) {
+          p.facingAngle = Math.atan2(dx, dz);
+        }
+      }
+
+      feedback.swingTriggered = true;
+      feedback.swingIsUnarmed = stats.isUnarmed;
+    }
+
+    // 4. UPDATE ACTIVE ATTACK SWING & HITBOX CHECK
+    if (p.isAttacking) {
+      p.attackElapsed += dt;
+      const swingT = clamp(p.attackElapsed / p.attackDuration, 0, 1);
+
+      if (input.aimWorldPoint && swingT < 0.35) {
+        const dx = input.aimWorldPoint.x - p.position.x;
+        const dz = input.aimWorldPoint.z - p.position.z;
+        if (Math.hypot(dx, dz) > 0.08) {
+          p.facingAngle = dampAngle(p.facingAngle, Math.atan2(dx, dz), 22, dt);
+        }
+      }
+
+      // Apply impact hitbox at 40% of swing arc
+      if (!p.attackImpactApplied && swingT >= 0.4) {
+        p.attackImpactApplied = true;
+        const hits = this.evaluateMeleeStrike(stats.weapon, stats.isUnarmed);
+        if (hits.length > 0) {
+          feedback.hits.push(...hits);
+          this.hitstopTimer = stats.isUnarmed ? 0.022 : 0.036;
+          p.xpRatio = (p.xpRatio + 0.035 * hits.length) % 1;
+        }
+      }
+
+      if (p.attackElapsed >= p.attackDuration) {
+        p.isAttacking = false;
+        p.comboIndex = p.comboIndex === 0 ? 1 : 0;
+        p.comboResetTimer = 0.85;
+        p.attackCooldown = 0.05;
+      }
+    }
+
+    // 5. STANDARD WASD LOCOMOTION (Slightly slowed while swinging weapon, boosted by boots!)
+    const attackMovePenalty = p.isAttacking ? 0.52 : 1.0;
+    const sprintMult = input.sprint && !p.isAttacking ? 1.3 : 1.0;
+    const maxSpeed =
+      p.baseMoveSpeed * stats.moveSpeedMultiplier * sprintMult * attackMovePenalty;
+
+    let targetVx = wishDir.x * maxSpeed;
+    let targetVz = wishDir.z * maxSpeed;
+
+    // Subtle forward combat step in early swing when standing still
+    if (p.isAttacking && !hasMoveInput && p.attackElapsed < p.attackDuration * 0.32) {
+      targetVx = Math.sin(p.facingAngle) * 2.1;
+      targetVz = Math.cos(p.facingAngle) * 2.1;
+    }
+
+    const responseLambda = hasMoveInput ? 16.0 : 19.0;
     p.velocity.x = damp(p.velocity.x, targetVx, responseLambda, dt);
     p.velocity.z = damp(p.velocity.z, targetVz, responseLambda, dt);
 
-    if (!hasInput && Math.hypot(p.velocity.x, p.velocity.z) < 0.02) {
+    if (!hasMoveInput && !p.isAttacking && Math.hypot(p.velocity.x, p.velocity.z) < 0.02) {
       p.velocity.x = 0;
       p.velocity.z = 0;
     }
 
     p.position.x += p.velocity.x * dt;
     p.position.z += p.velocity.z * dt;
-
     this.resolveCollisions(p);
 
-    // Recompute actual displacement velocity after sliding against walls/pillars
     const actualVx = (p.position.x - p.prevPosition.x) / dt;
     const actualVz = (p.position.z - p.prevPosition.z) / dt;
     const actualSpeed = Math.hypot(actualVx, actualVz);
 
-    // Smooth 360° facing turn toward intended movement direction
-    if (hasInput) {
-      // Model forward is +Z in local space -> atan2(dx, dz)
+    if (hasMoveInput && !p.isAttacking) {
       const desiredYaw = Math.atan2(wishDir.x, wishDir.z);
       p.facingAngle = dampAngle(p.facingAngle, desiredYaw, 15.0, dt);
     }
 
-    const speedRatio = clamp(actualSpeed / p.baseMoveSpeed, 0, 1.35);
+    const speedRatio = clamp(actualSpeed / p.baseMoveSpeed, 0, 1.4);
     p.strideBlend = damp(p.strideBlend, clamp(speedRatio, 0, 1), 12.5, dt);
 
     if (actualSpeed > 0.12) {
       const prevHalfSteps = Math.floor(p.gaitPhase / Math.PI);
-      const cadence = 3.85; // ~0.82m per step -> crisp grounded ARPG stride without foot-sliding
+      const cadence = 3.85;
       p.gaitPhase += actualSpeed * cadence * dt;
       const nextHalfSteps = Math.floor(p.gaitPhase / Math.PI);
       if (nextHalfSteps > prevHalfSteps) {
         p.stepCount += nextHalfSteps - prevHalfSteps;
       }
     }
+
+    // 6. IDLE BREATHING & RANDOM FIDGET PROCS ("scratch_butt" / "inspect_hand")
+    if (hasMoveInput || p.isAttacking || actualSpeed > 0.08) {
+      p.activeFidget = 'none';
+      p.fidgetElapsed = 0;
+      p.idleStillSeconds = 0;
+    } else if (p.activeFidget !== 'none') {
+      p.fidgetElapsed += dt;
+      if (p.fidgetElapsed >= p.fidgetDuration) {
+        p.activeFidget = 'none';
+        p.fidgetElapsed = 0;
+        p.idleStillSeconds = 0;
+        p.nextFidgetThreshold = this.fidgetRng.range(5.2, 8.4);
+      }
+    } else {
+      p.idleStillSeconds += dt;
+      if (p.idleStillSeconds >= p.nextFidgetThreshold) {
+        // Alternate with slight randomness so user reliably sees both animations!
+        const pickScratch = this.fidgetRng.chance(0.25)
+          ? this.fidgetRng.chance(0.5)
+          : !this.lastFidgetWasScratch;
+        this.lastFidgetWasScratch = pickScratch;
+        p.activeFidget = pickScratch ? 'scratch_butt' : 'inspect_hand';
+        p.fidgetElapsed = 0;
+        p.fidgetDuration = pickScratch ? 2.35 : 2.65;
+        p.idleStillSeconds = 0;
+      }
+    }
+
+    return feedback;
+  }
+
+  private evaluateMeleeStrike(
+    weapon: {
+      minDamage: number;
+      maxDamage: number;
+      range: number;
+      cleaveArcDeg: number;
+      critChance: number;
+    },
+    isUnarmed: boolean
+  ): CombatHitFeedback[] {
+    const p = this.player;
+    const halfArcRad = ((weapon.cleaveArcDeg * 0.5) * Math.PI) / 180;
+    const results: CombatHitFeedback[] = [];
+
+    for (const d of this.dummies) {
+      const dx = d.x - p.position.x;
+      const dz = d.z - p.position.z;
+      const centerDist = Math.hypot(dx, dz);
+      if (centerDist > weapon.range + d.radius) continue;
+
+      const angleToDummy = Math.atan2(dx, dz);
+      const angleDiff = Math.abs(wrapAngle(angleToDummy - p.facingAngle));
+      if (angleDiff > halfArcRad && centerDist > 0.85) continue;
+
+      const isCrit = this.combatRng.chance(weapon.critChance);
+      const rawRoll = this.combatRng.range(weapon.minDamage, weapon.maxDamage);
+      const damage = Math.max(1, Math.round(rawRoll * (isCrit ? 1.75 : 1.0)));
+
+      d.hp -= damage;
+      if (d.hp <= 0) {
+        d.hp = d.maxHp; // Training dummy resets seamlessly on KO
+      }
+      d.hitWobble = 1.0;
+      d.wobblePhase = 0;
+      d.hitAngle = angleToDummy;
+
+      results.push({
+        dummyId: d.id,
+        worldX: d.x,
+        worldZ: d.z,
+        damage,
+        isCrit,
+        isUnarmed,
+      });
+    }
+
+    return results;
   }
 
   private resolveCollisions(p: PlayerSimState): void {
-    // 2 relaxation passes prevent corner snagging when wedged between two colliders
     for (let pass = 0; pass < 2; pass++) {
       for (const col of this.colliders) {
         if (col.kind === 'circle') {
@@ -408,7 +971,6 @@ export class PolygonWorld {
         }
       }
 
-      // Outer Sanctuary Mist Barrier
       const maxRadial = this.arenaRadius - p.radius;
       const r = lengthVec2(p.position);
       if (r > maxRadial && r > 1e-5) {
@@ -421,19 +983,41 @@ export class PolygonWorld {
 
   public getInterpolatedPlayer(alpha: number): InterpolatedPlayerView {
     const p = this.player;
+    const stats = this.inventory.computeCharacterStats();
     const k = clamp(alpha, 0, 1);
     const speed = lengthVec2(p.velocity);
+
     return {
       position: lerpVec2(p.prevPosition, p.position, k),
       velocity: cloneVec2(p.velocity),
-      speedRatio: clamp(speed / p.baseMoveSpeed, 0, 1.35),
+      speedRatio: clamp(speed / p.baseMoveSpeed, 0, 1.4),
       facingAngle: lerpAngle(p.prevFacingAngle, p.facingAngle, k),
       strideBlend: p.prevStrideBlend + (p.strideBlend - p.prevStrideBlend) * k,
       gaitPhase: p.prevGaitPhase + (p.gaitPhase - p.prevGaitPhase) * k,
       stepCount: p.stepCount,
-      headgear: p.headgear,
-      cloakVisible: p.cloakVisible,
-      lanternVisible: p.lanternVisible,
+      isBarefoot: !stats.visual.hasBoots,
+
+      activeFidget: p.activeFidget,
+      fidgetProgress: p.fidgetDuration > 0 ? clamp(p.fidgetElapsed / p.fidgetDuration, 0, 1) : 0,
+
+      isDodging: p.isDodging,
+      dodgeProgress: clamp(p.dodgeElapsed / this.dodgeProfile.rollDurationSec, 0, 1),
+      dodgeCharges: p.dodgeCharges,
+      dodgeMaxCharges: this.dodgeProfile.maxCharges,
+      dodgeRechargeProgress: p.dodgeRechargeProgress,
+
+      isAttacking: p.isAttacking,
+      attackProgress: p.attackDuration > 0 ? clamp(p.attackElapsed / p.attackDuration, 0, 1) : 0,
+      comboIndex: p.comboIndex,
+      isUnarmedSwing: p.lastSwingUnarmed,
+
+      hasHelm: stats.visual.hasHelm,
+      hasChest: stats.visual.hasChest,
+      hasGloves: stats.visual.hasGloves,
+      hasBoots: stats.visual.hasBoots,
+      hasCloak: stats.visual.hasCloak,
+      hasBeltLantern: stats.visual.hasBeltLantern,
+      mainHandDefId: stats.visual.mainHandDefId,
     };
   }
 }

@@ -51,16 +51,16 @@ describe('Integration: AppStateMachine + PolygonWorld Locomotion & Collisions', 
         cameraAzimuthRad: Math.PI / 4,
       });
 
-      // Verify player never penetrates central runestone collider at (0, -1.8), radius 0.95
+      // Verify player never penetrates central runestone collider at (0, -2.2), radius 0.95
       const distToRunestone = Math.hypot(
         world.player.position.x - 0,
-        world.player.position.z - -1.8
+        world.player.position.z - -2.2
       );
       expect(distToRunestone).toBeGreaterThanOrEqual(0.95 + world.player.radius - 1e-4);
     }
 
-    // Player should have slid past the monolith (z < -2.5) and logged crisp footsteps
-    expect(world.player.position.z).toBeLessThan(-2.5);
+    // Player should have slid past the monolith (z < -2.8) and logged crisp footsteps
+    expect(world.player.position.z).toBeLessThan(-2.8);
     expect(world.player.stepCount).toBeGreaterThan(8);
 
     // Keep running far north-west for 400 ticks — must clamp inside arenaRadius

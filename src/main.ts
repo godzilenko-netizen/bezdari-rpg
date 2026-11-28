@@ -1,6 +1,6 @@
 import { GameSettings } from './core/config/settings';
 import { globalLogger } from './core/logging/logger';
-import { clamp } from './core/math/vec2';
+import { Vec2, clamp, distanceVec2 } from './core/math/vec2';
 import { AppStateMachine } from './core/state/appStateMachine';
 import { PolygonWorld } from './core/world/polygonWorld';
 import { DesktopBridge } from './platform/desktopBridge';
@@ -19,6 +19,11 @@ class BezdariGameApplication {
   private ui!: GameUiController;
 
   private readonly keysDown = new Set<string>();
+  private pointerScreen = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 };
+  private lmbHeld = false;
+  private lmbQueuedPulse = false;
+  private dodgeQueuedPulse = false;
+
   private simAccumulator = 0;
   private lastFrameTime = performance.now();
   private smoothedFps = 60;
@@ -29,7 +34,7 @@ class BezdariGameApplication {
   }
 
   public async boot(): Promise<void> {
-    globalLogger.recordGameEvent('SESSION_START', 'Bezdari RPG booting', {
+    globalLogger.recordGameEvent('SESSION_START', 'Bezdari RPG M2 booting', {
       nativeExe: this.bridge.isNativeExe,
     });
 
@@ -77,6 +82,24 @@ class BezdariGameApplication {
           this.soundscape.unlockAndStart();
           this.soundscape.playUiClick(heavy);
         },
+        onEquipAudio: (material, equipping) => {
+          this.soundscape.unlockAndStart();
+          this.soundscape.playEquipMaterial(material, equipping);
+        },
+        onOpenChestClicked: () => {
+          this.soundscape.unlockAndStart();
+          if (this.world.openStarterChest(true)) {
+            this.soundscape.playChestOpen();
+          }
+        },
+        onLootDropClicked: (dropId) => {
+          this.soundscape.unlockAndStart();
+          const mat = this.world.pickupGroundDrop(dropId, true);
+          if (mat) {
+            this.soundscape.playEquipMaterial(mat, true);
+            this.ui.renderInventoryContents(true);
+          }
+        },
       }
     );
 
@@ -91,9 +114,54 @@ class BezdariGameApplication {
     requestAnimationFrame(this.frameLoop);
   }
 
+  private isInteractiveUiEvent(target: EventTarget | null): boolean {
+    if (!(target instanceof Element)) return false;
+    return Boolean(
+      target.closest(
+        '.poe-inventory-drawer, .inspector-drawer, .poe-bottom-dock, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
+      )
+    );
+  }
+
   private bindInputListeners(): void {
-    window.addEventListener('pointerdown', () => {
+    window.addEventListener('pointermove', (e) => {
+      this.pointerScreen.x = e.clientX;
+      this.pointerScreen.y = e.clientY;
+    });
+
+    window.addEventListener('pointerdown', (e) => {
       this.soundscape.unlockAndStart();
+      this.pointerScreen.x = e.clientX;
+      this.pointerScreen.y = e.clientY;
+
+      if (this.stateMachine.getState() !== 'TEST_POLYGON') return;
+      if (this.stateMachine.isSettingsOpen()) return;
+      if (this.isInteractiveUiEvent(e.target)) return;
+
+      if (e.button === 0) {
+        // Check if player clicked directly on the closed 3D chest mesh area
+        const groundHit = this.renderer.screenToGroundXZ(e.clientX, e.clientY);
+        if (
+          groundHit &&
+          !this.world.chest.isOpen &&
+          distanceVec2(groundHit, { x: this.world.chest.x, z: this.world.chest.z }) < 1.15 &&
+          distanceVec2(this.world.player.position, { x: this.world.chest.x, z: this.world.chest.z }) < 3.5
+        ) {
+          if (this.world.openStarterChest(true)) {
+            this.soundscape.playChestOpen();
+          }
+          return;
+        }
+
+        this.lmbHeld = true;
+        this.lmbQueuedPulse = true;
+      }
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      if (e.button === 0) {
+        this.lmbHeld = false;
+      }
     });
 
     window.addEventListener('keydown', (e) => {
@@ -101,23 +169,57 @@ class BezdariGameApplication {
 
       if (e.code === 'Escape') {
         e.preventDefault();
+        if (this.ui.isInventoryOpen()) {
+          this.ui.setInventoryOpen(false);
+          return;
+        }
         this.stateMachine.handleEscapeKey();
         this.keysDown.clear();
+        this.lmbHeld = false;
         return;
       }
 
-      if (e.code === 'Tab' && this.stateMachine.getState() === 'TEST_POLYGON') {
-        e.preventDefault();
-        this.stateMachine.togglePolygonInspector();
-        this.ui.syncVisibility();
-        return;
-      }
+      if (this.stateMachine.getState() === 'TEST_POLYGON' && !this.stateMachine.isSettingsOpen()) {
+        if (e.code === 'KeyI' && !e.repeat) {
+          e.preventDefault();
+          this.soundscape.playUiClick();
+          this.ui.toggleInventory();
+          return;
+        }
 
-      if (e.code === 'F3' && this.stateMachine.getState() === 'TEST_POLYGON') {
-        e.preventDefault();
-        this.stateMachine.toggleDebugOverlay();
-        this.ui.syncVisibility();
-        return;
+        if (e.code === 'Space' && !e.repeat) {
+          e.preventDefault();
+          this.dodgeQueuedPulse = true;
+          return;
+        }
+
+        if ((e.code === 'KeyF' || e.code === 'KeyE') && !e.repeat) {
+          e.preventDefault();
+          if (!this.world.chest.isOpen && this.world.openStarterChest(false)) {
+            this.soundscape.playChestOpen();
+            return;
+          }
+          const pickedMat = this.world.pickupNearestDrop();
+          if (pickedMat) {
+            this.soundscape.playEquipMaterial(pickedMat, true);
+            this.ui.renderInventoryContents(true);
+          }
+          return;
+        }
+
+        if (e.code === 'Tab' && !e.repeat) {
+          e.preventDefault();
+          this.stateMachine.togglePolygonInspector();
+          this.ui.syncVisibility();
+          return;
+        }
+
+        if (e.code === 'F3' && !e.repeat) {
+          e.preventDefault();
+          this.stateMachine.toggleDebugOverlay();
+          this.ui.syncVisibility();
+          return;
+        }
       }
 
       if (e.code === 'F11') {
@@ -138,6 +240,7 @@ class BezdariGameApplication {
 
     window.addEventListener('blur', () => {
       this.keysDown.clear();
+      this.lmbHeld = false;
     });
 
     window.addEventListener(
@@ -149,16 +252,15 @@ class BezdariGameApplication {
         ) {
           return;
         }
-        // Do not hijack scroll inside scrollable UI panels
         if (
           e.target instanceof Element &&
-          e.target.closest('.inspector-drawer, .debug-overlay, .gothic-panel')
+          e.target.closest('.inspector-drawer, .poe-inventory-drawer, .debug-overlay, .gothic-panel')
         ) {
           return;
         }
         this.settings.gameplay.cameraZoom = clamp(
           this.settings.gameplay.cameraZoom + Math.sign(e.deltaY) * 0.95,
-          6.5,
+          6.2,
           21.5
         );
         this.renderer.applySettings(this.settings);
@@ -179,11 +281,7 @@ class BezdariGameApplication {
     const a = this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft') ? 1 : 0;
     const sprint = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
 
-    return {
-      right: d - a,
-      forward: w - s,
-      sprint,
-    };
+    return { right: d - a, forward: w - s, sprint };
   }
 
   private readonly frameLoop = (now: number): void => {
@@ -199,32 +297,65 @@ class BezdariGameApplication {
       const fixedDt = PolygonWorld.FIXED_DT;
       const axes = this.readMovementAxes();
       const azimuthRad = (this.settings.gameplay.cameraAzimuthDeg * Math.PI) / 180;
+      const aimWorld: Vec2 | undefined =
+        this.renderer.screenToGroundXZ(this.pointerScreen.x, this.pointerScreen.y) ?? undefined;
 
       let safetySteps = 0;
       while (this.simAccumulator >= fixedDt && safetySteps < 6) {
-        this.world.step(
+        const stepOut = this.world.step(
           {
             moveRight: axes.right,
             moveForward: axes.forward,
             sprint: axes.sprint,
             cameraAzimuthRad: azimuthRad,
+            aimWorldPoint: aimWorld,
+            attackRequested: this.lmbHeld || this.lmbQueuedPulse,
+            dodgeRequested: this.dodgeQueuedPulse,
           },
           fixedDt
         );
+
+        this.lmbQueuedPulse = false;
+        this.dodgeQueuedPulse = false;
+
+        if (stepOut.dodgeTriggered) {
+          this.soundscape.playDodgeRoll();
+          this.renderer.environment.spawnFootstepDust(
+            this.world.player.position,
+            this.world.player.facingAngle,
+            0,
+            true
+          );
+        }
+        if (stepOut.swingTriggered) {
+          this.soundscape.playSwingWhoosh(stepOut.swingIsUnarmed);
+        }
+        for (const hit of stepOut.hits) {
+          this.soundscape.playDummyImpact(hit.isCrit, hit.isUnarmed);
+          this.renderer.environment.spawnDummyHitSplinters(hit.worldX, hit.worldZ, hit.isCrit);
+          this.ui.spawnFloatingDamage(hit.worldX, hit.worldZ, hit.damage, hit.isCrit);
+        }
+
         this.simAccumulator -= fixedDt;
         safetySteps++;
       }
     } else {
       this.simAccumulator = 0;
+      this.lmbQueuedPulse = false;
+      this.dodgeQueuedPulse = false;
     }
 
     const alpha = simActive ? this.simAccumulator / PolygonWorld.FIXED_DT : 1;
     const playerView = this.world.getInterpolatedPlayer(alpha);
     const isMenuDiorama = screen === 'MAIN_MENU' || screen === 'STORY_PREVIEW';
 
-    this.renderer.renderFrame(playerView, rawDt, isMenuDiorama, (stepIdx) => {
-      this.soundscape.playStoneFootstep(stepIdx);
+    this.renderer.renderFrame(playerView, rawDt, isMenuDiorama, (stepIdx, isBarefoot) => {
+      this.soundscape.playFootstep(stepIdx, isBarefoot);
     });
+
+    this.ui.updateLiveHudAndProjections(rawDt, (wx, wy, wz) =>
+      this.renderer.projectWorldToScreen(wx, wy, wz)
+    );
 
     this.diagTimer += rawDt;
     if (this.diagTimer >= 0.2) {
