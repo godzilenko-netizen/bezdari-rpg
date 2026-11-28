@@ -257,7 +257,8 @@ export class WorldRenderer {
 
     this.scene.background = new THREE.Color(preset.skyColor);
     this.fog.color.set(preset.fogColor);
-    this.fog.density = preset.baseFogDensity * d.fogDensity;
+    this.fog.density = preset.baseFogDensity * d.fogDensity * 0.72;
+    this.environment?.interactiveFog.setBaseFogColor(preset.fogColor);
 
     this.hemiLight.color.set(preset.hemiSky);
     this.hemiLight.groundColor.set(preset.hemiGround);
@@ -318,7 +319,13 @@ export class WorldRenderer {
     }
 
     this.heroRig.update(playerView, dt, torchMult);
-    this.environment.update(dt, torchMult);
+    this.environment.update(
+      dt,
+      torchMult,
+      playerView.position,
+      playerView.hasBeltLantern,
+      this.currentSettings.display.fogDensity
+    );
 
     if (inMainMenuDiorama) {
       this.menuOrbitAngle += dt * 0.11;

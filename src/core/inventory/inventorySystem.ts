@@ -1,9 +1,16 @@
 import {
+  BaseAttributes,
+  ComputedManualSheet,
+  UNARMED_WEAPON_TEMPLATE,
+  computeManualCharacterSheet,
+} from '../combat/arpgManualStats';
+import {
   EquipmentSlotId,
   ITEM_DEFINITIONS,
   ItemAudioMaterial,
   ItemDefinition,
-  WeaponCombatStats,
+  STARTER_CHEST_LOOT_IDS,
+  accumulateEquipmentBonuses,
 } from '../items/itemDefinitions';
 
 export interface ItemInstance {
@@ -25,34 +32,10 @@ export interface CharacterVisualEquipment {
   hasBoots: boolean;
   hasCloak: boolean;
   hasBeltLantern: boolean;
+  hasShield: boolean;
   mainHandDefId: string | null;
 }
 
-export interface ComputedCharacterStats {
-  maxHp: number;
-  maxMana: number;
-  armor: number;
-  moveSpeedMultiplier: number;
-  sprintStaminaCostMultiplier: number;
-  grantsLightRadius: boolean;
-  weapon: WeaponCombatStats;
-  isUnarmed: boolean;
-  visual: CharacterVisualEquipment;
-}
-
-const UNARMED_FIST_STATS: WeaponCombatStats = {
-  minDamage: 2,
-  maxDamage: 4,
-  attackSpeed: 1.85,
-  range: 1.32,
-  cleaveArcDeg: 70,
-  critChance: 0.08,
-};
-
-/**
- * Reusable 2D Spatial Grid Container (used for both 12x5 Player Backpack and 8x6 World Chests).
- * Supports multi-cell footprint validation, overlap counting, and PoE-style 1-item cursor swap.
- */
 export class SpatialItemGrid {
   private readonly placements = new Map<string, GridPlacement>();
 
@@ -67,6 +50,13 @@ export class SpatialItemGrid {
 
   public getPlacement(instanceId: string): GridPlacement | null {
     return this.placements.get(instanceId) ?? null;
+  }
+
+  public findByDefId(defId: string): GridPlacement | null {
+    for (const p of this.placements.values()) {
+      if (p.item.defId === defId) return p;
+    }
+    return null;
   }
 
   public isWithinBounds(col: number, row: number, width: number, height: number): boolean {
@@ -106,10 +96,6 @@ export class SpatialItemGrid {
     return this.getOverlappingItems(col, row, width, height, ignoreInstanceId).length === 0;
   }
 
-  /**
-   * PoE-style placement preview check: valid if in bounds AND overlaps at most 1 item
-   * (allowing clean cursor swap when clicking onto a single existing item).
-   */
   public inspectFootprint(
     col: number,
     row: number,
@@ -168,10 +154,6 @@ export class SpatialItemGrid {
     return existing.item;
   }
 
-  /**
-   * Places `item` at `(col, row)`, returning `{ ok: true, swappedOut }` if placed cleanly
-   * or swapped with a single overlapping item.
-   */
   public placeOrSwap(
     item: ItemInstance,
     col: number,
@@ -200,9 +182,6 @@ export class SpatialItemGrid {
   }
 }
 
-/**
- * Coordinates Player Backpack (12x5), Paperdoll Equipment Slots, and external Chest Grids.
- */
 export class InventorySystem {
   public static readonly COLS = 12;
   public static readonly ROWS = 5;
@@ -211,6 +190,12 @@ export class InventorySystem {
 
   public readonly bag = new SpatialItemGrid(InventorySystem.COLS, InventorySystem.ROWS);
   private readonly equipped = new Map<EquipmentSlotId, ItemInstance>();
+
+  // Manual Section 1: 30 base points (10/10/10) + 3 test points available to allocate in [C]
+  private characterLevel = 1;
+  private allocatedAttrs: BaseAttributes = { str: 10, dex: 10, int: 10 };
+  private unallocatedAttrPoints = 3;
+
   private nextIdCounter = 1;
   private version = 0;
 
@@ -230,6 +215,30 @@ export class InventorySystem {
     return this.equipped.get(slot) ?? null;
   }
 
+  public allocateAttribute(attr: keyof BaseAttributes): boolean {
+    if (this.unallocatedAttrPoints <= 0) return false;
+    this.allocatedAttrs[attr] += 1;
+    this.unallocatedAttrPoints -= 1;
+    this.version++;
+    return true;
+  }
+
+  public grantSandboxPoint(): void {
+    this.unallocatedAttrPoints += 3;
+    this.version++;
+  }
+
+  public respecAttributes(): void {
+    const spentOverBase =
+      this.allocatedAttrs.str -
+      10 +
+      (this.allocatedAttrs.dex - 10) +
+      (this.allocatedAttrs.int - 10);
+    this.allocatedAttrs = { str: 10, dex: 10, int: 10 };
+    this.unallocatedAttrPoints += Math.max(0, spentOverBase);
+    this.version++;
+  }
+
   public createInstance(defId: string): ItemInstance {
     const def = ITEM_DEFINITIONS[defId];
     if (!def) {
@@ -242,16 +251,58 @@ export class InventorySystem {
     };
   }
 
-  public addItemByDefId(defId: string, targetGrid: SpatialItemGrid = this.bag): {
-    ok: boolean;
-    item?: ItemInstance;
-  } {
+  public addItemByDefId(
+    defId: string,
+    targetGrid: SpatialItemGrid = this.bag
+  ): { ok: boolean; item?: ItemInstance } {
     const instance = this.createInstance(defId);
     if (!targetGrid.putFirstFree(instance)) {
       return { ok: false };
     }
     this.version++;
     return { ok: true, item: instance };
+  }
+
+  /**
+   * Fixes BUG-INV-DUP: Equips the starter set using ALREADY EXISTING items
+   * from character / bag / chest without ever spawning duplicate copies!
+   */
+  public equipStarterSetWithoutDuplicates(chestGrid: SpatialItemGrid): void {
+    for (const defId of STARTER_CHEST_LOOT_IDS) {
+      const def = ITEM_DEFINITIONS[defId];
+      if (!def) continue;
+
+      // 1. Already equipped in its slot? Skip!
+      const curEq = this.equipped.get(def.slot);
+      if (curEq && curEq.defId === defId) {
+        continue;
+      }
+
+      // 2. Exists in player bag? Equip from bag!
+      const inBag = this.bag.findByDefId(defId);
+      if (inBag) {
+        this.equipFromGrid(this.bag, inBag.item.instanceId, def.slot);
+        continue;
+      }
+
+      // 3. Exists in chest? Equip directly from chest!
+      const inChest = chestGrid.findByDefId(defId);
+      if (inChest) {
+        this.equipFromGrid(chestGrid, inChest.item.instanceId, def.slot);
+        continue;
+      }
+
+      // 4. Only if completely missing from world: create 1 instance and equip
+      const created = this.createInstance(defId);
+      const prev = this.equipped.get(def.slot);
+      if (prev) {
+        if (!this.bag.putFirstFree(prev)) {
+          chestGrid.putFirstFree(prev);
+        }
+      }
+      this.equipped.set(def.slot, created);
+    }
+    this.version++;
   }
 
   public moveBagItem(instanceId: string, targetCol: number, targetRow: number): boolean {
@@ -289,12 +340,23 @@ export class InventorySystem {
     return { ok: true, audioMaterial: item.def.audioMaterial };
   }
 
+  public isCompatibleSlot(item: ItemDefinition, targetSlot: EquipmentSlotId): boolean {
+    if (item.slot === targetSlot) return true;
+    if (
+      (item.slot === 'ring1' || item.slot === 'ring2') &&
+      (targetSlot === 'ring1' || targetSlot === 'ring2')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   public equipItemInstance(
     item: ItemInstance,
     explicitSlot?: EquipmentSlotId
   ): { ok: boolean; swappedOut: ItemInstance | null; audioMaterial?: ItemAudioMaterial } {
     const slot = explicitSlot ?? item.def.slot;
-    if (slot !== item.def.slot) {
+    if (!this.isCompatibleSlot(item.def, slot)) {
       return { ok: false, swappedOut: null };
     }
     const prev = this.equipped.get(slot) ?? null;
@@ -328,7 +390,7 @@ export class InventorySystem {
 
     const item = entry.item;
     const slot = explicitSlot ?? item.def.slot;
-    if (slot !== item.def.slot) return { ok: false };
+    if (!this.isCompatibleSlot(item.def, slot)) return { ok: false };
 
     const prevEquipped = this.equipped.get(slot) ?? null;
     sourceGrid.remove(instanceId);
@@ -339,7 +401,6 @@ export class InventorySystem {
         sourceGrid.putFirstFree(prevEquipped) ||
         this.bag.putFirstFree(prevEquipped);
       if (!placedOld) {
-        // Rollback cleanly
         sourceGrid.putAt(item, entry.col, entry.row);
         return { ok: false };
       }
@@ -372,43 +433,35 @@ export class InventorySystem {
     return { ok: true, audioMaterial: eqItem.def.audioMaterial };
   }
 
-  public computeCharacterStats(): ComputedCharacterStats {
-    let maxHp = 100;
-    let maxMana = 50;
-    let armor = 0;
-    let speedBonusPct = 0;
-    let grantsLightRadius = false;
-
-    for (const item of this.equipped.values()) {
-      const d = item.def;
-      maxHp += d.bonusMaxHp ?? 0;
-      maxMana += d.bonusMaxMana ?? 0;
-      armor += d.armor ?? 0;
-      speedBonusPct += d.moveSpeedPct ?? 0;
-      if (d.grantsLightRadius) grantsLightRadius = true;
+  public computeManualSheet(): ComputedManualSheet {
+    const defs: ItemDefinition[] = [];
+    for (const inst of this.equipped.values()) {
+      defs.push(inst.def);
     }
+    const bonuses = accumulateEquipmentBonuses(defs);
+    const weapon = this.equipped.get('mainHand')?.def.weapon ?? UNARMED_WEAPON_TEMPLATE;
+    return computeManualCharacterSheet(
+      this.characterLevel,
+      this.allocatedAttrs,
+      this.unallocatedAttrPoints,
+      bonuses,
+      weapon
+    );
+  }
 
+  public getVisualEquipment(): CharacterVisualEquipment {
     const mainWeapon = this.equipped.get('mainHand');
-    const hasBoots = this.equipped.has('boots');
-
+    const offHand = this.equipped.get('offHand');
+    const sheet = this.computeManualSheet();
     return {
-      maxHp,
-      maxMana,
-      armor,
-      moveSpeedMultiplier: 1 + speedBonusPct / 100,
-      sprintStaminaCostMultiplier: hasBoots ? 0.85 : 1.0,
-      grantsLightRadius,
-      weapon: mainWeapon?.def.weapon ?? UNARMED_FIST_STATS,
-      isUnarmed: !mainWeapon,
-      visual: {
-        hasHelm: this.equipped.has('helm'),
-        hasChest: this.equipped.has('chest'),
-        hasGloves: this.equipped.has('gloves'),
-        hasBoots,
-        hasCloak: this.equipped.has('cloak'),
-        hasBeltLantern: grantsLightRadius,
-        mainHandDefId: mainWeapon?.defId ?? null,
-      },
+      hasHelm: this.equipped.has('helm'),
+      hasChest: this.equipped.has('chest'),
+      hasGloves: this.equipped.has('gloves'),
+      hasBoots: this.equipped.has('boots'),
+      hasCloak: this.equipped.has('cosmeticCloak'),
+      hasBeltLantern: sheet.grantsLightRadius,
+      hasShield: offHand?.defId === 'oak_buckler',
+      mainHandDefId: mainWeapon?.defId ?? null,
     };
   }
 }

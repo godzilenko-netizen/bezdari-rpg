@@ -3,6 +3,7 @@ import { SeededRandom } from '../../core/math/random';
 import { Vec2 } from '../../core/math/vec2';
 import { PolygonWorld, WorldProp } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
+import { FogLightDescriptor, InteractiveFogField } from './interactiveFogField';
 
 interface BrazierFlameInstance {
   light: THREE.PointLight;
@@ -39,7 +40,7 @@ export class SanctuaryEnvironment {
   private readonly emberPositions: Float32Array;
   private readonly emberSpeeds: Float32Array;
   private readonly dustMotes: THREE.Points;
-  private readonly mistLayers: THREE.Mesh[] = [];
+  public readonly interactiveFog: InteractiveFogField;
   private readonly particles: TransientParticle[] = [];
 
   private readonly chestLidPivot = new THREE.Group();
@@ -145,7 +146,16 @@ export class SanctuaryEnvironment {
     );
     this.group.add(this.dustMotes);
 
-    this.buildGroundMist(rng);
+    // Build Interactive Light-Scattering & Lantern-Dispersing GLSL Fog Field!
+    const fogLights: FogLightDescriptor[] = this.flames.map((f) => ({
+      x: f.baseX,
+      y: 1.5,
+      z: f.baseZ,
+      colorHex: '#ff8c32',
+    }));
+    fogLights.push({ x: 0, y: 1.6, z: -2.2, colorHex: '#ff9638' });
+    this.interactiveFog = new InteractiveFogField(fogLights);
+    this.group.add(this.interactiveFog.group);
   }
 
   private buildSupplyChest(): void {
@@ -321,42 +331,6 @@ export class SanctuaryEnvironment {
         age: 0,
         maxAge: 0.44,
       });
-    }
-  }
-
-  private buildGroundMist(rng: SeededRandom): void {
-    const mistCanvas = document.createElement('canvas');
-    mistCanvas.width = 64;
-    mistCanvas.height = 64;
-    const ctx = mistCanvas.getContext('2d');
-    if (ctx) {
-      const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
-      g.addColorStop(0, 'rgba(162, 186, 212, 0.22)');
-      g.addColorStop(0.6, 'rgba(120, 145, 174, 0.09)');
-      g.addColorStop(1, 'rgba(90, 112, 138, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, 64, 64);
-    }
-    const mistTex = new THREE.CanvasTexture(mistCanvas);
-    mistTex.magFilter = THREE.NearestFilter;
-
-    for (let i = 0; i < 14; i++) {
-      const plane = new THREE.Mesh(
-        new THREE.PlaneGeometry(rng.range(8, 14), rng.range(8, 14)),
-        new THREE.MeshBasicMaterial({
-          map: mistTex,
-          transparent: true,
-          opacity: rng.range(0.32, 0.62),
-          depthWrite: false,
-        })
-      );
-      plane.rotation.x = -Math.PI / 2;
-      const angle = (i / 14) * Math.PI * 2;
-      const rad = rng.range(7.5, 17.5);
-      plane.position.set(Math.cos(angle) * rad, 0.14 + (i % 3) * 0.08, Math.sin(angle) * rad);
-      plane.rotation.z = rng.range(0, Math.PI * 2);
-      this.mistLayers.push(plane);
-      this.group.add(plane);
     }
   }
 
@@ -570,7 +544,13 @@ export class SanctuaryEnvironment {
     return m;
   }
 
-  public update(dt: number, torchMultiplier: number): void {
+  public update(
+    dt: number,
+    torchMultiplier: number,
+    heroPos: Vec2,
+    hasLantern: boolean,
+    fogDensitySetting: number
+  ): void {
     this.clock += dt;
 
     // 1. Supply Chest Lid & Warm Interior Glint (when items remain inside)
@@ -623,9 +603,7 @@ export class SanctuaryEnvironment {
     posAttr.needsUpdate = true;
 
     this.dustMotes.rotation.y += dt * 0.025;
-    for (let i = 0; i < this.mistLayers.length; i++) {
-      this.mistLayers[i]!.rotation.z += dt * (i % 2 === 0 ? 0.035 : -0.028);
-    }
+    this.interactiveFog.update(dt, heroPos, hasLantern, fogDensitySetting, torchMultiplier);
 
     // 4. Transient Dust & Splinter Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {

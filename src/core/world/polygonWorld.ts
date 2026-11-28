@@ -1,3 +1,9 @@
+import {
+  ComputedManualSheet,
+  DAMAGE_TYPE_META,
+  DamageType,
+  rollStrikeDamage,
+} from '../combat/arpgManualStats';
 import { InventorySystem, SpatialItemGrid } from '../inventory/inventorySystem';
 import { ItemAudioMaterial, STARTER_CHEST_LOOT_IDS } from '../items/itemDefinitions';
 import { DiagnosticLogger } from '../logging/logger';
@@ -64,7 +70,6 @@ export interface SupplyChestState {
   z: number;
   rotationY: number;
   isOpen: boolean;
-  /** 0 = closed, 1 = wide open lid */
   openAnim: number;
   readonly grid: SpatialItemGrid;
 }
@@ -83,10 +88,15 @@ export interface TrainingDummyState {
   wobblePhase: number;
 }
 
+/**
+ * Mobility constants strictly matching Section 5 of the Manual:
+ * - Dodge Roll: 2 charges, 4.0s base cooldown, 0.25s i-frames, Cancel ONLY in Recovery!
+ * - Sprint: 100 max, 20/s drain (5.0s), 1.2s regen delay, 25/s base regen, +25% speed!
+ */
 export interface DodgeProfile {
   id: string;
   maxCharges: number;
-  rechargeSec: number;
+  baseRechargeSec: number;
   rollDurationSec: number;
   invulnerableSec: number;
   rollDistance: number;
@@ -96,7 +106,7 @@ export interface DodgeProfile {
 export const STARTER_DODGE_PROFILE: DodgeProfile = {
   id: 'wanderer_roll',
   maxCharges: 2,
-  rechargeSec: 3.2,
+  baseRechargeSec: 4.0,
   rollDurationSec: 0.42,
   invulnerableSec: 0.25,
   rollDistance: 3.35,
@@ -105,25 +115,18 @@ export const STARTER_DODGE_PROFILE: DodgeProfile = {
 
 export interface SprintStaminaProfile {
   maxStamina: number;
-  /** Drain per second while actively sprinting (Shift + WASD) -> ~5.5s continuous sprint */
   drainPerSec: number;
-  /** Regen per second while jogging normally without Shift */
-  moveRegenPerSec: number;
-  /** Regen per second while standing still catching breath */
-  idleRegenPerSec: number;
-  /** Delay before stamina begins refilling after stopping sprint */
   regenDelaySec: number;
-  /** Minimum ratio (25%) required to clear exhaustion lock after hitting 0 */
-  exhaustionClearRatio: number;
+  baseRegenPerSec: number;
+  speedBonusMultiplier: number;
 }
 
-export const STARTER_STAMINA_PROFILE: SprintStaminaProfile = {
+export const MANUAL_SPRINT_PROFILE: SprintStaminaProfile = {
   maxStamina: 100,
-  drainPerSec: 18.0,
-  moveRegenPerSec: 22.0,
-  idleRegenPerSec: 32.0,
-  regenDelaySec: 0.65,
-  exhaustionClearRatio: 0.25,
+  drainPerSec: 20.0,
+  regenDelaySec: 1.2,
+  baseRegenPerSec: 25.0,
+  speedBonusMultiplier: 1.25,
 };
 
 export interface CombatHitFeedback {
@@ -133,6 +136,8 @@ export interface CombatHitFeedback {
   damage: number;
   isCrit: boolean;
   isUnarmed: boolean;
+  dominantType: DamageType;
+  colorHex: string;
 }
 
 export interface WorldStepFeedback {
@@ -161,19 +166,25 @@ export interface PlayerSimState {
   prevFacingAngle: number;
   radius: number;
   baseMoveSpeed: number;
+
   hp: number;
   maxHp: number;
   mana: number;
   maxMana: number;
+  energyShield: number;
+  maxEnergyShield: number;
+  timeSinceLastHit: number;
+  evasionEntropy: number;
+
   level: number;
   xpRatio: number;
 
-  // Sprint Stamina
+  // Sprint (Section 5)
   stamina: number;
   maxStamina: number;
   staminaRegenDelay: number;
-  staminaExhausted: boolean;
   isSprinting: boolean;
+  stunRemainingSec: number;
 
   // Locomotion
   strideBlend: number;
@@ -197,7 +208,7 @@ export interface PlayerSimState {
   dodgeDir: Vec2;
   postDodgeDelay: number;
 
-  // Melee / Fist Attack
+  // Attack (Hit Frame at 40% -> Recovery from 40%..100% where Dodge Cancel is allowed!)
   isAttacking: boolean;
   attackElapsed: number;
   attackDuration: number;
@@ -220,7 +231,6 @@ export interface InterpolatedPlayerView {
 
   stamina: number;
   maxStamina: number;
-  staminaExhausted: boolean;
   isSprinting: boolean;
 
   activeFidget: IdleFidgetKind;
@@ -243,6 +253,7 @@ export interface InterpolatedPlayerView {
   hasBoots: boolean;
   hasCloak: boolean;
   hasBeltLantern: boolean;
+  hasShield: boolean;
   mainHandDefId: string | null;
 }
 
@@ -250,6 +261,7 @@ export class PolygonWorld {
   public static readonly FIXED_DT = 1 / 60;
   public static readonly CHEST_INTERACT_RANGE = 3.35;
   public static readonly CHEST_AUTO_CLOSE_RANGE = 4.15;
+  public static readonly ATTACK_HIT_FRAME_RATIO = 0.4;
 
   public readonly arenaRadius = 21.5;
   public readonly seed: number;
@@ -257,7 +269,7 @@ export class PolygonWorld {
   public readonly props: WorldProp[] = [];
   public readonly inventory = new InventorySystem();
   public readonly dodgeProfile: DodgeProfile = { ...STARTER_DODGE_PROFILE };
-  public readonly staminaProfile: SprintStaminaProfile = { ...STARTER_STAMINA_PROFILE };
+  public readonly sprintProfile: SprintStaminaProfile = { ...MANUAL_SPRINT_PROFILE };
   public readonly chest: SupplyChestState;
   public readonly dummies: TrainingDummyState[] = [];
   public readonly player: PlayerSimState;
@@ -274,7 +286,6 @@ export class PolygonWorld {
     this.fidgetRng = new SeededRandom(this.seed ^ 0x51f2a);
     this.combatRng = new SeededRandom(this.seed ^ 0x99b31);
 
-    // Interactive Supply Chest with its own 8x6 spatial slot grid populated with starter gear!
     const chestGrid = new SpatialItemGrid(
       InventorySystem.CHEST_COLS,
       InventorySystem.CHEST_ROWS
@@ -293,6 +304,8 @@ export class PolygonWorld {
       grid: chestGrid,
     };
 
+    const initialSheet = this.inventory.computeManualSheet();
+
     this.player = {
       position: { x: 0, z: 3.6 },
       prevPosition: { x: 0, z: 3.6 },
@@ -301,18 +314,24 @@ export class PolygonWorld {
       prevFacingAngle: Math.PI,
       radius: 0.46,
       baseMoveSpeed: 4.95,
-      hp: 100,
-      maxHp: 100,
-      mana: 50,
-      maxMana: 50,
+
+      hp: initialSheet.maxHp,
+      maxHp: initialSheet.maxHp,
+      mana: initialSheet.maxMana,
+      maxMana: initialSheet.maxMana,
+      energyShield: initialSheet.maxEnergyShield,
+      maxEnergyShield: initialSheet.maxEnergyShield,
+      timeSinceLastHit: 10,
+      evasionEntropy: Math.floor(this.combatRng.range(0, 100)),
+
       level: 1,
       xpRatio: 0.34,
 
-      stamina: this.staminaProfile.maxStamina,
-      maxStamina: this.staminaProfile.maxStamina,
+      stamina: this.sprintProfile.maxStamina,
+      maxStamina: this.sprintProfile.maxStamina,
       staminaRegenDelay: 0,
-      staminaExhausted: false,
       isSprinting: false,
+      stunRemainingSec: 0,
 
       strideBlend: 0,
       prevStrideBlend: 0,
@@ -356,7 +375,6 @@ export class PolygonWorld {
     this.props.length = 0;
     this.dummies.length = 0;
 
-    // Supply Chest Collider
     this.colliders.push({
       kind: 'box',
       id: 'starter_chest_col',
@@ -366,7 +384,6 @@ export class PolygonWorld {
       halfDepth: 0.44,
     });
 
-    // Three Straw Training Dummies
     const dummySpecs: Array<{ id: string; name: string; x: number; z: number; rot: number }> = [
       { id: 'dummy_solo', name: 'Манекен Безднаря', x: 2.45, z: 1.45, rot: -0.65 },
       { id: 'dummy_pair_a', name: 'Групповой манекен I', x: 3.75, z: -0.95, rot: -0.85 },
@@ -380,8 +397,8 @@ export class PolygonWorld {
         z: d.z,
         rotationY: d.rot,
         radius: 0.44,
-        hp: 250,
-        maxHp: 250,
+        hp: 300,
+        maxHp: 300,
         hitWobble: 0,
         hitAngle: 0,
         wobblePhase: 0,
@@ -508,7 +525,7 @@ export class PolygonWorld {
       );
     }
 
-    this.logger.recordGameEvent('WORLD_GENERATED', 'Sanctuary polygon generated with interactive chest', {
+    this.logger.recordGameEvent('WORLD_GENERATED', 'Sanctuary v0.0.1 generated with Manual stats', {
       seed: this.seed,
       chestItems: this.chest.grid.getPlacements().length,
     });
@@ -528,19 +545,17 @@ export class PolygonWorld {
   }
 
   public syncVitalsWithEquipment(): void {
-    const stats = this.inventory.computeCharacterStats();
+    const sheet = this.inventory.computeManualSheet();
     const hpPct = this.player.maxHp > 0 ? this.player.hp / this.player.maxHp : 1;
     const mpPct = this.player.maxMana > 0 ? this.player.mana / this.player.maxMana : 1;
-    this.player.maxHp = stats.maxHp;
-    this.player.maxMana = stats.maxMana;
-    this.player.hp = Math.round(stats.maxHp * clamp(hpPct, 0.1, 1));
-    this.player.mana = Math.round(stats.maxMana * clamp(mpPct, 0.1, 1));
+    this.player.maxHp = sheet.maxHp;
+    this.player.maxMana = sheet.maxMana;
+    this.player.maxEnergyShield = sheet.maxEnergyShield;
+    this.player.hp = clamp(this.player.hp > 0 ? sheet.maxHp * hpPct : sheet.maxHp, 1, sheet.maxHp);
+    this.player.mana = clamp(sheet.maxMana * mpPct, 0, sheet.maxMana);
+    this.player.energyShield = clamp(sheet.maxEnergyShield, 0, sheet.maxEnergyShield);
   }
 
-  /**
-   * Interacts with the Supply Chest: if already in range, toggles open/close immediately;
-   * if far away and clicked, starts smooth auto-approach toward the chest!
-   */
   public requestInteractChest(): 'opened' | 'closed' | 'approaching' {
     if (this.chest.isOpen) {
       this.closeChest();
@@ -614,18 +629,27 @@ export class PolygonWorld {
     };
 
     const p = this.player;
-    const stats = this.inventory.computeCharacterStats();
-    p.maxHp = stats.maxHp;
-    p.maxMana = stats.maxMana;
-    p.hp = Math.min(p.hp, p.maxHp);
-    p.mana = Math.min(p.mana, p.maxMana);
+    const sheet = this.inventory.computeManualSheet();
+    p.maxHp = sheet.maxHp;
+    p.maxMana = sheet.maxMana;
+    p.maxEnergyShield = sheet.maxEnergyShield;
+
+    // Continuous float regeneration (Section 2 & 4)
+    p.hp = clamp(p.hp + sheet.hpRegenPerSec * dt, 0, p.maxHp);
+    p.mana = clamp(p.mana + sheet.manaRegenPerSec * dt, 0, p.maxMana);
+    p.timeSinceLastHit += dt;
+    if (p.maxEnergyShield > 0 && p.timeSinceLastHit >= sheet.esRechargeDelaySec) {
+      p.energyShield = clamp(p.energyShield + sheet.esRechargePerSec * dt, 0, p.maxEnergyShield);
+    } else if (p.maxEnergyShield === 0) {
+      p.energyShield = 0;
+    }
 
     p.prevPosition = cloneVec2(p.position);
     p.prevFacingAngle = p.facingAngle;
     p.prevStrideBlend = p.strideBlend;
     p.prevGaitPhase = p.gaitPhase;
 
-    // Bidirectional 3D Chest Lid Animation (opens to 1, closes back to 0)
+    // Chest Lid bidirectional animation
     const targetLid = this.chest.isOpen ? 1 : 0;
     if (this.chest.openAnim !== targetLid) {
       const dir = targetLid > this.chest.openAnim ? 1 : -1;
@@ -639,9 +663,9 @@ export class PolygonWorld {
       }
     }
 
-    // Sequential 2-charge Dodge Recharge
+    // Sequential 2-charge Dodge Recharge (4.0s base scaled by CDR per Section 5)
     if (p.dodgeCharges < this.dodgeProfile.maxCharges) {
-      p.dodgeRechargeProgress += dt / this.dodgeProfile.rechargeSec;
+      p.dodgeRechargeProgress += dt / sheet.dodgeCooldownSec;
       if (p.dodgeRechargeProgress >= 1) {
         p.dodgeCharges++;
         p.dodgeRechargeProgress =
@@ -663,6 +687,14 @@ export class PolygonWorld {
       return feedback;
     }
 
+    if (p.stunRemainingSec > 0) {
+      p.stunRemainingSec = Math.max(0, p.stunRemainingSec - dt);
+      p.velocity.x = 0;
+      p.velocity.z = 0;
+      p.isSprinting = false;
+      return feedback;
+    }
+
     let wishDir = screenInputToIsoWorld(
       clamp(input.moveRight, -1, 1),
       clamp(input.moveForward, -1, 1),
@@ -670,7 +702,6 @@ export class PolygonWorld {
     );
     const manualMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
 
-    // Cancel auto-walk to chest on any manual movement, dodge, or attack
     if (manualMoveInput || input.dodgeRequested || input.attackRequested) {
       this.autoWalkToChest = false;
     }
@@ -696,10 +727,12 @@ export class PolygonWorld {
 
     const hasMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
 
-    // 1. DODGE ROLL TRIGGER
+    // 1. DODGE ROLL TRIGGER (Section 5 Cancel Window Rule: CANNOT cancel Wind-up or Hit Frame! Only Recovery!)
+    const canCancelCurrentAttack = !p.isAttacking || p.attackImpactApplied;
     if (
       input.dodgeRequested &&
       !p.isDodging &&
+      canCancelCurrentAttack &&
       p.dodgeCharges > 0 &&
       p.postDodgeDelay <= 0
     ) {
@@ -759,9 +792,9 @@ export class PolygonWorld {
     if (input.attackRequested && !p.isAttacking && p.attackCooldown <= 0) {
       p.isAttacking = true;
       p.attackElapsed = 0;
-      p.attackDuration = 1 / stats.weapon.attackSpeed;
+      p.attackDuration = 1 / sheet.attackSpeed;
       p.attackImpactApplied = false;
-      p.lastSwingUnarmed = stats.isUnarmed;
+      p.lastSwingUnarmed = sheet.weapon.isUnarmed;
       p.activeFidget = 'none';
       p.idleStillSeconds = 0;
 
@@ -774,10 +807,10 @@ export class PolygonWorld {
       }
 
       feedback.swingTriggered = true;
-      feedback.swingIsUnarmed = stats.isUnarmed;
+      feedback.swingIsUnarmed = sheet.weapon.isUnarmed;
     }
 
-    // 4. UPDATE ACTIVE SWING
+    // 4. UPDATE ACTIVE SWING (Wind-up 0..40%, Hit Frame at 40%, Recovery 40..100%)
     if (p.isAttacking) {
       p.attackElapsed += dt;
       const swingT = clamp(p.attackElapsed / p.attackDuration, 0, 1);
@@ -790,13 +823,15 @@ export class PolygonWorld {
         }
       }
 
-      if (!p.attackImpactApplied && swingT >= 0.4) {
+      if (!p.attackImpactApplied && swingT >= PolygonWorld.ATTACK_HIT_FRAME_RATIO) {
         p.attackImpactApplied = true;
-        const hits = this.evaluateMeleeStrike(stats.weapon, stats.isUnarmed);
+        const hits = this.evaluateMeleeStrike(sheet);
         if (hits.length > 0) {
           feedback.hits.push(...hits);
-          this.hitstopTimer = stats.isUnarmed ? 0.022 : 0.036;
+          this.hitstopTimer = sheet.weapon.isUnarmed ? 0.022 : 0.036;
           p.xpRatio = (p.xpRatio + 0.035 * hits.length) % 1;
+          // Section 5: Basic attack restores 3-5 mana on hit!
+          p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
         }
       }
 
@@ -808,40 +843,29 @@ export class PolygonWorld {
       }
     }
 
-    // 5. SPRINT STAMINA & BALANCED LOCOMOTION
+    // 5. SPRINT STAMINA (Section 5: 20/s drain, 1.2s delay, 25/s base regen, +25% speed above boot cap!)
     const wantsSprint = Boolean(input.sprint) && manualMoveInput && !p.isAttacking;
-    const canSprint = wantsSprint && !p.staminaExhausted && p.stamina > 0;
+    const canSprint = wantsSprint && p.stamina > 0;
     p.isSprinting = canSprint;
 
     if (canSprint) {
-      const drain = this.staminaProfile.drainPerSec * stats.sprintStaminaCostMultiplier * dt;
-      p.stamina = Math.max(0, p.stamina - drain);
-      p.staminaRegenDelay = this.staminaProfile.regenDelaySec;
+      p.stamina = Math.max(0, p.stamina - this.sprintProfile.drainPerSec * dt);
+      p.staminaRegenDelay = this.sprintProfile.regenDelaySec;
       if (p.stamina === 0) {
-        p.staminaExhausted = true;
         p.isSprinting = false;
       }
     } else {
       if (p.staminaRegenDelay > 0) {
         p.staminaRegenDelay = Math.max(0, p.staminaRegenDelay - dt);
       } else if (p.stamina < p.maxStamina) {
-        const regenRate = hasMoveInput
-          ? this.staminaProfile.moveRegenPerSec
-          : this.staminaProfile.idleRegenPerSec;
-        p.stamina = Math.min(p.maxStamina, p.stamina + regenRate * dt);
-        if (
-          p.staminaExhausted &&
-          p.stamina >= p.maxStamina * this.staminaProfile.exhaustionClearRatio
-        ) {
-          p.staminaExhausted = false;
-        }
+        p.stamina = Math.min(p.maxStamina, p.stamina + sheet.sprintRegenPerSec * dt);
       }
     }
 
     const attackMovePenalty = p.isAttacking ? 0.52 : 1.0;
-    const sprintMult = p.isSprinting ? 1.36 : p.staminaExhausted ? 0.88 : 1.0;
+    const sprintMult = p.isSprinting ? this.sprintProfile.speedBonusMultiplier : 1.0;
     const maxSpeed =
-      p.baseMoveSpeed * stats.moveSpeedMultiplier * sprintMult * attackMovePenalty;
+      p.baseMoveSpeed * sheet.moveSpeedMultiplier * sprintMult * attackMovePenalty;
 
     let targetVx = wishDir.x * maxSpeed;
     let targetVz = wishDir.z * maxSpeed;
@@ -926,17 +950,9 @@ export class PolygonWorld {
     }
   }
 
-  private evaluateMeleeStrike(
-    weapon: {
-      minDamage: number;
-      maxDamage: number;
-      range: number;
-      cleaveArcDeg: number;
-      critChance: number;
-    },
-    isUnarmed: boolean
-  ): CombatHitFeedback[] {
+  private evaluateMeleeStrike(sheet: ComputedManualSheet): CombatHitFeedback[] {
     const p = this.player;
+    const weapon = sheet.weapon;
     const halfArcRad = ((weapon.cleaveArcDeg * 0.5) * Math.PI) / 180;
     const results: CombatHitFeedback[] = [];
 
@@ -950,11 +966,8 @@ export class PolygonWorld {
       const angleDiff = Math.abs(wrapAngle(angleToDummy - p.facingAngle));
       if (angleDiff > halfArcRad && centerDist > 0.85) continue;
 
-      const isCrit = this.combatRng.chance(weapon.critChance);
-      const rawRoll = this.combatRng.range(weapon.minDamage, weapon.maxDamage);
-      const damage = Math.max(1, Math.round(rawRoll * (isCrit ? 1.75 : 1.0)));
-
-      d.hp -= damage;
+      const strike = rollStrikeDamage(sheet, this.combatRng, 0);
+      d.hp -= strike.totalDamage;
       if (d.hp <= 0) d.hp = d.maxHp;
       d.hitWobble = 1.0;
       d.wobblePhase = 0;
@@ -964,9 +977,11 @@ export class PolygonWorld {
         dummyId: d.id,
         worldX: d.x,
         worldZ: d.z,
-        damage,
-        isCrit,
-        isUnarmed,
+        damage: strike.totalDamage,
+        isCrit: strike.isCrit,
+        isUnarmed: weapon.isUnarmed,
+        dominantType: strike.dominantType,
+        colorHex: DAMAGE_TYPE_META[strike.dominantType].hexColor,
       });
     }
 
@@ -1028,7 +1043,7 @@ export class PolygonWorld {
 
   public getInterpolatedPlayer(alpha: number): InterpolatedPlayerView {
     const p = this.player;
-    const stats = this.inventory.computeCharacterStats();
+    const vis = this.inventory.getVisualEquipment();
     const k = clamp(alpha, 0, 1);
     const speed = lengthVec2(p.velocity);
 
@@ -1040,11 +1055,10 @@ export class PolygonWorld {
       strideBlend: p.prevStrideBlend + (p.strideBlend - p.prevStrideBlend) * k,
       gaitPhase: p.prevGaitPhase + (p.gaitPhase - p.prevGaitPhase) * k,
       stepCount: p.stepCount,
-      isBarefoot: !stats.visual.hasBoots,
+      isBarefoot: !vis.hasBoots,
 
       stamina: p.stamina,
       maxStamina: p.maxStamina,
-      staminaExhausted: p.staminaExhausted,
       isSprinting: p.isSprinting,
 
       activeFidget: p.activeFidget,
@@ -1061,13 +1075,14 @@ export class PolygonWorld {
       comboIndex: p.comboIndex,
       isUnarmedSwing: p.lastSwingUnarmed,
 
-      hasHelm: stats.visual.hasHelm,
-      hasChest: stats.visual.hasChest,
-      hasGloves: stats.visual.hasGloves,
-      hasBoots: stats.visual.hasBoots,
-      hasCloak: stats.visual.hasCloak,
-      hasBeltLantern: stats.visual.hasBeltLantern,
-      mainHandDefId: stats.visual.mainHandDefId,
+      hasHelm: vis.hasHelm,
+      hasChest: vis.hasChest,
+      hasGloves: vis.hasGloves,
+      hasBoots: vis.hasBoots,
+      hasCloak: vis.hasCloak,
+      hasBeltLantern: vis.hasBeltLantern,
+      hasShield: vis.hasShield,
+      mainHandDefId: vis.mainHandDefId,
     };
   }
 }

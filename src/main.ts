@@ -47,7 +47,7 @@ class BezdariGameApplication {
   }
 
   public async boot(): Promise<void> {
-    globalLogger.recordGameEvent('SESSION_START', 'Bezdari RPG booting', {
+    globalLogger.recordGameEvent('SESSION_START', 'Bezdari RPG v0.0.1 booting', {
       nativeExe: this.bridge.isNativeExe,
     });
 
@@ -125,7 +125,7 @@ class BezdariGameApplication {
     }
 
     this.bindInputListeners();
-    globalLogger.info('Bootstrap', 'BOOT_READY', 'Bezdari RPG initialized successfully');
+    globalLogger.info('Bootstrap', 'BOOT_READY', 'Bezdari RPG v0.0.1 initialized successfully');
 
     this.lastFrameTime = performance.now();
     requestAnimationFrame(this.frameLoop);
@@ -136,13 +136,14 @@ class BezdariGameApplication {
     this.lmbHeld = false;
     this.lmbQueuedPulse = false;
     this.dodgeQueuedPulse = false;
+    this.ui?.setAltInspectHeld(false);
   }
 
   private isInteractiveUiEvent(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false;
     return Boolean(
       target.closest(
-        '.poe-inventory-drawer, .poe-chest-drawer, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
+        '.poe-inventory-drawer, .poe-chest-drawer, .poe-stats-drawer, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
       )
     );
   }
@@ -159,7 +160,7 @@ class BezdariGameApplication {
       this.pointerScreen.y = e.clientY;
 
       if (this.stateMachine.getState() !== 'TEST_POLYGON') return;
-      if (this.stateMachine.isSettingsOpen()) return;
+      if (this.stateMachine.isSettingsOpen() || this.ui.isCodexModalOpen()) return;
       if (this.ui.hasActiveHeldItem()) return;
       if (this.isInteractiveUiEvent(e.target)) return;
 
@@ -204,20 +205,29 @@ class BezdariGameApplication {
       this.lmbHeld = false;
     });
 
-    // Capture-phase keydown & keyup prevents ANY UI control from swallowing key releases!
     window.addEventListener(
       'keydown',
       (e) => {
         this.soundscape.unlockAndStart();
 
-        // System chord (Alt+Tab, Win+Shift+S, Ctrl+...) -> flush movement keys immediately to prevent stuck run!
-        if (e.altKey || e.metaKey) {
+        // Alt key enables live [T5-T1] Tier & Roll Range inspection on hovered item tooltips!
+        if (e.key === 'Alt') {
+          e.preventDefault();
+          this.ui.setAltInspectHeld(true);
+          return;
+        }
+
+        if (e.metaKey) {
           this.clearAllInput();
           return;
         }
 
         if (e.code === 'Escape') {
           e.preventDefault();
+          if (this.ui.isCodexModalOpen()) {
+            this.ui.setCodexModalOpen(false);
+            return;
+          }
           if (this.ui.hasActiveHeldItem()) {
             this.ui.cancelHeldItem();
             return;
@@ -228,7 +238,8 @@ class BezdariGameApplication {
             this.ui.syncVisibility();
             return;
           }
-          if (this.ui.isInventoryOpen()) {
+          if (this.ui.isStatsOpen() || this.ui.isInventoryOpen()) {
+            this.ui.setStatsSheetOpen(false);
             this.ui.setInventoryOpen(false);
             return;
           }
@@ -237,11 +248,22 @@ class BezdariGameApplication {
           return;
         }
 
-        if (this.stateMachine.getState() === 'TEST_POLYGON' && !this.stateMachine.isSettingsOpen()) {
+        if (
+          this.stateMachine.getState() === 'TEST_POLYGON' &&
+          !this.stateMachine.isSettingsOpen() &&
+          !this.ui.isCodexModalOpen()
+        ) {
           if (e.code === 'KeyI' && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();
             this.ui.toggleInventory();
+            return;
+          }
+
+          if (e.code === 'KeyC' && !e.repeat) {
+            e.preventDefault();
+            this.soundscape.playUiClick();
+            this.ui.toggleStatsSheet();
             return;
           }
 
@@ -266,9 +288,8 @@ class BezdariGameApplication {
 
           if (e.code === 'Tab' && !e.repeat) {
             e.preventDefault();
-            if (this.world.chest.isOpen) {
-              this.world.closeChest();
-            }
+            if (this.world.chest.isOpen) this.world.closeChest();
+            this.ui.setStatsSheetOpen(false);
             this.stateMachine.togglePolygonInspector();
             this.ui.syncVisibility();
             return;
@@ -278,6 +299,7 @@ class BezdariGameApplication {
             e.preventDefault();
             this.stateMachine.toggleDebugOverlay();
             this.ui.syncVisibility();
+            this.ui.updateDiagnostics(this.smoothedFps);
             return;
           }
         }
@@ -301,6 +323,9 @@ class BezdariGameApplication {
     window.addEventListener(
       'keyup',
       (e) => {
+        if (e.key === 'Alt') {
+          this.ui.setAltInspectHeld(false);
+        }
         this.keysDown.delete(e.code);
         if (e.key === 'Shift') {
           this.keysDown.delete('ShiftLeft');
@@ -321,14 +346,15 @@ class BezdariGameApplication {
       (e) => {
         if (
           this.stateMachine.getState() !== 'TEST_POLYGON' ||
-          this.stateMachine.isSettingsOpen()
+          this.stateMachine.isSettingsOpen() ||
+          this.ui.isCodexModalOpen()
         ) {
           return;
         }
         if (
           e.target instanceof Element &&
           e.target.closest(
-            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .debug-overlay, .gothic-panel'
+            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .poe-stats-drawer, .debug-overlay, .gothic-panel, .codex-modal-panel'
           )
         ) {
           return;
@@ -350,7 +376,6 @@ class BezdariGameApplication {
   }
 
   private readMovementAxes(): { right: number; forward: number; sprint: boolean } {
-    // Extra safety net: if OS window lost focus, flush stuck keys immediately
     if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
       if (this.keysDown.size > 0) this.clearAllInput();
       return { right: 0, forward: 0, sprint: false };
@@ -371,7 +396,10 @@ class BezdariGameApplication {
     this.smoothedFps = this.smoothedFps * 0.92 + (1 / rawDt) * 0.08;
 
     const screen = this.stateMachine.getState();
-    const simActive = screen === 'TEST_POLYGON' && !this.stateMachine.isSettingsOpen();
+    const simActive =
+      screen === 'TEST_POLYGON' &&
+      !this.stateMachine.isSettingsOpen() &&
+      !this.ui.isCodexModalOpen();
 
     if (simActive) {
       this.simAccumulator += rawDt;
@@ -422,7 +450,13 @@ class BezdariGameApplication {
         for (const hit of stepOut.hits) {
           this.soundscape.playDummyImpact(hit.isCrit, hit.isUnarmed);
           this.renderer.environment.spawnDummyHitSplinters(hit.worldX, hit.worldZ, hit.isCrit);
-          this.ui.spawnFloatingDamage(hit.worldX, hit.worldZ, hit.damage, hit.isCrit);
+          this.ui.spawnFloatingDamage(
+            hit.worldX,
+            hit.worldZ,
+            hit.damage,
+            hit.isCrit,
+            hit.colorHex
+          );
         }
 
         this.simAccumulator -= fixedDt;
@@ -442,7 +476,7 @@ class BezdariGameApplication {
       this.soundscape.playFootstep(stepIdx, isBarefoot);
     });
 
-    this.ui.updateLiveHudAndProjections(rawDt, (wx, wy, wz) =>
+    this.ui.updateLiveHudAndProjections(rawDt, playerView, (wx, wy, wz) =>
       this.renderer.projectWorldToScreen(wx, wy, wz)
     );
 
