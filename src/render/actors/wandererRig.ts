@@ -1,17 +1,55 @@
 import * as THREE from 'three';
 import { clamp, damp, wrapAngle } from '../../core/math/vec2';
-import { InterpolatedPlayerView } from '../../core/world/polygonWorld';
+import { CharacterAppearanceId, InterpolatedPlayerView } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 
 /**
- * Modular 3D Paperdoll Rig ("Попаданец Безднарей") with:
- * - Zero-clipping anatomical bare body vs equipped armor layers
- * - Wooden Sword (right hand) & Oak Buckler Shield (left forearm)
- * - In-World Spatial Mobility Arcs under feet (2 ice-blue Dodge arcs + golden Sprint arc per Manual Sec 7)
- * - Sprint Vulnerability Rim indicator
+ * Builds a gently curved 3D anatomical facial front mesh with 1:1 linear UVs
+ * so Leva Jr's 48x48 NearestFilter pixel portrait wraps naturally with 3D relief
+ * and blends seamlessly into the Valheim skinTone cranium.
+ */
+function createCurvedPortraitGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(0.208, 0.236, 12, 12);
+  const pos = geo.attributes['position'] as THREE.BufferAttribute;
+
+  for (let i = 0; i < pos.count; i++) {
+    const rawX = pos.getX(i);
+    const rawY = pos.getY(i);
+    const nx = rawX / 0.104; // -1..1
+    const ny = rawY / 0.118; // -1..1
+
+    // Contour outer silhouette into a natural anatomical jaw/cheek oval (zero square corners!)
+    const jawTaper = ny < 0 ? 1 - Math.pow(-ny, 1.55) * 0.34 : 1 - Math.pow(ny, 2.0) * 0.16;
+    const x = rawX * jawTaper;
+    pos.setX(i, x);
+
+    // Smooth spherical wrap around the front of the cranium; tuck outer perimeter cleanly inside cranium!
+    const radSq = nx * nx * 0.92 + ny * ny * 0.82;
+    const dome = Math.max(0, 1 - radSq);
+    let z = Math.sqrt(dome) * 0.062 - Math.max(0, radSq - 0.72) * 0.055;
+
+    // Subtle 3D nose bridge & tip relief
+    const noseDistSq = (nx / 0.24) ** 2 + ((ny - 0.02) / 0.28) ** 2;
+    if (noseDistSq < 1) {
+      z += (1 - noseDistSq) * 0.022;
+    }
+
+    pos.setZ(i, z);
+  }
+
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Modular 3D Paperdoll Rig supporting multiple playable appearances:
+ * - 'wanderer': Default Wanderer (100% height, classic proportions, linen boxers)
+ * - 'leva_junior': "Лёва младший" — Monk (~90% height, lean agile build, bleached curtain hair over dark roots, authentic 48x48 pixel face, dark drawstring shorts)
  */
 export class WandererRig {
   public readonly root = new THREE.Group();
+  /** Scaled per-character anthropometry at y=0 so feet stay 100% planted on stone */
+  private readonly modelScaleGroup = new THREE.Group();
 
   private readonly tumblePivot = new THREE.Group();
   private readonly pelvis = new THREE.Group();
@@ -36,15 +74,21 @@ export class WandererRig {
   private readonly lanternPivot = new THREE.Group();
   public readonly heroLight: THREE.PointLight;
 
-  // Toggleable Paperdoll Visual Groups
+  // Toggleable Paperdoll & Appearance Visual Groups
   private readonly bareTorsoGroup = new THREE.Group();
   private readonly chestArmorGroup = new THREE.Group();
   private readonly boxersPelvisMesh: THREE.Mesh;
+  private readonly leftBoxerLegMesh: THREE.Mesh;
+  private readonly rightBoxerLegMesh: THREE.Mesh;
+  private readonly levaDrawstringsGroup = new THREE.Group();
   private readonly tunicSkirtGroup = new THREE.Group();
   private readonly beltStrapGroup = new THREE.Group();
 
   private readonly helmGroup = new THREE.Group();
-  private readonly bareHairGroup = new THREE.Group();
+  private readonly wandererFaceFeatures = new THREE.Group();
+  private readonly wandererHairGroup = new THREE.Group();
+  private readonly levaFaceGroup = new THREE.Group();
+  private readonly levaHairGroup = new THREE.Group();
 
   private readonly leftUpperArmMesh: THREE.Mesh;
   private readonly rightUpperArmMesh: THREE.Mesh;
@@ -74,6 +118,7 @@ export class WandererRig {
   private readonly sprintVulnerabilityRing: THREE.Mesh;
   private readonly sprintVulnerabilityMat: THREE.MeshBasicMaterial;
 
+  private currentAppearance: CharacterAppearanceId | null = null;
   private prevYaw = 0;
   private smoothedTurnRate = 0;
   private smoothedCapeLift = 0;
@@ -164,9 +209,12 @@ export class WandererRig {
     this.footHudGroup.add(dodgeArcL, dodgeArcR, this.staminaArcMesh, this.sprintVulnerabilityRing);
     this.root.add(this.footHudGroup);
 
+    // Anthropometry scale root at y=0
+    this.root.add(this.modelScaleGroup);
+
     // Tumble pivot
     this.tumblePivot.position.set(0, 0.88, 0);
-    this.root.add(this.tumblePivot);
+    this.modelScaleGroup.add(this.tumblePivot);
     this.tumblePivot.add(this.pelvis);
 
     // === 1. PELVIS ===
@@ -177,6 +225,17 @@ export class WandererRig {
     this.boxersPelvisMesh.position.y = -0.01;
     this.boxersPelvisMesh.scale.set(1.06, 1, 0.84);
     this.pelvis.add(this.boxersPelvisMesh);
+
+    // Iconic pale drawstring cord tips on front of Leva Jr's black sweat-shorts (from reference photo!)
+    const cordMat = mats.linenUnderwear;
+    const cordL = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.11, 0.016), cordMat);
+    cordL.position.set(-0.032, -0.01, 0.182);
+    cordL.rotation.z = 0.06;
+    const cordR = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.105, 0.016), cordMat);
+    cordR.position.set(0.032, -0.012, 0.182);
+    cordR.rotation.z = -0.05;
+    this.levaDrawstringsGroup.add(cordL, cordR);
+    this.pelvis.add(this.levaDrawstringsGroup);
 
     const tunicSkirt = this.castMesh(
       new THREE.CylinderGeometry(0.21, 0.27, 0.28, 7),
@@ -284,40 +343,54 @@ export class WandererRig {
     capePanel3.position.set(0, -0.13, 0);
     this.capeTip.add(capePanel3);
 
-    // === 4. HEAD & HELM ===
+    // === 4. HEAD, WANDERER FACE/HAIR, AND LEVA JR PIXEL FACE + BLEACHED CURTAIN HAIR ===
     this.headPivot.position.set(0, 0.47, 0.02);
     this.spine.add(this.headPivot);
 
-    const neck = this.castMesh(new THREE.CylinderGeometry(0.085, 0.1, 0.09, 6), mats.skinTone);
+    const neck = this.castMesh(new THREE.CylinderGeometry(0.082, 0.098, 0.09, 6), mats.skinTone);
     neck.position.y = 0.03;
-    const cranium = this.castMesh(new THREE.DodecahedronGeometry(0.155, 0), mats.skinTone);
-    cranium.position.set(0, 0.17, 0.01);
-    cranium.scale.set(0.92, 1.08, 0.98);
-    const nose = this.castMesh(new THREE.ConeGeometry(0.032, 0.075, 4), mats.skinTone);
-    nose.position.set(0, 0.165, 0.165);
-    nose.rotation.x = Math.PI * 0.45;
+    const cranium = this.castMesh(new THREE.DodecahedronGeometry(0.154, 0), mats.skinTone);
+    cranium.position.set(0, 0.172, 0.006);
+    cranium.scale.set(0.92, 1.08, 0.96);
+    this.headPivot.add(neck, cranium);
 
+    // 4A. Default Wanderer facial features & dark hair
+    const nose = this.castMesh(new THREE.ConeGeometry(0.032, 0.075, 4), mats.skinTone);
+    nose.position.set(0, 0.165, 0.162);
+    nose.rotation.x = Math.PI * 0.45;
     const eyeMat = new THREE.MeshBasicMaterial({ color: '#1b1512' });
     const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.022, 0.02), eyeMat);
     eyeL.position.set(0.052, 0.19, 0.145);
     const eyeR = eyeL.clone();
     eyeR.position.x = -0.052;
-    this.headPivot.add(neck, cranium, nose, eyeL, eyeR);
+    this.wandererFaceFeatures.add(nose, eyeL, eyeR);
+    this.headPivot.add(this.wandererFaceFeatures);
 
     const hairCap = this.castMesh(new THREE.DodecahedronGeometry(0.166, 0), mats.darkHair);
     hairCap.position.set(0, 0.215, -0.025);
-    this.bareHairGroup.add(hairCap);
-    this.headPivot.add(this.bareHairGroup);
+    this.wandererHairGroup.add(hairCap);
+    this.headPivot.add(this.wandererHairGroup);
 
+    // 4B. "Лёва младший" — Curved 48x48 NearestFilter Pixel Portrait + Layered Bleached-Blonde Skater/Curtain Hair!
+    const levaPortraitMesh = new THREE.Mesh(createCurvedPortraitGeometry(), mats.levaFace);
+    levaPortraitMesh.position.set(0, 0.168, 0.102);
+    levaPortraitMesh.receiveShadow = true;
+    this.levaFaceGroup.add(levaPortraitMesh);
+    this.headPivot.add(this.levaFaceGroup);
+
+    this.buildLevaJuniorHair(mats);
+    this.headPivot.add(this.levaHairGroup);
+
+    // 4C. Iron Nasal Helm (hides hair cleanly when worn)
     const helmBowl = this.castMesh(
-      new THREE.CylinderGeometry(0.168, 0.182, 0.18, 7),
+      new THREE.CylinderGeometry(0.168, 0.184, 0.18, 7),
       mats.hammeredIron
     );
     helmBowl.position.set(0, 0.22, 0);
     const helmTop = this.castMesh(new THREE.ConeGeometry(0.168, 0.11, 7), mats.hammeredIron);
     helmTop.position.set(0, 0.36, 0);
-    const nasalGuard = this.castMesh(new THREE.BoxGeometry(0.032, 0.14, 0.04), mats.agedBronze);
-    nasalGuard.position.set(0, 0.18, 0.175);
+    const nasalGuard = this.castMesh(new THREE.BoxGeometry(0.028, 0.13, 0.04), mats.agedBronze);
+    nasalGuard.position.set(0, 0.185, 0.18);
     this.helmGroup.add(helmBowl, helmTop, nasalGuard);
     this.headPivot.add(this.helmGroup);
 
@@ -327,7 +400,6 @@ export class WandererRig {
     this.leftForearmMesh = leftArmParts.forearm;
     this.leftGloveCuff = leftArmParts.cuff;
 
-    // Oak Buckler Shield attached to outer left forearm
     this.buildOakBucklerMesh(mats);
     this.oakBucklerGroup.position.set(0.085, -0.14, 0.03);
     this.oakBucklerGroup.rotation.z = Math.PI * 0.5;
@@ -361,7 +433,7 @@ export class WandererRig {
     );
     this.slashTrailMesh = new THREE.Mesh(arcGeo, this.slashTrailMat);
     this.slashTrailMesh.rotation.x = -Math.PI / 2;
-    this.slashTrailMesh.position.set(0, 1.05, 0.12);
+    this.slashTrailMesh.position.set(0, 1.02, 0.12);
     this.root.add(this.slashTrailMesh);
 
     // === 6. LEGS ===
@@ -374,6 +446,7 @@ export class WandererRig {
       1
     );
     this.leftLowerThighMesh = leftLegParts.lowerThigh;
+    this.leftBoxerLegMesh = leftLegParts.boxerLeg;
 
     const rightLegParts = this.buildLeg(
       mats,
@@ -384,6 +457,99 @@ export class WandererRig {
       -1
     );
     this.rightLowerThighMesh = rightLegParts.lowerThigh;
+    this.rightBoxerLegMesh = rightLegParts.boxerLeg;
+  }
+
+  /**
+   * Multi-layered low-poly Valheim hair matching all 5 reference photos of Leva Jr:
+   * - Dark roots under-cap at the crown parting & lower back nape
+   * - Tousled bleached sandy-blonde curtain bangs parted over upper forehead
+   * - Feathered side-locks flaring out slightly at ear level on both sides
+   */
+  private buildLevaJuniorHair(mats: PixelMaterialSet): void {
+    // 1. Dark root crown parting & lower back nape (subtle dark underlayer like reference photos)
+    const darkRootPart = this.castMesh(new THREE.DodecahedronGeometry(0.148, 0), mats.darkHair);
+    darkRootPart.position.set(0, 0.238, -0.012);
+    darkRootPart.scale.set(0.76, 0.88, 0.96);
+
+    const darkNape = this.castMesh(new THREE.CylinderGeometry(0.105, 0.122, 0.13, 6), mats.darkHair);
+    darkNape.position.set(0, 0.105, -0.088);
+    darkNape.rotation.x = 0.2;
+
+    // 2. Full tousled sandy-blonde crown & back volume (cohesive layered skater/curtain cut!)
+    const mainBlondeCap = this.castMesh(
+      new THREE.DodecahedronGeometry(0.168, 0),
+      mats.levaBlondeHair
+    );
+    mainBlondeCap.position.set(0, 0.222, -0.018);
+    mainBlondeCap.scale.set(1.04, 0.94, 1.06);
+
+    const crownLeftWave = this.castMesh(
+      new THREE.DodecahedronGeometry(0.118, 0),
+      mats.levaBlondeHair
+    );
+    crownLeftWave.position.set(-0.062, 0.258, 0.025);
+    crownLeftWave.scale.set(1.02, 0.72, 1.16);
+    crownLeftWave.rotation.z = 0.24;
+
+    const crownRightWave = this.castMesh(
+      new THREE.DodecahedronGeometry(0.118, 0),
+      mats.levaBlondeHair
+    );
+    crownRightWave.position.set(0.062, 0.26, 0.025);
+    crownRightWave.scale.set(1.02, 0.74, 1.16);
+    crownRightWave.rotation.z = -0.22;
+
+    // 3. Parted curtain bangs sweeping naturally across forehead temples above eyebrows
+    const bangLeft = this.castMesh(new THREE.ConeGeometry(0.068, 0.16, 5), mats.levaBlondeHair);
+    bangLeft.position.set(-0.074, 0.246, 0.122);
+    bangLeft.rotation.set(Math.PI * 0.88, 0.18, -0.38);
+    bangLeft.scale.set(1.0, 1.0, 0.45);
+
+    const bangRight = this.castMesh(new THREE.ConeGeometry(0.068, 0.16, 5), mats.levaBlondeHair);
+    bangRight.position.set(0.074, 0.246, 0.122);
+    bangRight.rotation.set(Math.PI * 0.88, -0.18, 0.38);
+    bangRight.scale.set(1.0, 1.0, 0.45);
+
+    const centerForeheadWisp = this.castMesh(
+      new THREE.ConeGeometry(0.042, 0.115, 4),
+      mats.levaBlondeHair
+    );
+    centerForeheadWisp.position.set(0.01, 0.266, 0.136);
+    centerForeheadWisp.rotation.set(Math.PI * 0.9, 0, 0.1);
+    centerForeheadWisp.scale.set(0.85, 1.0, 0.38);
+
+    // 4. Tapered feathered side-locks framing temples/ears with slight outward flick at the tips
+    for (const side of [-1, 1] as const) {
+      const templeLock = this.castMesh(
+        new THREE.ConeGeometry(0.068, 0.21, 5),
+        mats.levaBlondeHair
+      );
+      templeLock.position.set(side * 0.134, 0.182, 0.028);
+      templeLock.rotation.set(0.12, side * 0.18, side * (Math.PI - 0.16));
+      templeLock.scale.set(0.72, 1.0, 1.15);
+
+      const earFlick = this.castMesh(
+        new THREE.ConeGeometry(0.048, 0.12, 4),
+        mats.levaBlondeHair
+      );
+      earFlick.position.set(side * 0.152, 0.132, -0.015);
+      earFlick.rotation.z = side * 2.62;
+      earFlick.rotation.x = -0.18;
+
+      this.levaHairGroup.add(templeLock, earFlick);
+    }
+
+    this.levaHairGroup.add(
+      darkRootPart,
+      darkNape,
+      mainBlondeCap,
+      crownLeftWave,
+      crownRightWave,
+      bangLeft,
+      bangRight,
+      centerForeheadWisp
+    );
   }
 
   private createPauldron(mats: PixelMaterialSet, side: 1 | -1): THREE.Group {
@@ -526,7 +692,7 @@ export class WandererRig {
     bootGroup.add(kneeCop, shinBoot, bootFoot);
     knee.add(bootGroup);
 
-    return { lowerThigh };
+    return { lowerThigh, boxerLeg };
   }
 
   private castMesh(geom: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh {
@@ -536,7 +702,42 @@ export class WandererRig {
     return m;
   }
 
-  private syncPaperdollLayers(view: InterpolatedPlayerView): void {
+  private syncAnthropometryAndPaperdoll(view: InterpolatedPlayerView): void {
+    const isLeva = view.appearanceId === 'leva_junior';
+
+    if (this.currentAppearance !== view.appearanceId) {
+      this.currentAppearance = view.appearanceId;
+      if (isLeva) {
+        // Leva Jr: noticeably shorter (~90% stature) + leaner, agile Monk anthropometry!
+        this.modelScaleGroup.scale.set(0.92, 0.895, 0.92);
+        this.bareTorsoGroup.scale.set(0.89, 0.99, 0.88);
+        this.headPivot.scale.set(1.06, 1.07, 1.05);
+        this.leftShoulder.position.set(0.268, 0.385, 0);
+        this.rightShoulder.position.set(-0.268, 0.385, 0);
+      } else {
+        // Default Wanderer: 100% baseline stature
+        this.modelScaleGroup.scale.set(1, 1, 1);
+        this.bareTorsoGroup.scale.set(1, 1, 1);
+        this.headPivot.scale.set(1, 1, 1);
+        this.leftShoulder.position.set(0.295, 0.39, 0);
+        this.rightShoulder.position.set(-0.295, 0.39, 0);
+      }
+    }
+
+    // Face & Hair selection
+    this.wandererFaceFeatures.visible = !isLeva;
+    this.levaFaceGroup.visible = isLeva;
+    this.helmGroup.visible = view.hasHelm;
+    this.wandererHairGroup.visible = !isLeva && !view.hasHelm;
+    this.levaHairGroup.visible = isLeva && !view.hasHelm;
+
+    // Underwear / Monk shorts vs Armor
+    const shortsMat = isLeva ? this.mats.monkDarkShorts : this.mats.linenUnderwear;
+    this.boxersPelvisMesh.material = shortsMat;
+    this.leftBoxerLegMesh.material = shortsMat;
+    this.rightBoxerLegMesh.material = shortsMat;
+    this.levaDrawstringsGroup.visible = isLeva && !view.hasChest && !view.hasBeltLantern;
+
     this.bareTorsoGroup.visible = !view.hasChest;
     this.chestArmorGroup.visible = view.hasChest;
     this.boxersPelvisMesh.visible = !view.hasChest;
@@ -554,7 +755,11 @@ export class WandererRig {
     this.leftGloveCuff.visible = view.hasGloves;
     this.rightGloveCuff.visible = view.hasGloves;
 
-    const thighMat = view.hasChest ? this.mats.quiltedLeather : this.mats.skinTone;
+    const thighMat = view.hasChest
+      ? this.mats.quiltedLeather
+      : isLeva
+        ? this.mats.monkDarkShorts
+        : this.mats.skinTone;
     this.leftLowerThighMesh.material = thighMat;
     this.rightLowerThighMesh.material = thighMat;
 
@@ -563,8 +768,6 @@ export class WandererRig {
     this.leftBootGroup.visible = view.hasBoots;
     this.rightBootGroup.visible = view.hasBoots;
 
-    this.helmGroup.visible = view.hasHelm;
-    this.bareHairGroup.visible = !view.hasHelm;
     this.capeRoot.visible = view.hasCloak;
     this.woodenSwordGroup.visible = view.mainHandDefId === 'wooden_sword';
     this.oakBucklerGroup.visible = view.hasShield;
@@ -573,7 +776,6 @@ export class WandererRig {
   private updateSpatialFootIndicators(view: InterpolatedPlayerView): void {
     if (!this.showWorldIndicators) return;
 
-    // Keep spatial arcs locked to screen-isometric orientation instead of spinning with hero yaw
     this.footHudGroup.rotation.y = -view.facingAngle + Math.PI * 0.25;
 
     const dodgeRecharging = view.dodgeCharges < view.dodgeMaxCharges;
@@ -595,7 +797,6 @@ export class WandererRig {
     this.staminaArcMat.opacity = showStam ? 0.65 : 0;
     this.staminaArcMesh.scale.setScalar(0.85 + stamRatio * 0.15);
 
-    // Pulsing vulnerability outline when sprinting (Manual Section 7)
     this.sprintVulnerabilityMat.opacity = view.isSprinting
       ? 0.32 + Math.sin(this.idleClock * 12) * 0.12
       : 0;
@@ -603,7 +804,7 @@ export class WandererRig {
 
   public update(view: InterpolatedPlayerView, dt: number, torchMultiplier: number): void {
     this.idleClock += dt;
-    this.syncPaperdollLayers(view);
+    this.syncAnthropometryAndPaperdoll(view);
 
     this.root.position.set(view.position.x, 0, view.position.z);
     this.root.rotation.y = view.facingAngle;
@@ -655,8 +856,10 @@ export class WandererRig {
     const run = clamp(view.strideBlend, 0, 1.15);
     const runClamped = clamp(run, 0, 1);
     const phase = view.gaitPhase;
+    const isLevaMonkUnarmed =
+      view.appearanceId === 'leva_junior' && view.mainHandDefId === null && !view.hasShield;
 
-    // === BASE IDLE BREATHING (PLANTED FEET) + WASD LOCOMOTION ===
+    // === BASE IDLE BREATHING + WASD LOCOMOTION ===
     const breathWave = Math.sin(this.idleClock * 2.25);
     const runBounce = -Math.cos(phase * 2) * 0.052 * runClamped;
 
@@ -690,11 +893,29 @@ export class WandererRig {
 
     const armAmp = (view.isSprinting ? 0.68 : 0.56) * runClamped;
     const idleArmBreath = (breathWave * 0.028 + 0.04) * (1 - runClamped);
-    this.leftShoulder.rotation.set(rightSwing * armAmp, 0, 0.11 + idleArmBreath + 0.05 * runClamped);
-    this.leftElbow.rotation.x = -0.22 - Math.max(0, -rightSwing) * 0.42 * runClamped;
 
-    this.rightShoulder.rotation.set(leftSwing * armAmp, 0, -0.11 - idleArmBreath - 0.05 * runClamped);
-    this.rightElbow.rotation.x = -0.26 - Math.max(0, -leftSwing) * 0.42 * runClamped;
+    if (isLevaMonkUnarmed && runClamped < 0.15) {
+      // Subtle Monk ready hand guard when Leva Jr stands unarmed!
+      const monkBlend = 1 - runClamped / 0.15;
+      this.leftShoulder.rotation.set(-0.28 * monkBlend, 0.14 * monkBlend, 0.18 + idleArmBreath);
+      this.leftElbow.rotation.x = -0.85 * monkBlend - 0.22 * (1 - monkBlend);
+      this.rightShoulder.rotation.set(-0.22 * monkBlend, -0.14 * monkBlend, -0.18 - idleArmBreath);
+      this.rightElbow.rotation.x = -0.78 * monkBlend - 0.26 * (1 - monkBlend);
+    } else {
+      this.leftShoulder.rotation.set(
+        rightSwing * armAmp,
+        0,
+        0.11 + idleArmBreath + 0.05 * runClamped
+      );
+      this.leftElbow.rotation.x = -0.22 - Math.max(0, -rightSwing) * 0.42 * runClamped;
+
+      this.rightShoulder.rotation.set(
+        leftSwing * armAmp,
+        0,
+        -0.11 - idleArmBreath - 0.05 * runClamped
+      );
+      this.rightElbow.rotation.x = -0.26 - Math.max(0, -leftSwing) * 0.42 * runClamped;
+    }
 
     // === STATE B: RANDOM IDLE FIDGETS (FEET LOCKED ON STONE) ===
     if (!view.isAttacking && runClamped < 0.08 && view.activeFidget !== 'none') {
@@ -794,6 +1015,6 @@ export class WandererRig {
     this.lanternPivot.rotation.x = runClamped * 0.18 + Math.sin(phase * 2) * 0.12 * runClamped;
     this.lanternPivot.rotation.z = -0.08 - clamp(this.smoothedTurnRate * 0.05, -0.25, 0.25);
 
-    this.contactShadow.scale.setScalar(1 - Math.abs(runBounce) * 1.4);
+    this.contactShadow.scale.setScalar((isLevaMonkUnarmed ? 0.9 : 1) - Math.abs(runBounce) * 1.4);
   }
 }

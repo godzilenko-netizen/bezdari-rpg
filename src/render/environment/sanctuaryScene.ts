@@ -30,8 +30,12 @@ interface DummyVisualNode {
 }
 
 /**
- * 3D Sanctuary Environment with Interactive Supply Chest,
- * Spring-Physics Straw Training Dummies, Blazing Braziers, and Valheim Mist.
+ * 3D Sanctuary Environment with:
+ * - Empty Storage Chest (8x6)
+ * - Crafting & Progression Workbench (with floating crystal shards & anvil)
+ * - Test Item Generator & Disintegrator Obelisk (beside the Crafting Table)
+ * - Mirror of Incarnations (toggle between Default Wanderer and "Лёва младший" Monk)
+ * - Interactive GLSL Fog Field & Training Dummies
  */
 export class SanctuaryEnvironment {
   public readonly group = new THREE.Group();
@@ -45,6 +49,9 @@ export class SanctuaryEnvironment {
 
   private readonly chestLidPivot = new THREE.Group();
   private readonly chestGlowLight: THREE.PointLight;
+  private readonly craftCrystalsOrbit = new THREE.Group();
+  private readonly generatorGearRing = new THREE.Group();
+  private readonly mirrorSurfaceMesh!: THREE.Mesh;
   private readonly dummyNodes = new Map<string, DummyVisualNode>();
 
   private readonly puffGeo = new THREE.DodecahedronGeometry(0.082, 0);
@@ -68,7 +75,7 @@ export class SanctuaryEnvironment {
     outerAbyss.receiveShadow = true;
     this.group.add(outerAbyss);
 
-    const innerRing = new THREE.Mesh(new THREE.RingGeometry(4.9, 5.45, 24), mats.carvedStone);
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(5.1, 5.65, 24), mats.carvedStone);
     innerRing.rotation.x = -Math.PI / 2;
     innerRing.position.y = 0.015;
     innerRing.receiveShadow = true;
@@ -87,9 +94,18 @@ export class SanctuaryEnvironment {
     runeRing.position.y = 0.02;
     this.group.add(runeRing);
 
-    // 2. Interactive Supply Chest
-    this.chestGlowLight = new THREE.PointLight('#ffaa44', 1.2, 5.5, 1.8);
+    // 2. Interactive Storage Chest (empty on start)
+    this.chestGlowLight = new THREE.PointLight('#ffaa44', 0.4, 5.5, 1.8);
     this.buildSupplyChest();
+
+    // 2B. Interactive Crafting & Progression Workbench
+    this.buildCraftingTable();
+
+    // 2C. Interactive Test Item Generator & Disintegrator (right beside Crafting Table)
+    this.buildItemGenerator();
+
+    // 2D. Interactive Mirror of Incarnations (Wanderer <-> Leva Jr)
+    this.mirrorSurfaceMesh = this.buildAppearanceMirror();
 
     // 3. Three Straw Training Dummies
     for (const d of world.dummies) {
@@ -124,7 +140,7 @@ export class SanctuaryEnvironment {
     );
     this.group.add(this.emberPoints);
 
-    // 6. Floating Dust Motes & Ground Mist
+    // 6. Floating Dust Motes
     const moteCount = 150;
     const motePos = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
@@ -146,14 +162,17 @@ export class SanctuaryEnvironment {
     );
     this.group.add(this.dustMotes);
 
-    // Build Interactive Light-Scattering & Lantern-Dispersing GLSL Fog Field!
+    // 7. Interactive Light-Scattering & Lantern-Dispersing GLSL Fog Field
     const fogLights: FogLightDescriptor[] = this.flames.map((f) => ({
       x: f.baseX,
       y: 1.5,
       z: f.baseZ,
       colorHex: '#ff8c32',
     }));
-    fogLights.push({ x: 0, y: 1.6, z: -2.2, colorHex: '#ff9638' });
+    fogLights.push(
+      { x: world.craftingTable.x, y: 1.4, z: world.craftingTable.z, colorHex: '#63b3ed' },
+      { x: world.appearanceMirror.x, y: 1.5, z: world.appearanceMirror.z, colorHex: '#8ad4ff' }
+    );
     this.interactiveFog = new InteractiveFogField(fogLights);
     this.group.add(this.interactiveFog.group);
   }
@@ -184,7 +203,6 @@ export class SanctuaryEnvironment {
     );
     lockPlate.position.set(0, 0.46, 0.35);
 
-    // Hinged Lid at back edge (z = -0.34, y = 0.52)
     this.chestLidPivot.position.set(0, 0.52, -0.34);
     const lidBody = this.shadowMesh(
       new THREE.BoxGeometry(1.08, 0.22, 0.7),
@@ -209,10 +227,182 @@ export class SanctuaryEnvironment {
     lidStrapR.position.x = 0.36;
 
     this.chestLidPivot.add(lidBody, lidArch, lidStrapL, lidStrapR);
-
     this.chestGlowLight.position.set(0, 0.72, 0.05);
     chestHolder.add(baseBox, ironBandL, ironBandR, lockPlate, this.chestLidPivot, this.chestGlowLight);
     this.group.add(chestHolder);
+  }
+
+  /**
+   * 3D Crafting & Progression Workbench ("Стол Прокачки и Крафта")
+   */
+  private buildCraftingTable(): void {
+    const st = this.world.craftingTable;
+    const holder = new THREE.Group();
+    holder.position.set(st.x, 0, st.z);
+    holder.rotation.y = st.rotationY;
+
+    // 4 heavy timber legs + crossbeams + thick slab tabletop
+    for (const lx of [-0.62, 0.62]) {
+      for (const lz of [-0.36, 0.36]) {
+        const leg = this.shadowMesh(new THREE.BoxGeometry(0.14, 0.84, 0.14), this.mats.roughTimber);
+        leg.position.set(lx, 0.42, lz);
+        holder.add(leg);
+      }
+    }
+    const tabletop = this.shadowMesh(new THREE.BoxGeometry(1.56, 0.14, 0.96), this.mats.roughTimber);
+    tabletop.position.y = 0.88;
+    const bronzeTrim = this.shadowMesh(
+      new THREE.BoxGeometry(1.6, 0.06, 1.0),
+      this.mats.agedBronze
+    );
+    bronzeTrim.position.y = 0.89;
+
+    // Central Runic Anvil Pad
+    const anvilPad = this.shadowMesh(
+      new THREE.CylinderGeometry(0.28, 0.32, 0.09, 8),
+      this.mats.hammeredIron
+    );
+    anvilPad.position.set(-0.18, 0.99, 0);
+
+    // Blacksmith Hammer resting on table
+    const hammerHandle = this.shadowMesh(
+      new THREE.CylinderGeometry(0.022, 0.022, 0.38, 6),
+      this.mats.roughTimber
+    );
+    hammerHandle.position.set(0.38, 0.97, 0.14);
+    hammerHandle.rotation.z = Math.PI * 0.5;
+    hammerHandle.rotation.y = 0.45;
+    const hammerHead = this.shadowMesh(
+      new THREE.BoxGeometry(0.14, 0.09, 0.09),
+      this.mats.hammeredIron
+    );
+    hammerHead.position.set(0.52, 0.99, 0.06);
+    hammerHead.rotation.y = 0.45;
+
+    // Orbiting cluster of the 6 glowing Crafting Stones!
+    this.craftCrystalsOrbit.position.set(-0.18, 1.32, 0);
+    const stoneHexes = ['#4299E1', '#ECC94B', '#F6AD55', '#9F7AEA', '#FC8181', '#68D391'];
+    stoneHexes.forEach((hex, idx) => {
+      const a = (idx / stoneHexes.length) * Math.PI * 2;
+      const gem = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.065, 0),
+        new THREE.MeshBasicMaterial({ color: hex })
+      );
+      gem.position.set(Math.cos(a) * 0.24, (idx % 2) * 0.06, Math.sin(a) * 0.24);
+      this.craftCrystalsOrbit.add(gem);
+    });
+
+    const benchLight = new THREE.PointLight('#63b3ed', 2.2, 6.8, 1.7);
+    benchLight.position.set(0, 1.55, 0);
+
+    holder.add(
+      tabletop,
+      bronzeTrim,
+      anvilPad,
+      hammerHandle,
+      hammerHead,
+      this.craftCrystalsOrbit,
+      benchLight
+    );
+    this.group.add(holder);
+  }
+
+  /**
+   * 3D Test Item Generator & Disintegrator Obelisk right beside the Crafting Table!
+   */
+  private buildItemGenerator(): void {
+    const gen = this.world.itemGenerator;
+    const holder = new THREE.Group();
+    holder.position.set(gen.x, 0, gen.z);
+    holder.rotation.y = gen.rotationY;
+
+    const plinth = this.shadowMesh(
+      new THREE.CylinderGeometry(0.46, 0.56, 0.28, 8),
+      this.mats.carvedStone
+    );
+    plinth.position.y = 0.14;
+
+    const column = this.shadowMesh(
+      new THREE.CylinderGeometry(0.28, 0.36, 0.86, 8),
+      this.mats.hammeredIron
+    );
+    column.position.y = 0.71;
+
+    // Disintegrator furnace bowl at side
+    const furnace = this.shadowMesh(
+      new THREE.CylinderGeometry(0.22, 0.16, 0.34, 6),
+      this.mats.hammeredIron
+    );
+    furnace.position.set(0.36, 0.42, 0.12);
+    const furnaceEmber = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.14, 0),
+      this.mats.emberGlow
+    );
+    furnaceEmber.position.set(0.36, 0.6, 0.12);
+
+    this.generatorGearRing.position.set(0, 1.38, 0);
+    const ringA = this.shadowMesh(
+      new THREE.TorusGeometry(0.25, 0.032, 6, 12),
+      this.mats.agedBronze
+    );
+    const coreGem = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.14, 0),
+      this.mats.arcaneCrystal
+    );
+    this.generatorGearRing.add(ringA, coreGem);
+
+    const genLight = new THREE.PointLight('#ecc94b', 1.8, 5.5, 1.8);
+    genLight.position.set(0, 1.5, 0);
+
+    holder.add(plinth, column, furnace, furnaceEmber, this.generatorGearRing, genLight);
+    this.group.add(holder);
+  }
+
+  /**
+   * 3D Ornate Standing Mirror of Incarnations ("Зеркало Облика: Попаданец <-> Лёва младший")
+   */
+  private buildAppearanceMirror(): THREE.Mesh {
+    const mir = this.world.appearanceMirror;
+    const holder = new THREE.Group();
+    holder.position.set(mir.x, 0, mir.z);
+    holder.rotation.y = mir.rotationY;
+
+    const step1 = this.shadowMesh(new THREE.BoxGeometry(1.24, 0.16, 0.68), this.mats.carvedStone);
+    step1.position.y = 0.08;
+    const step2 = this.shadowMesh(new THREE.BoxGeometry(1.02, 0.14, 0.5), this.mats.carvedStone);
+    step2.position.y = 0.22;
+
+    const pillarL = this.shadowMesh(
+      new THREE.CylinderGeometry(0.068, 0.082, 1.92, 6),
+      this.mats.agedBronze
+    );
+    pillarL.position.set(-0.44, 1.18, 0);
+    const pillarR = pillarL.clone();
+    pillarR.position.x = 0.44;
+
+    const crestArch = this.shadowMesh(
+      new THREE.ConeGeometry(0.58, 0.44, 4),
+      this.mats.agedBronze
+    );
+    crestArch.position.set(0, 2.28, 0);
+    crestArch.rotation.y = Math.PI * 0.25;
+    crestArch.scale.set(1.12, 1, 0.34);
+
+    const backing = this.shadowMesh(
+      new THREE.BoxGeometry(0.82, 1.76, 0.06),
+      this.mats.hammeredIron
+    );
+    backing.position.set(0, 1.16, -0.02);
+
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.76, 1.68), this.mats.mirrorGlass);
+    glass.position.set(0, 1.16, 0.022);
+
+    const mirrorLight = new THREE.PointLight('#8ad4ff', 2.1, 6.2, 1.7);
+    mirrorLight.position.set(0, 1.45, 0.45);
+
+    holder.add(step1, step2, pillarL, pillarR, crestArch, backing, glass, mirrorLight);
+    this.group.add(holder);
+    return glass;
   }
 
   private buildTrainingDummy(id: string, x: number, z: number, rotY: number): void {
@@ -261,7 +451,6 @@ export class SanctuaryEnvironment {
     );
     strawHead.position.y = 1.58;
 
-    // Painted Crimson Target Bullseye on chest
     const targetMark = new THREE.Mesh(
       new THREE.RingGeometry(0.07, 0.13, 12),
       new THREE.MeshBasicMaterial({ color: '#a82820', side: THREE.DoubleSide })
@@ -418,7 +607,7 @@ export class SanctuaryEnvironment {
 
     const light = new THREE.PointLight('#ff8c32', 4.2, 14.5, 1.65);
     light.position.set(0, 1.75, 0);
-    const isInnerBrazier = Math.hypot(worldX, worldZ) < 7.5;
+    const isInnerBrazier = Math.hypot(worldX, worldZ) < 8.2;
     light.castShadow = isInnerBrazier;
     if (isInnerBrazier) {
       light.shadow.mapSize.set(512, 512);
@@ -553,11 +742,21 @@ export class SanctuaryEnvironment {
   ): void {
     this.clock += dt;
 
-    // 1. Supply Chest Lid & Warm Interior Glint (when items remain inside)
+    // 1. Supply Chest Lid & Interior Glow
     this.chestLidPivot.rotation.x = -this.world.chest.openAnim * 1.95;
     const hasItemsInside = this.world.chest.grid.getPlacements().length > 0;
     this.chestGlowLight.intensity =
-      (hasItemsInside ? 1.35 + Math.sin(this.clock * 3.2) * 0.3 : 0.25) * torchMultiplier;
+      (hasItemsInside ? 1.35 + Math.sin(this.clock * 3.2) * 0.3 : 0.18) * torchMultiplier;
+
+    // 1B. Crafting Stones Orbit, Generator Gear Ring & Mirror Shimmer
+    this.craftCrystalsOrbit.rotation.y += dt * 0.85;
+    this.craftCrystalsOrbit.position.y = 1.32 + Math.sin(this.clock * 2.4) * 0.04;
+
+    this.generatorGearRing.rotation.y -= dt * 1.1;
+    this.generatorGearRing.rotation.x = Math.sin(this.clock * 1.6) * 0.32;
+
+    this.mats.mirrorGlass.emissiveIntensity = 0.55 + Math.sin(this.clock * 2.8) * 0.18;
+    void this.mirrorSurfaceMesh;
 
     // 2. Training Dummy Spring Wobble
     for (const d of this.world.dummies) {
@@ -618,12 +817,16 @@ export class SanctuaryEnvironment {
       const k = p.age / p.maxAge;
       p.vy -= p.gravity * dt;
       p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y = Math.max(0.03, p.mesh.position.y + p.vy * dt);
-      p.mesh.position.z += p.vz * dt;
-      if (p.gravity === 0) {
-        p.mesh.scale.setScalar(0.65 + k * 1.1);
-      }
-      (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.65;
+      this.meshClampAndMove(p, dt, k);
     }
+  }
+
+  private meshClampAndMove(p: TransientParticle, dt: number, k: number): void {
+    p.mesh.position.y = Math.max(0.03, p.mesh.position.y + p.vy * dt);
+    p.mesh.position.z += p.vz * dt;
+    if (p.gravity === 0) {
+      p.mesh.scale.setScalar(0.65 + k * 1.1);
+    }
+    (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.65;
   }
 }

@@ -5,7 +5,7 @@ import {
   rollStrikeDamage,
 } from '../combat/arpgManualStats';
 import { InventorySystem, SpatialItemGrid } from '../inventory/inventorySystem';
-import { ItemAudioMaterial, STARTER_CHEST_LOOT_IDS } from '../items/itemDefinitions';
+import { ItemAudioMaterial } from '../items/itemDefinitions';
 import { DiagnosticLogger } from '../logging/logger';
 import { SeededRandom } from '../math/random';
 import {
@@ -24,6 +24,52 @@ import {
 } from '../math/vec2';
 
 export type IdleFidgetKind = 'none' | 'scratch_butt' | 'inspect_hand';
+
+/**
+ * Playable Character Appearances / Archetypes at the Mirror of Incarnations:
+ * - 'wanderer': Default Wanderer ("Безымянный Попаданец", height 100%)
+ * - 'leva_junior': First Discord Server Class — "Лёва младший" (Монах, height ~90%, bleached curtain hair & pixel face)
+ */
+export type CharacterAppearanceId = 'wanderer' | 'leva_junior';
+
+export interface CharacterAppearanceMeta {
+  id: CharacterAppearanceId;
+  name: string;
+  classTitle: string;
+  heightPctLabel: string;
+  summary: string;
+}
+
+export const CHARACTER_APPEARANCES: Record<CharacterAppearanceId, CharacterAppearanceMeta> = {
+  wanderer: {
+    id: 'wanderer',
+    name: 'Безымянный Попаданец',
+    classTitle: 'Странник Безднарей',
+    heightPctLabel: '100% (Базовый рост)',
+    summary:
+      'Классическая базовая кукла тестового полигона со стандартными пропорциями плеч и торса.',
+  },
+  leva_junior: {
+    id: 'leva_junior',
+    name: 'Лёва младший',
+    classTitle: 'Монах (Первый класс)',
+    heightPctLabel: '90% (Компактный и юркий)',
+    summary:
+      'Первый именной герой Discord-сервера: сухощавая антропометрия монаха, рост ниже базового, многослойная осветлённая причёска с тёмными корнями и аутентичный пиксельный портрет.',
+  },
+};
+
+export type InteractiveStationKind = 'chest' | 'craft' | 'generator' | 'mirror';
+
+export interface WorldStationNode {
+  kind: InteractiveStationKind;
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  rotationY: number;
+  isOpen: boolean;
+}
 
 export interface CircleCollider {
   kind: 'circle';
@@ -88,11 +134,6 @@ export interface TrainingDummyState {
   wobblePhase: number;
 }
 
-/**
- * Mobility constants strictly matching Section 5 of the Manual:
- * - Dodge Roll: 2 charges, 4.0s base cooldown, 0.25s i-frames, Cancel ONLY in Recovery!
- * - Sprint: 100 max, 20/s drain (5.0s), 1.2s regen delay, 25/s base regen, +25% speed!
- */
 export interface DodgeProfile {
   id: string;
   maxCharges: number;
@@ -146,6 +187,8 @@ export interface WorldStepFeedback {
   swingIsUnarmed: boolean;
   dodgeTriggered: boolean;
   chestStateChanged: 'opened' | 'closed' | null;
+  stationOpened: InteractiveStationKind | null;
+  stationClosed: InteractiveStationKind | null;
 }
 
 export interface PlayerInputCommand {
@@ -159,6 +202,7 @@ export interface PlayerInputCommand {
 }
 
 export interface PlayerSimState {
+  appearanceId: CharacterAppearanceId;
   position: Vec2;
   prevPosition: Vec2;
   velocity: Vec2;
@@ -220,6 +264,7 @@ export interface PlayerSimState {
 }
 
 export interface InterpolatedPlayerView {
+  appearanceId: CharacterAppearanceId;
   position: Vec2;
   velocity: Vec2;
   speedRatio: number;
@@ -259,8 +304,8 @@ export interface InterpolatedPlayerView {
 
 export class PolygonWorld {
   public static readonly FIXED_DT = 1 / 60;
-  public static readonly CHEST_INTERACT_RANGE = 3.35;
-  public static readonly CHEST_AUTO_CLOSE_RANGE = 4.15;
+  public static readonly CHEST_INTERACT_RANGE = 3.45;
+  public static readonly CHEST_AUTO_CLOSE_RANGE = 4.55;
   public static readonly ATTACK_HIT_FRAME_RATIO = 0.4;
 
   public readonly arenaRadius = 21.5;
@@ -270,7 +315,14 @@ export class PolygonWorld {
   public readonly inventory = new InventorySystem();
   public readonly dodgeProfile: DodgeProfile = { ...STARTER_DODGE_PROFILE };
   public readonly sprintProfile: SprintStaminaProfile = { ...MANUAL_SPRINT_PROFILE };
+
+  // Empty 8x6 storage chest (starter items removed per owner's request!)
   public readonly chest: SupplyChestState;
+  // 3 New Interactive Sanctuary Stations:
+  public readonly craftingTable: WorldStationNode;
+  public readonly itemGenerator: WorldStationNode;
+  public readonly appearanceMirror: WorldStationNode;
+
   public readonly dummies: TrainingDummyState[] = [];
   public readonly player: PlayerSimState;
 
@@ -279,36 +331,65 @@ export class PolygonWorld {
   private tickCounter = 0;
   private lastFidgetWasScratch = false;
   private hitstopTimer = 0;
-  private autoWalkToChest = false;
+  private pendingStationApproach: InteractiveStationKind | null = null;
 
   constructor(seed: number, private readonly logger: DiagnosticLogger) {
     this.seed = seed >>> 0;
     this.fidgetRng = new SeededRandom(this.seed ^ 0x51f2a);
     this.combatRng = new SeededRandom(this.seed ^ 0x99b31);
 
+    // Chest starts completely EMPTY (0 items) — items are forged via the Generator beside the Crafting Table!
     const chestGrid = new SpatialItemGrid(
       InventorySystem.CHEST_COLS,
       InventorySystem.CHEST_ROWS
     );
-    for (const defId of STARTER_CHEST_LOOT_IDS) {
-      this.inventory.addItemByDefId(defId, chestGrid);
-    }
 
     this.chest = {
       id: 'starter_supply_chest',
-      x: -2.35,
-      z: 2.15,
+      x: -2.55,
+      z: 2.55,
       rotationY: 0.58,
       isOpen: false,
       openAnim: 0,
       grid: chestGrid,
     };
 
+    this.craftingTable = {
+      kind: 'craft',
+      id: 'station_crafting_table',
+      label: '⚒ Стол Прокачки и Крафта [F]',
+      x: -3.15,
+      z: -0.95,
+      rotationY: 0.42,
+      isOpen: false,
+    };
+
+    this.itemGenerator = {
+      kind: 'generator',
+      id: 'station_item_generator',
+      label: '🎲 Генератор Шмоток (Тест) [F]',
+      x: -1.45,
+      z: -2.45,
+      rotationY: 0.18,
+      isOpen: false,
+    };
+
+    this.appearanceMirror = {
+      kind: 'mirror',
+      id: 'station_appearance_mirror',
+      label: '🪞 Зеркало Облика (Лёва младший) [F]',
+      x: 2.25,
+      z: -2.15,
+      rotationY: -0.48,
+      isOpen: false,
+    };
+
     const initialSheet = this.inventory.computeManualSheet();
 
     this.player = {
-      position: { x: 0, z: 3.6 },
-      prevPosition: { x: 0, z: 3.6 },
+      appearanceId: 'wanderer',
+      position: { x: 0, z: 3.2 },
+      prevPosition: { x: 0, z: 3.2 },
       velocity: { x: 0, z: 0 },
       facingAngle: Math.PI,
       prevFacingAngle: Math.PI,
@@ -324,7 +405,7 @@ export class PolygonWorld {
       timeSinceLastHit: 10,
       evasionEntropy: Math.floor(this.combatRng.range(0, 100)),
 
-      level: 1,
+      level: initialSheet.level,
       xpRatio: 0.34,
 
       stamina: this.sprintProfile.maxStamina,
@@ -369,25 +450,64 @@ export class PolygonWorld {
     return this.tickCounter;
   }
 
+  public setAppearance(next: CharacterAppearanceId): void {
+    if (this.player.appearanceId === next) return;
+    this.player.appearanceId = next;
+    this.inventory.bumpVersion();
+    this.logger.info('World', 'APPEARANCE_CHANGED', `Character switched to ${next}`, { next });
+  }
+
+  public toggleAppearance(): CharacterAppearanceId {
+    const next: CharacterAppearanceId =
+      this.player.appearanceId === 'wanderer' ? 'leva_junior' : 'wanderer';
+    this.setAppearance(next);
+    return next;
+  }
+
   private generateSanctuaryLayout(): void {
     const rng = new SeededRandom(this.seed);
     this.colliders.length = 0;
     this.props.length = 0;
     this.dummies.length = 0;
 
-    this.colliders.push({
-      kind: 'box',
-      id: 'starter_chest_col',
-      x: this.chest.x,
-      z: this.chest.z,
-      halfWidth: 0.62,
-      halfDepth: 0.44,
-    });
+    // Colliders for Chest + Crafting Table + Item Generator + Appearance Mirror
+    this.colliders.push(
+      {
+        kind: 'box',
+        id: 'starter_chest_col',
+        x: this.chest.x,
+        z: this.chest.z,
+        halfWidth: 0.62,
+        halfDepth: 0.44,
+      },
+      {
+        kind: 'box',
+        id: 'crafting_table_col',
+        x: this.craftingTable.x,
+        z: this.craftingTable.z,
+        halfWidth: 0.82,
+        halfDepth: 0.56,
+      },
+      {
+        kind: 'circle',
+        id: 'item_generator_col',
+        x: this.itemGenerator.x,
+        z: this.itemGenerator.z,
+        radius: 0.54,
+      },
+      {
+        kind: 'circle',
+        id: 'appearance_mirror_col',
+        x: this.appearanceMirror.x,
+        z: this.appearanceMirror.z,
+        radius: 0.52,
+      }
+    );
 
     const dummySpecs: Array<{ id: string; name: string; x: number; z: number; rot: number }> = [
-      { id: 'dummy_solo', name: 'Манекен Безднаря', x: 2.45, z: 1.45, rot: -0.65 },
-      { id: 'dummy_pair_a', name: 'Групповой манекен I', x: 3.75, z: -0.95, rot: -0.85 },
-      { id: 'dummy_pair_b', name: 'Групповой манекен II', x: 4.55, z: -0.15, rot: -0.95 },
+      { id: 'dummy_solo', name: 'Манекен Безднаря', x: 2.75, z: 1.75, rot: -0.65 },
+      { id: 'dummy_pair_a', name: 'Групповой манекен I', x: 4.15, z: -0.55, rot: -0.85 },
+      { id: 'dummy_pair_b', name: 'Групповой манекен II', x: 4.95, z: 0.35, rot: -0.95 },
     ];
     for (const d of dummySpecs) {
       this.dummies.push({
@@ -412,16 +532,24 @@ export class PolygonWorld {
       });
     }
 
-    this.addPropWithCircle('runestone_center', 'runestone', 0, -2.2, 0, 1.0, 0.95);
+    this.addPropWithCircle('runestone_center', 'runestone', 0, -4.6, 0, 1.0, 0.95);
 
     const brazierCoords: Array<[number, number]> = [
-      [-4.8, -4.6],
-      [4.8, -4.6],
-      [-4.8, 4.4],
-      [4.8, 4.4],
+      [-5.2, -4.8],
+      [5.2, -4.8],
+      [-5.2, 4.6],
+      [5.2, 4.6],
     ];
     brazierCoords.forEach(([bx, bz], idx) => {
-      this.addPropWithCircle(`brazier_${idx}`, 'brazier', bx, bz, rng.range(0, Math.PI * 2), 1.0, 0.62);
+      this.addPropWithCircle(
+        `brazier_${idx}`,
+        'brazier',
+        bx,
+        bz,
+        rng.range(0, Math.PI * 2),
+        1.0,
+        0.62
+      );
     });
 
     const ringCount = 8;
@@ -525,7 +653,7 @@ export class PolygonWorld {
       );
     }
 
-    this.logger.recordGameEvent('WORLD_GENERATED', 'Sanctuary v0.0.1 generated with Manual stats', {
+    this.logger.recordGameEvent('WORLD_GENERATED', 'Sanctuary generated with Crafting, Generator & Mirror', {
       seed: this.seed,
       chestItems: this.chest.grid.getPlacements().length,
     });
@@ -548,6 +676,7 @@ export class PolygonWorld {
     const sheet = this.inventory.computeManualSheet();
     const hpPct = this.player.maxHp > 0 ? this.player.hp / this.player.maxHp : 1;
     const mpPct = this.player.maxMana > 0 ? this.player.mana / this.player.maxMana : 1;
+    this.player.level = sheet.level;
     this.player.maxHp = sheet.maxHp;
     this.player.maxMana = sheet.maxMana;
     this.player.maxEnergyShield = sheet.maxEnergyShield;
@@ -556,27 +685,123 @@ export class PolygonWorld {
     this.player.energyShield = clamp(sheet.maxEnergyShield, 0, sheet.maxEnergyShield);
   }
 
-  public requestInteractChest(): 'opened' | 'closed' | 'approaching' {
-    if (this.chest.isOpen) {
-      this.closeChest();
+  public getStationPosition(kind: InteractiveStationKind): Vec2 {
+    switch (kind) {
+      case 'chest':
+        return { x: this.chest.x, z: this.chest.z };
+      case 'craft':
+        return { x: this.craftingTable.x, z: this.craftingTable.z };
+      case 'generator':
+        return { x: this.itemGenerator.x, z: this.itemGenerator.z };
+      case 'mirror':
+        return { x: this.appearanceMirror.x, z: this.appearanceMirror.z };
+    }
+  }
+
+  public isStationOpen(kind: InteractiveStationKind): boolean {
+    switch (kind) {
+      case 'chest':
+        return this.chest.isOpen;
+      case 'craft':
+        return this.craftingTable.isOpen;
+      case 'generator':
+        return this.itemGenerator.isOpen;
+      case 'mirror':
+        return this.appearanceMirror.isOpen;
+    }
+  }
+
+  public getActiveOpenStation(): InteractiveStationKind | null {
+    if (this.chest.isOpen) return 'chest';
+    if (this.craftingTable.isOpen) return 'craft';
+    if (this.itemGenerator.isOpen) return 'generator';
+    if (this.appearanceMirror.isOpen) return 'mirror';
+    return null;
+  }
+
+  public closeAllStations(): InteractiveStationKind | null {
+    const prev = this.getActiveOpenStation();
+    this.chest.isOpen = false;
+    this.craftingTable.isOpen = false;
+    this.itemGenerator.isOpen = false;
+    this.appearanceMirror.isOpen = false;
+    this.pendingStationApproach = null;
+    return prev;
+  }
+
+  private openStationImmediate(kind: InteractiveStationKind): void {
+    this.closeAllStations();
+    if (kind === 'chest') this.chest.isOpen = true;
+    else if (kind === 'craft') this.craftingTable.isOpen = true;
+    else if (kind === 'generator') this.itemGenerator.isOpen = true;
+    else if (kind === 'mirror') this.appearanceMirror.isOpen = true;
+  }
+
+  public requestInteractStation(kind: InteractiveStationKind): 'opened' | 'closed' | 'approaching' {
+    if (this.isStationOpen(kind)) {
+      this.closeAllStations();
       return 'closed';
     }
-    const dist = distanceVec2(this.player.position, { x: this.chest.x, z: this.chest.z });
+    const pos = this.getStationPosition(kind);
+    const dist = distanceVec2(this.player.position, pos);
     if (dist <= PolygonWorld.CHEST_INTERACT_RANGE) {
-      this.chest.isOpen = true;
-      this.autoWalkToChest = false;
-      this.logger.info('World', 'CHEST_OPENED', 'Supply chest opened');
+      this.openStationImmediate(kind);
       return 'opened';
     }
-    this.autoWalkToChest = true;
+    this.pendingStationApproach = kind;
     return 'approaching';
+  }
+
+  /**
+   * Finds the nearest Sanctuary interactive station within interact/approach range when pressing [F].
+   */
+  public requestInteractNearestStation(): {
+    kind: InteractiveStationKind;
+    result: 'opened' | 'closed' | 'approaching';
+  } {
+    const openNow = this.getActiveOpenStation();
+    if (openNow) {
+      this.closeAllStations();
+      return { kind: openNow, result: 'closed' };
+    }
+
+    const kinds: InteractiveStationKind[] = ['craft', 'generator', 'mirror', 'chest'];
+    let bestKind: InteractiveStationKind = 'craft';
+    let bestDist = Infinity;
+    for (const k of kinds) {
+      const d = distanceVec2(this.player.position, this.getStationPosition(k));
+      if (d < bestDist) {
+        bestDist = d;
+        bestKind = k;
+      }
+    }
+    return { kind: bestKind, result: this.requestInteractStation(bestKind) };
+  }
+
+  public findClickedStationAtWorldPoint(pt: Vec2): InteractiveStationKind | null {
+    const kinds: Array<{ kind: InteractiveStationKind; hitR: number }> = [
+      { kind: 'craft', hitR: 1.25 },
+      { kind: 'generator', hitR: 1.1 },
+      { kind: 'mirror', hitR: 1.15 },
+      { kind: 'chest', hitR: 1.15 },
+    ];
+    for (const entry of kinds) {
+      if (distanceVec2(pt, this.getStationPosition(entry.kind)) <= entry.hitR) {
+        return entry.kind;
+      }
+    }
+    return null;
+  }
+
+  // Backward-compatible chest helpers used by existing unit tests & UI
+  public requestInteractChest(): 'opened' | 'closed' | 'approaching' {
+    return this.requestInteractStation('chest');
   }
 
   public closeChest(): boolean {
     if (!this.chest.isOpen) return false;
     this.chest.isOpen = false;
-    this.autoWalkToChest = false;
-    this.logger.info('World', 'CHEST_CLOSED', 'Supply chest closed');
+    if (this.pendingStationApproach === 'chest') this.pendingStationApproach = null;
     return true;
   }
 
@@ -607,15 +832,15 @@ export class PolygonWorld {
   }
 
   public resetPlayerPosition(): void {
-    this.player.position = { x: 0, z: 3.6 };
-    this.player.prevPosition = { x: 0, z: 3.6 };
+    this.player.position = { x: 0, z: 3.2 };
+    this.player.prevPosition = { x: 0, z: 3.2 };
     this.player.velocity = { x: 0, z: 0 };
     this.player.strideBlend = 0;
     this.player.prevStrideBlend = 0;
     this.player.isDodging = false;
     this.player.isAttacking = false;
     this.player.activeFidget = 'none';
-    this.autoWalkToChest = false;
+    this.pendingStationApproach = null;
   }
 
   public step(input: PlayerInputCommand, dt = PolygonWorld.FIXED_DT): WorldStepFeedback {
@@ -626,15 +851,17 @@ export class PolygonWorld {
       swingIsUnarmed: false,
       dodgeTriggered: false,
       chestStateChanged: null,
+      stationOpened: null,
+      stationClosed: null,
     };
 
     const p = this.player;
     const sheet = this.inventory.computeManualSheet();
+    p.level = sheet.level;
     p.maxHp = sheet.maxHp;
     p.maxMana = sheet.maxMana;
     p.maxEnergyShield = sheet.maxEnergyShield;
 
-    // Continuous float regeneration (Section 2 & 4)
     p.hp = clamp(p.hp + sheet.hpRegenPerSec * dt, 0, p.maxHp);
     p.mana = clamp(p.mana + sheet.manaRegenPerSec * dt, 0, p.maxMana);
     p.timeSinceLastHit += dt;
@@ -649,7 +876,6 @@ export class PolygonWorld {
     p.prevStrideBlend = p.strideBlend;
     p.prevGaitPhase = p.gaitPhase;
 
-    // Chest Lid bidirectional animation
     const targetLid = this.chest.isOpen ? 1 : 0;
     if (this.chest.openAnim !== targetLid) {
       const dir = targetLid > this.chest.openAnim ? 1 : -1;
@@ -663,7 +889,6 @@ export class PolygonWorld {
       }
     }
 
-    // Sequential 2-charge Dodge Recharge (4.0s base scaled by CDR per Section 5)
     if (p.dodgeCharges < this.dodgeProfile.maxCharges) {
       p.dodgeRechargeProgress += dt / sheet.dodgeCooldownSec;
       if (p.dodgeRechargeProgress >= 1) {
@@ -703,31 +928,28 @@ export class PolygonWorld {
     const manualMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
 
     if (manualMoveInput || input.dodgeRequested || input.attackRequested) {
-      this.autoWalkToChest = false;
+      this.pendingStationApproach = null;
     }
 
-    if (this.autoWalkToChest) {
-      const toChest = {
-        x: this.chest.x - p.position.x,
-        z: this.chest.z - p.position.z,
-      };
-      const dist = lengthVec2(toChest);
+    if (this.pendingStationApproach) {
+      const targetKind = this.pendingStationApproach;
+      const stPos = this.getStationPosition(targetKind);
+      const toSt = { x: stPos.x - p.position.x, z: stPos.z - p.position.z };
+      const dist = lengthVec2(toSt);
       if (dist <= PolygonWorld.CHEST_INTERACT_RANGE * 0.78) {
-        this.autoWalkToChest = false;
-        if (!this.chest.isOpen) {
-          this.chest.isOpen = true;
-          feedback.chestStateChanged = 'opened';
-          this.logger.info('World', 'CHEST_OPENED', 'Supply chest opened on arrival');
-        }
+        this.pendingStationApproach = null;
+        this.openStationImmediate(targetKind);
+        feedback.stationOpened = targetKind;
+        if (targetKind === 'chest') feedback.chestStateChanged = 'opened';
         wishDir = { x: 0, z: 0 };
       } else {
-        wishDir = normalizeVec2(toChest);
+        wishDir = normalizeVec2(toSt);
       }
     }
 
     const hasMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
 
-    // 1. DODGE ROLL TRIGGER (Section 5 Cancel Window Rule: CANNOT cancel Wind-up or Hit Frame! Only Recovery!)
+    // 1. DODGE ROLL TRIGGER (Cancel Window allowed strictly in Recovery >= 40%)
     const canCancelCurrentAttack = !p.isAttacking || p.attackImpactApplied;
     if (
       input.dodgeRequested &&
@@ -777,7 +999,7 @@ export class PolygonWorld {
       p.position.x += p.velocity.x * dt;
       p.position.z += p.velocity.z * dt;
       this.resolveCollisions(p);
-      this.checkChestAutoClose(feedback);
+      this.checkStationAutoClose(feedback);
 
       p.strideBlend = damp(p.strideBlend, 0.25, 10, dt);
 
@@ -810,7 +1032,7 @@ export class PolygonWorld {
       feedback.swingIsUnarmed = sheet.weapon.isUnarmed;
     }
 
-    // 4. UPDATE ACTIVE SWING (Wind-up 0..40%, Hit Frame at 40%, Recovery 40..100%)
+    // 4. UPDATE ACTIVE SWING
     if (p.isAttacking) {
       p.attackElapsed += dt;
       const swingT = clamp(p.attackElapsed / p.attackDuration, 0, 1);
@@ -830,7 +1052,6 @@ export class PolygonWorld {
           feedback.hits.push(...hits);
           this.hitstopTimer = sheet.weapon.isUnarmed ? 0.022 : 0.036;
           p.xpRatio = (p.xpRatio + 0.035 * hits.length) % 1;
-          // Section 5: Basic attack restores 3-5 mana on hit!
           p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
         }
       }
@@ -843,7 +1064,7 @@ export class PolygonWorld {
       }
     }
 
-    // 5. SPRINT STAMINA (Section 5: 20/s drain, 1.2s delay, 25/s base regen, +25% speed above boot cap!)
+    // 5. SPRINT STAMINA
     const wantsSprint = Boolean(input.sprint) && manualMoveInput && !p.isAttacking;
     const canSprint = wantsSprint && p.stamina > 0;
     p.isSprinting = canSprint;
@@ -887,7 +1108,7 @@ export class PolygonWorld {
     p.position.x += p.velocity.x * dt;
     p.position.z += p.velocity.z * dt;
     this.resolveCollisions(p);
-    this.checkChestAutoClose(feedback);
+    this.checkStationAutoClose(feedback);
 
     const actualVx = (p.position.x - p.prevPosition.x) / dt;
     const actualVz = (p.position.z - p.prevPosition.z) / dt;
@@ -903,7 +1124,8 @@ export class PolygonWorld {
 
     if (actualSpeed > 0.12) {
       const prevHalfSteps = Math.floor(p.gaitPhase / Math.PI);
-      const cadence = 3.85;
+      // Shorter character (Leva Jr) has slightly brisker footstep cadence so feet never slide!
+      const cadence = p.appearanceId === 'leva_junior' ? 4.22 : 3.85;
       p.gaitPhase += actualSpeed * cadence * dt;
       const nextHalfSteps = Math.floor(p.gaitPhase / Math.PI);
       if (nextHalfSteps > prevHalfSteps) {
@@ -941,12 +1163,14 @@ export class PolygonWorld {
     return feedback;
   }
 
-  private checkChestAutoClose(feedback: WorldStepFeedback): void {
-    if (!this.chest.isOpen) return;
-    const dist = distanceVec2(this.player.position, { x: this.chest.x, z: this.chest.z });
+  private checkStationAutoClose(feedback: WorldStepFeedback): void {
+    const active = this.getActiveOpenStation();
+    if (!active) return;
+    const dist = distanceVec2(this.player.position, this.getStationPosition(active));
     if (dist > PolygonWorld.CHEST_AUTO_CLOSE_RANGE) {
-      this.chest.isOpen = false;
-      feedback.chestStateChanged = 'closed';
+      this.closeAllStations();
+      feedback.stationClosed = active;
+      if (active === 'chest') feedback.chestStateChanged = 'closed';
     }
   }
 
@@ -1048,6 +1272,7 @@ export class PolygonWorld {
     const speed = lengthVec2(p.velocity);
 
     return {
+      appearanceId: p.appearanceId,
       position: lerpVec2(p.prevPosition, p.position, k),
       velocity: cloneVec2(p.velocity),
       speedRatio: clamp(speed / p.baseMoveSpeed, 0, 1.45),

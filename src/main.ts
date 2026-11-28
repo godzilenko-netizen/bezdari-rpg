@@ -1,8 +1,8 @@
 import { GameSettings } from './core/config/settings';
 import { globalLogger } from './core/logging/logger';
-import { Vec2, clamp, distanceVec2 } from './core/math/vec2';
+import { Vec2, clamp } from './core/math/vec2';
 import { AppStateMachine } from './core/state/appStateMachine';
-import { PolygonWorld } from './core/world/polygonWorld';
+import { InteractiveStationKind, PolygonWorld } from './core/world/polygonWorld';
 import { DesktopBridge } from './platform/desktopBridge';
 import { ProceduralSoundscape } from './render/audio/soundscape';
 import { WorldRenderer } from './render/pipeline/worldRenderer';
@@ -44,6 +44,31 @@ class BezdariGameApplication {
 
   constructor() {
     this.world = new PolygonWorld(4042026, globalLogger);
+  }
+
+  private playStationSound(kind: InteractiveStationKind, opened: boolean): void {
+    if (kind === 'chest') {
+      if (opened) this.soundscape.playChestOpen();
+      else this.soundscape.playEquipMaterial('wood', false);
+    } else if (kind === 'craft') {
+      this.soundscape.playEquipMaterial('iron', opened);
+    } else if (kind === 'generator') {
+      this.soundscape.playEquipMaterial('lantern_chain', opened);
+    } else {
+      this.soundscape.playEquipMaterial('jewelry', opened);
+    }
+  }
+
+  private handleStationInteraction(kind: InteractiveStationKind): void {
+    this.soundscape.unlockAndStart();
+    const res = this.world.requestInteractStation(kind);
+    if (res === 'opened') {
+      this.playStationSound(kind, true);
+      this.ui.onWorldStationOpened(kind);
+    } else if (res === 'closed') {
+      this.playStationSound(kind, false);
+      this.ui.syncVisibility();
+    }
   }
 
   public async boot(): Promise<void> {
@@ -101,20 +126,13 @@ class BezdariGameApplication {
           this.soundscape.unlockAndStart();
           this.soundscape.playEquipMaterial(material, equipping);
         },
-        onChestLabelClicked: () => {
-          this.soundscape.unlockAndStart();
-          const res = this.world.requestInteractChest();
-          if (res === 'opened') {
-            this.soundscape.playChestOpen();
-            this.ui.onWorldChestOpened();
-          } else if (res === 'closed') {
-            this.soundscape.playEquipMaterial('wood', false);
-            this.ui.syncVisibility();
-          }
+        onStationLabelClicked: (kind) => {
+          this.handleStationInteraction(kind);
         },
-        onChestClosedByUi: () => {
-          if (this.world.closeChest()) {
-            this.soundscape.playEquipMaterial('wood', false);
+        onStationClosedByUi: () => {
+          const closed = this.world.closeAllStations();
+          if (closed) {
+            this.playStationSound(closed, false);
           }
         },
       }
@@ -143,7 +161,7 @@ class BezdariGameApplication {
     if (!(target instanceof Element)) return false;
     return Boolean(
       target.closest(
-        '.poe-inventory-drawer, .poe-chest-drawer, .poe-stats-drawer, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
+        '.poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .poe-level-plaque, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
       )
     );
   }
@@ -166,19 +184,12 @@ class BezdariGameApplication {
 
       if (e.button === 0) {
         const groundHit = this.renderer.screenToGroundXZ(e.clientX, e.clientY);
-        if (
-          groundHit &&
-          distanceVec2(groundHit, { x: this.world.chest.x, z: this.world.chest.z }) < 1.15
-        ) {
-          const res = this.world.requestInteractChest();
-          if (res === 'opened') {
-            this.soundscape.playChestOpen();
-            this.ui.onWorldChestOpened();
-          } else if (res === 'closed') {
-            this.soundscape.playEquipMaterial('wood', false);
-            this.ui.syncVisibility();
+        if (groundHit) {
+          const clickedStation = this.world.findClickedStationAtWorldPoint(groundHit);
+          if (clickedStation) {
+            this.handleStationInteraction(clickedStation);
+            return;
           }
-          return;
         }
 
         this.lmbHeld = true;
@@ -210,7 +221,6 @@ class BezdariGameApplication {
       (e) => {
         this.soundscape.unlockAndStart();
 
-        // Alt key enables live [T5-T1] Tier & Roll Range inspection on hovered item tooltips!
         if (e.key === 'Alt') {
           e.preventDefault();
           this.ui.setAltInspectHeld(true);
@@ -232,9 +242,9 @@ class BezdariGameApplication {
             this.ui.cancelHeldItem();
             return;
           }
-          if (this.world.chest.isOpen) {
-            this.world.closeChest();
-            this.soundscape.playEquipMaterial('wood', false);
+          const activeStation = this.world.closeAllStations();
+          if (activeStation) {
+            this.playStationSound(activeStation, false);
             this.ui.syncVisibility();
             return;
           }
@@ -275,12 +285,12 @@ class BezdariGameApplication {
 
           if ((e.code === 'KeyF' || e.code === 'KeyE') && !e.repeat) {
             e.preventDefault();
-            const res = this.world.requestInteractChest();
-            if (res === 'opened') {
-              this.soundscape.playChestOpen();
-              this.ui.onWorldChestOpened();
-            } else if (res === 'closed') {
-              this.soundscape.playEquipMaterial('wood', false);
+            const nearest = this.world.requestInteractNearestStation();
+            if (nearest.result === 'opened') {
+              this.playStationSound(nearest.kind, true);
+              this.ui.onWorldStationOpened(nearest.kind);
+            } else if (nearest.result === 'closed') {
+              this.playStationSound(nearest.kind, false);
               this.ui.syncVisibility();
             }
             return;
@@ -288,7 +298,7 @@ class BezdariGameApplication {
 
           if (e.code === 'Tab' && !e.repeat) {
             e.preventDefault();
-            if (this.world.chest.isOpen) this.world.closeChest();
+            this.world.closeAllStations();
             this.ui.setStatsSheetOpen(false);
             this.stateMachine.togglePolygonInspector();
             this.ui.syncVisibility();
@@ -354,14 +364,14 @@ class BezdariGameApplication {
         if (
           e.target instanceof Element &&
           e.target.closest(
-            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .poe-stats-drawer, .debug-overlay, .gothic-panel, .codex-modal-panel'
+            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .debug-overlay, .gothic-panel, .codex-modal-panel'
           )
         ) {
           return;
         }
         this.settings.gameplay.cameraZoom = clamp(
           this.settings.gameplay.cameraZoom + Math.sign(e.deltaY) * 0.95,
-          6.2,
+          5.6,
           21.5
         );
         this.renderer.applySettings(this.settings);
@@ -427,11 +437,11 @@ class BezdariGameApplication {
         this.lmbQueuedPulse = false;
         this.dodgeQueuedPulse = false;
 
-        if (stepOut.chestStateChanged === 'opened') {
-          this.soundscape.playChestOpen();
-          this.ui.onWorldChestOpened();
-        } else if (stepOut.chestStateChanged === 'closed') {
-          this.soundscape.playEquipMaterial('wood', false);
+        if (stepOut.stationOpened) {
+          this.playStationSound(stepOut.stationOpened, true);
+          this.ui.onWorldStationOpened(stepOut.stationOpened);
+        } else if (stepOut.stationClosed) {
+          this.playStationSound(stepOut.stationClosed, false);
           this.ui.syncVisibility();
         }
 

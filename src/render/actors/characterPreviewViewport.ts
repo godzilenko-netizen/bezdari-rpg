@@ -4,8 +4,8 @@ import { createValheimMaterialLibrary, PixelMaterialSet } from '../textures/valh
 import { WandererRig } from './wandererRig';
 
 /**
- * Interactive 360-degree rotatable 3D Character Pedestal for the Stats Window [C].
- * Renders only while the Character Sheet window is open so it adds 0 cost during combat.
+ * Enlarged 360-degree rotatable 3D Character Pedestal (276x380) for the Stats Window [C].
+ * Renders both the default Wanderer and Leva Jr (Monk) with live height & face comparison!
  */
 export class CharacterPreviewViewport {
   private readonly renderer: THREE.WebGLRenderer;
@@ -15,7 +15,7 @@ export class CharacterPreviewViewport {
   private readonly rig: WandererRig;
   private readonly pedestalGroup = new THREE.Group();
 
-  private yawRad = 0.35;
+  private yawRad = 0.22;
   private angularVelocity = 0;
   private isDragging = false;
   private lastDragX = 0;
@@ -28,17 +28,17 @@ export class CharacterPreviewViewport {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
-    this.renderer.setSize(230, 310, false);
+    this.renderer.toneMappingExposure = 1.16;
+    this.renderer.setSize(276, 380, false);
 
-    this.camera = new THREE.PerspectiveCamera(32, 230 / 310, 0.3, 20);
-    this.camera.position.set(0, 1.24, 3.65);
-    this.camera.lookAt(0, 0.96, 0);
+    this.camera = new THREE.PerspectiveCamera(31, 276 / 380, 0.3, 20);
+    this.camera.position.set(0, 1.18, 3.62);
+    this.camera.lookAt(0, 0.92, 0);
 
-    const hemi = new THREE.HemisphereLight('#90b0d8', '#221a14', 1.15);
-    const keyLight = new THREE.DirectionalLight('#ffd5a1', 1.85);
-    keyLight.position.set(2.4, 3.6, 3.2);
-    const rimLight = new THREE.DirectionalLight('#6699dd', 0.95);
+    const hemi = new THREE.HemisphereLight('#a2bce0', '#261d16', 1.25);
+    const keyLight = new THREE.DirectionalLight('#ffdbb0', 1.85);
+    keyLight.position.set(2.2, 3.5, 3.4);
+    const rimLight = new THREE.DirectionalLight('#6ba0e3', 0.95);
     rimLight.position.set(-2.5, 2.2, -2.5);
     this.scene.add(hemi, keyLight, rimLight);
 

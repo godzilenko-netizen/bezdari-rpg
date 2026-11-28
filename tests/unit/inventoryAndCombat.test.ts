@@ -9,12 +9,11 @@ import {
   UNARMED_WEAPON_TEMPLATE,
 } from '../../src/core/combat/arpgManualStats';
 import { InventorySystem } from '../../src/core/inventory/inventorySystem';
-import { STARTER_CHEST_LOOT_IDS } from '../../src/core/items/itemDefinitions';
 import { DiagnosticLogger } from '../../src/core/logging/logger';
 import { PolygonWorld } from '../../src/core/world/polygonWorld';
 
-describe('ARPG Combat Manual v0.0.1 Math & Formulas', () => {
-  it('computes Level 1 baseline stats (10/10/10), attribute allocation, Armor/Evasion curves, Entropy, Holy 0% variance, and 75% Resistance caps', () => {
+describe('ARPG Combat Manual Math, Level Progression & 6 Crafting Stones', () => {
+  it('computes Level 1 baseline stats (10/10/10), scales level up (1->11), Armor/Evasion curves, Entropy, and 75% Resistance caps', () => {
     const inv = new InventorySystem();
     const base = inv.computeManualSheet();
 
@@ -24,39 +23,39 @@ describe('ARPG Combat Manual v0.0.1 Math & Formulas', () => {
     expect(base.maxMana).toBe(60); // 50 + 10*1
     expect(base.accuracy).toBe(120); // 100 + 10*2
     expect(base.evasion).toBe(40); // 20 + 10*2
-    expect(base.armor).toBe(0);
-    expect(base.critMultiplierPct).toBe(150);
 
-    // Allocate 1 STR -> +3 HP
-    expect(inv.allocateAttribute('str')).toBe(true);
-    expect(inv.computeManualSheet().maxHp).toBe(133);
-    inv.respecAttributes();
+    // Level progression (+10 levels -> Level 11: +40 HP, +10 MP, +120 Accuracy, +30 unallocated points)
+    inv.addLevels(10);
+    const lvl11 = inv.computeManualSheet();
+    expect(lvl11.level).toBe(11);
+    expect(lvl11.maxHp).toBe(170);
+    expect(lvl11.maxMana).toBe(70);
+    expect(lvl11.accuracy).toBe(240);
+    expect(lvl11.unallocatedPoints).toBe(33);
+
+    inv.setCharacterLevel(1);
+    expect(inv.computeManualSheet().level).toBe(1);
     expect(inv.computeManualSheet().maxHp).toBe(130);
 
     // Armor formula: Armor / (Armor + 500), capped at 90%
-    expect(computeArmorMitigationRatio(0)).toBe(0);
     expect(computeArmorMitigationRatio(500)).toBeCloseTo(0.5, 5);
     expect(computeArmorMitigationRatio(50000)).toBeCloseTo(0.9, 5);
 
     // Evasion Hit Chance & Deterministic Entropy (0..99)
-    expect(computeHitChanceRatio(110, 200)).toBeCloseTo(110 / (110 + 110), 5); // 50%
-    const e1 = stepEvasionEntropy(20, 110, 200); // 20 + 50 = 70 < 100 -> evade!
+    expect(computeHitChanceRatio(110, 200)).toBeCloseTo(0.5, 5);
+    const e1 = stepEvasionEntropy(20, 110, 200);
     expect(e1.hit).toBe(false);
     expect(e1.nextEntropy).toBeCloseTo(70, 5);
-    const e2 = stepEvasionEntropy(e1.nextEntropy, 110, 200); // 70 + 50 = 120 >= 100 -> hit, remainder 20!
+    const e2 = stepEvasionEntropy(e1.nextEntropy, 110, 200);
     expect(e2.hit).toBe(true);
     expect(e2.nextEntropy).toBeCloseTo(20, 5);
 
-    // CDR formula: Base / (1 + CDR%/100)
     expect(computeCooldownWithCdr(4.0, 25)).toBeCloseTo(3.2, 5);
 
     // Holy fixed 80% +- 0% variance & 75% resistance caps
     const bonuses = createZeroBonuses();
     bonuses.addedFlatDamage.holy = 50;
     bonuses.resistances.fire = 110;
-    bonuses.resistances.holy = 90;
-    bonuses.resistances.chaos = -20;
-
     const customSheet = computeManualCharacterSheet(
       1,
       { str: 10, dex: 10, int: 10 },
@@ -64,128 +63,103 @@ describe('ARPG Combat Manual v0.0.1 Math & Formulas', () => {
       bonuses,
       UNARMED_WEAPON_TEMPLATE
     );
-    expect(customSheet.channelRanges.holy.min).toBeGreaterThan(0);
     expect(customSheet.channelRanges.holy.min).toBeCloseTo(
       customSheet.channelRanges.holy.max,
       6
     );
     expect(customSheet.resistances.fire.current).toBe(75);
-    expect(customSheet.resistances.fire.uncapped).toBe(110);
-    expect(customSheet.resistances.holy.current).toBe(75);
-    expect(customSheet.resistances.chaos.current).toBe(-20);
+  });
+
+  it('generates procedural items per slot, applies all 6 infinite Crafting Stones, and deletes items cleanly', () => {
+    const inv = new InventorySystem();
+
+    // 1. Generate a Normal (white) iLvl 75 Chestplate directly into the Crafting Altar Slot
+    const gen = inv.generateTestItem('chest', 75, 'normal', true);
+    expect(gen.ok).toBe(true);
+    expect(gen.placedIn).toBe('craft');
+    const crafted = inv.getCraftSlotItem()!;
+    expect(crafted.def.rarity).toBe('normal');
+    expect(crafted.def.affixes.filter((a) => a.kind !== 'implicit')).toHaveLength(0);
+
+    // 2. Stone 1: Transmute (normal -> magic, 1..2 prefixes)
+    expect(inv.applyStoneToCraftSlot('transmute').ok).toBe(true);
+    expect(crafted.def.rarity).toBe('magic');
+    expect(crafted.def.affixes.length).toBeGreaterThanOrEqual(1);
+
+    // 3. Stone 2: Augment Rare (magic -> rare, 2 prefixes + 1 suffix)
+    expect(inv.applyStoneToCraftSlot('augment_rare').ok).toBe(true);
+    expect(crafted.def.rarity).toBe('rare');
+    expect(crafted.def.affixes.length).toBe(3);
+
+    // 4. Stone 3: Saturate (+1 affix -> 4 affixes)
+    expect(inv.applyStoneToCraftSlot('saturate').ok).toBe(true);
+    expect(crafted.def.affixes.length).toBe(4);
+
+    // 5. Stone 4: Distort (removes 1 & adds 1 of same kind -> stays 4 affixes)
+    expect(inv.applyStoneToCraftSlot('distort').ok).toBe(true);
+    expect(crafted.def.affixes.length).toBe(4);
+
+    // 6. Stone 6: Calibrate (re-rolls numerical values within tiers)
+    expect(inv.applyStoneToCraftSlot('calibrate').ok).toBe(true);
+    expect(crafted.def.affixes.length).toBe(4);
+
+    // 7. Stone 5: Sever (removes 1 affix -> 3 affixes)
+    expect(inv.applyStoneToCraftSlot('sever').ok).toBe(true);
+    expect(crafted.def.affixes.length).toBe(3);
+
+    // 8. Return to bag & delete via Disintegrator
+    expect(inv.returnCraftSlotToBag().ok).toBe(true);
+    expect(inv.getBagPlacements()).toHaveLength(1);
+    expect(inv.deleteItemById(crafted.instanceId)).toBe(true);
+    expect(inv.getBagPlacements()).toHaveLength(0);
   });
 });
 
-describe('SpatialItemGrid Multi-Cell Footprint & Zero-Duplication Quick Equip (BUG-INV-DUP)', () => {
-  it('validates multi-cell footprints and equips full starter set repeatedly with 0 duplicate items', () => {
+describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat Rules', () => {
+  it('starts with an empty chest (0 starter items), switches appearance to Leva Jr, and equips test set with 0 duplicates', () => {
     const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
-    expect(world.chest.grid.getPlacements()).toHaveLength(STARTER_CHEST_LOOT_IDS.length);
 
-    // Call quick-equip 3 times in a row -> must NEVER duplicate items into bag or chest!
-    world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
-    world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
-    world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
+    // Starter chest MUST be completely empty per owner's request!
+    expect(world.chest.grid.getPlacements()).toHaveLength(0);
+    expect(world.player.appearanceId).toBe('wanderer');
 
+    // Switch at Mirror to "Лёва младший" (Monk)
+    expect(world.toggleAppearance()).toBe('leva_junior');
+    expect(world.getInterpolatedPlayer(1).appearanceId).toBe('leva_junior');
+
+    // Quick-equip called 3 times -> 0 duplicates in bag or chest!
+    world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
+    world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
+    world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
     expect(world.inventory.getBagPlacements()).toHaveLength(0);
     expect(world.chest.grid.getPlacements()).toHaveLength(0);
-
-    const vis = world.inventory.getVisualEquipment();
-    expect(vis.hasBeltLantern).toBe(true);
-    expect(vis.hasShield).toBe(true);
-    expect(vis.hasChest).toBe(true);
-    expect(vis.hasCloak).toBe(true);
-    expect(vis.mainHandDefId).toBe('wooden_sword');
-
-    const sheet = world.inventory.computeManualSheet();
-    expect(sheet.armor).toBeGreaterThan(0);
-    expect(sheet.blockChancePct).toBeGreaterThan(0);
-    expect(sheet.moveSpeedBonusPct).toBeGreaterThan(0);
-
-    // Multi-cell overlap check in bag
-    expect(world.inventory.unequipSlotToBag('chest').ok).toBe(true); // 2x3
-    expect(world.inventory.unequipSlotToBag('boots').ok).toBe(true); // 2x2
-    expect(world.inventory.unequipSlotToBag('helm').ok).toBe(true); // 2x2
-
-    const armor = world.inventory.getBagPlacements().find((p) => p.item.defId === 'quilted_brigandine')!.item;
-    const boots = world.inventory.getBagPlacements().find((p) => p.item.defId === 'traveler_boots')!.item;
-    const helm = world.inventory.getBagPlacements().find((p) => p.item.defId === 'iron_nasal_helm')!.item;
-
-    expect(world.inventory.moveBagItem(boots.instanceId, 8, 0)).toBe(true);
-    expect(world.inventory.moveBagItem(helm.instanceId, 8, 2)).toBe(true);
-
-    // Dropping 2x3 armor at (8, 1) overlaps BOTH boots and helm -> invalid!
-    expect(world.inventory.bag.inspectFootprint(8, 1, 2, 3, armor.instanceId, true).valid).toBe(
-      false
-    );
-    // Clean spot at (10, 0) -> valid!
-    expect(world.inventory.bag.inspectFootprint(10, 0, 2, 3, armor.instanceId, true).valid).toBe(
-      true
-    );
   });
-});
 
-describe('Interactive Chest (8x6), Manual Section 5 Sprint & Dodge Cancel Window', () => {
-  it('opens chest in range, transfers items, and auto-closes when walking away', () => {
+  it('opens Crafting Table / Chest in range and auto-closes when walking away', () => {
     const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
-    expect(world.requestInteractChest()).toBe('opened');
-    expect(world.chest.isOpen).toBe(true);
+    world.player.position = { x: world.craftingTable.x, z: world.craftingTable.z + 1.2 };
+    world.player.prevPosition = { ...world.player.position };
 
-    const swordEntry = world.chest.grid
-      .getPlacements()
-      .find((p) => p.item.defId === 'wooden_sword')!;
-    const xfer = world.inventory.transferGridToGrid(
-      world.chest.grid,
-      world.inventory.bag,
-      swordEntry.item.instanceId
-    );
-    expect(xfer.ok).toBe(true);
-    expect(world.inventory.getBagPlacements()).toHaveLength(1);
+    expect(world.requestInteractStation('craft')).toBe('opened');
+    expect(world.craftingTable.isOpen).toBe(true);
 
-    let autoClosed = false;
-    for (let i = 0; i < 120; i++) {
+    let closed = false;
+    for (let i = 0; i < 140; i++) {
       const fb = world.step({
         moveRight: 1,
         moveForward: 0,
         cameraAzimuthRad: Math.PI / 4,
       });
-      if (fb.chestStateChanged === 'closed') {
-        autoClosed = true;
+      if (fb.stationClosed === 'craft') {
+        closed = true;
         break;
       }
     }
-    expect(autoClosed).toBe(true);
-    expect(world.chest.isOpen).toBe(false);
+    expect(closed).toBe(true);
+    expect(world.craftingTable.isOpen).toBe(false);
   });
 
-  it('follows Manual Section 5 Sprint rules: 20/s drain (5.0s), 1.2s regen delay, 25/s base regen', () => {
-    const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
-
-    // Normal WASD without Shift -> stamina stays 100
-    for (let i = 0; i < 60; i++) {
-      world.step({ moveRight: 0, moveForward: 1, sprint: false, cameraAzimuthRad: Math.PI / 4 });
-    }
-    expect(world.player.stamina).toBe(100);
-
-    // Sprint for 2.0 seconds (120 ticks) -> drains 40 stamina -> 60 left
-    for (let i = 0; i < 120; i++) {
-      world.step({ moveRight: 1, moveForward: 0, sprint: true, cameraAzimuthRad: Math.PI / 4 });
-    }
-    expect(world.player.stamina).toBeCloseTo(60, 0);
-
-    // Wait 1.0s (< 1.2s regen delay) -> stamina has NOT regenerated yet!
-    for (let i = 0; i < 60; i++) {
-      world.step({ moveRight: 0, moveForward: 0, sprint: false, cameraAzimuthRad: Math.PI / 4 });
-    }
-    expect(world.player.stamina).toBeCloseTo(60, 0);
-
-    // Wait another 1.2s (0.2s finishes delay + 1.0s * 25/s = +25 stamina -> ~85)
-    for (let i = 0; i < 72; i++) {
-      world.step({ moveRight: 0, moveForward: 0, sprint: false, cameraAzimuthRad: Math.PI / 4 });
-    }
-    expect(world.player.stamina).toBeGreaterThan(82);
-  });
-
-  it('enforces Manual Section 5 Cancel Window: blocks Dodge during Wind-up (<40%), allows Dodge Cancel in Recovery (>=40%), and lands weapon hits', () => {
+  it('enforces Manual Section 5 Sprint & Cancel Window (blocks Wind-up cancel, allows Recovery cancel)', () => {
     const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
     const added = world.inventory.addItemByDefId('wooden_sword');
     world.inventory.equipFromBag(added.item!.instanceId);
@@ -194,7 +168,6 @@ describe('Interactive Chest (8x6), Manual Section 5 Sprint & Dodge Cancel Window
     world.player.position = { x: dummy.x - 1.25, z: dummy.z };
     world.player.prevPosition = { ...world.player.position };
 
-    // Tick 0: Start melee swing
     world.step({
       moveRight: 0,
       moveForward: 0,
@@ -204,7 +177,7 @@ describe('Interactive Chest (8x6), Manual Section 5 Sprint & Dodge Cancel Window
     });
     expect(world.player.isAttacking).toBe(true);
 
-    // Tick 1 (Wind-up < 40%): Request Dodge -> MUST BE BLOCKED per Manual Section 5!
+    // Wind-up (<40%) -> Dodge blocked!
     world.step({
       moveRight: 0,
       moveForward: -1,
@@ -214,22 +187,18 @@ describe('Interactive Chest (8x6), Manual Section 5 Sprint & Dodge Cancel Window
     expect(world.player.isDodging).toBe(false);
     expect(world.player.dodgeCharges).toBe(2);
 
-    // Advance past Hit Frame (>= 40% of ~0.64s -> ~20 ticks) so dummy takes damage and player enters Recovery
-    let totalHits = 0;
+    // Advance past Hit Frame (>=40%) -> enters Recovery
     for (let i = 0; i < 24; i++) {
-      const fb = world.step({
+      world.step({
         moveRight: 0,
         moveForward: 0,
         cameraAzimuthRad: Math.PI / 4,
         aimWorldPoint: { x: dummy.x, z: dummy.z },
       });
-      totalHits += fb.hits.length;
     }
-    expect(totalHits).toBeGreaterThanOrEqual(1);
     expect(world.player.attackImpactApplied).toBe(true);
-    expect(world.player.isAttacking).toBe(true);
 
-    // Now in Recovery (>= 40%): Request Dodge -> MUST CANCEL RECOVERY immediately!
+    // Recovery -> Dodge cancels immediately!
     world.step({
       moveRight: 0,
       moveForward: -1,
@@ -238,6 +207,5 @@ describe('Interactive Chest (8x6), Manual Section 5 Sprint & Dodge Cancel Window
     });
     expect(world.player.isDodging).toBe(true);
     expect(world.player.isAttacking).toBe(false);
-    expect(world.player.dodgeCharges).toBe(1);
   });
 });

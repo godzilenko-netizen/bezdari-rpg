@@ -5,18 +5,28 @@ import {
   computeManualCharacterSheet,
 } from '../combat/arpgManualStats';
 import {
+  CraftableItemMeta,
+  CraftingStoneId,
+  applyCraftingStone,
+  generateProceduralItem,
+} from '../crafting/craftingAndGenerator';
+import {
   EquipmentSlotId,
   ITEM_DEFINITIONS,
   ItemAudioMaterial,
   ItemDefinition,
+  ItemRarity,
   STARTER_CHEST_LOOT_IDS,
   accumulateEquipmentBonuses,
 } from '../items/itemDefinitions';
+import { SeededRandom } from '../math/random';
+import { clamp } from '../math/vec2';
 
 export interface ItemInstance {
   instanceId: string;
   defId: string;
   def: ItemDefinition;
+  craftMeta?: CraftableItemMeta;
 }
 
 export interface GridPlacement {
@@ -50,6 +60,10 @@ export class SpatialItemGrid {
 
   public getPlacement(instanceId: string): GridPlacement | null {
     return this.placements.get(instanceId) ?? null;
+  }
+
+  public clearAll(): void {
+    this.placements.clear();
   }
 
   public findByDefId(defId: string): GridPlacement | null {
@@ -190,12 +204,14 @@ export class InventorySystem {
 
   public readonly bag = new SpatialItemGrid(InventorySystem.COLS, InventorySystem.ROWS);
   private readonly equipped = new Map<EquipmentSlotId, ItemInstance>();
+  private craftSlotItem: ItemInstance | null = null;
 
-  // Manual Section 1: 30 base points (10/10/10) + 3 test points available to allocate in [C]
+  // Manual Section 1: 30 base points (10/10/10) + +3 points per level gained
   private characterLevel = 1;
   private allocatedAttrs: BaseAttributes = { str: 10, dex: 10, int: 10 };
   private unallocatedAttrPoints = 3;
 
+  private readonly craftRng = new SeededRandom(0x7a11ce);
   private nextIdCounter = 1;
   private version = 0;
 
@@ -207,12 +223,206 @@ export class InventorySystem {
     return this.version;
   }
 
+  public getLevel(): number {
+    return this.characterLevel;
+  }
+
+  /**
+   * Adjusts character level (1..100) per Manual Section 1, granting +3 attribute points per level up!
+   */
+  public setCharacterLevel(targetLevel: number): void {
+    const nextLvl = clamp(Math.floor(targetLevel), 1, 100);
+    if (nextLvl === this.characterLevel) return;
+    const diff = nextLvl - this.characterLevel;
+    this.characterLevel = nextLvl;
+    if (diff > 0) {
+      this.unallocatedAttrPoints += diff * 3;
+    } else {
+      // On level reset to 1, reset attributes cleanly to baseline + 3 test points
+      if (nextLvl === 1) {
+        this.allocatedAttrs = { str: 10, dex: 10, int: 10 };
+        this.unallocatedAttrPoints = 3;
+      } else {
+        const totalExpected = 3 + (nextLvl - 1) * 3;
+        const spent =
+          this.allocatedAttrs.str -
+          10 +
+          (this.allocatedAttrs.dex - 10) +
+          (this.allocatedAttrs.int - 10);
+        if (spent > totalExpected) {
+          this.allocatedAttrs = { str: 10, dex: 10, int: 10 };
+          this.unallocatedAttrPoints = totalExpected;
+        } else {
+          this.unallocatedAttrPoints = Math.max(0, totalExpected - spent);
+        }
+      }
+    }
+    this.version++;
+  }
+
+  public addLevels(delta: number): void {
+    this.setCharacterLevel(this.characterLevel + delta);
+  }
+
   public getBagPlacements(): GridPlacement[] {
     return this.bag.getPlacements();
   }
 
   public getEquipped(slot: EquipmentSlotId): ItemInstance | null {
     return this.equipped.get(slot) ?? null;
+  }
+
+  public getCraftSlotItem(): ItemInstance | null {
+    return this.craftSlotItem;
+  }
+
+  public setCraftSlotItem(next: ItemInstance | null): ItemInstance | null {
+    const prev = this.craftSlotItem;
+    this.craftSlotItem = next;
+    this.version++;
+    return prev;
+  }
+
+  public moveBagToCraftSlot(instanceId: string): { ok: boolean; audioMaterial?: ItemAudioMaterial } {
+    const entry = this.bag.getPlacement(instanceId);
+    if (!entry) return { ok: false };
+    const item = entry.item;
+    this.bag.remove(instanceId);
+    const prevCraft = this.craftSlotItem;
+    if (prevCraft) {
+      const placedPrev =
+        this.bag.putAt(prevCraft, entry.col, entry.row) || this.bag.putFirstFree(prevCraft);
+      if (!placedPrev) {
+        this.bag.putAt(item, entry.col, entry.row);
+        return { ok: false };
+      }
+    }
+    this.craftSlotItem = item;
+    this.version++;
+    return { ok: true, audioMaterial: item.def.audioMaterial };
+  }
+
+  public returnCraftSlotToBag(): { ok: boolean; audioMaterial?: ItemAudioMaterial } {
+    if (!this.craftSlotItem) return { ok: false };
+    const item = this.craftSlotItem;
+    if (!this.bag.putFirstFree(item)) return { ok: false };
+    this.craftSlotItem = null;
+    this.version++;
+    return { ok: true, audioMaterial: item.def.audioMaterial };
+  }
+
+  /**
+   * Generates a procedural test item for any slot/iLvl/rarity and places it into
+   * the Crafting Altar Slot (if empty and requested) or into the Backpack!
+   */
+  public generateTestItem(
+    slot: EquipmentSlotId,
+    itemLevel: number,
+    rarity: ItemRarity,
+    preferCraftSlot = false
+  ): { ok: boolean; item?: ItemInstance; placedIn?: 'craft' | 'bag' } {
+    const seq = this.nextIdCounter++;
+    const defId = `proc_${slot}_${seq}`;
+    const { def, craftMeta } = generateProceduralItem(
+      defId,
+      slot,
+      itemLevel,
+      rarity,
+      this.craftRng
+    );
+    const instance: ItemInstance = {
+      instanceId: `item_${seq}`,
+      defId,
+      def,
+      craftMeta,
+    };
+
+    if (preferCraftSlot && !this.craftSlotItem) {
+      this.craftSlotItem = instance;
+      this.version++;
+      return { ok: true, item: instance, placedIn: 'craft' };
+    }
+
+    if (this.bag.putFirstFree(instance)) {
+      this.version++;
+      return { ok: true, item: instance, placedIn: 'bag' };
+    }
+
+    if (!this.craftSlotItem) {
+      this.craftSlotItem = instance;
+      this.version++;
+      return { ok: true, item: instance, placedIn: 'craft' };
+    }
+
+    return { ok: false };
+  }
+
+  /**
+   * Ensures static starter items can ALSO be crafted on the workbench by lazily deriving CraftableItemMeta!
+   */
+  private ensureItemCraftMeta(item: ItemInstance): CraftableItemMeta {
+    if (item.craftMeta) return item.craftMeta;
+    const d = item.def;
+    const generated = generateProceduralItem(
+      d.id,
+      d.slot,
+      d.itemLevel,
+      d.rarity,
+      this.craftRng
+    );
+    item.craftMeta = generated.craftMeta;
+    return item.craftMeta;
+  }
+
+  public applyStoneToCraftSlot(stone: CraftingStoneId): { ok: boolean; message: string } {
+    const item = this.craftSlotItem;
+    if (!item) {
+      return {
+        ok: false,
+        message: 'Поместите предмет в центральное гнездо Стола Крафта (перетащите или ПКМ)!',
+      };
+    }
+    const meta = this.ensureItemCraftMeta(item);
+    const res = applyCraftingStone(item.def, meta, stone, this.craftRng);
+    if (res.ok && res.nextDef) {
+      item.def = res.nextDef;
+      this.version++;
+    }
+    return { ok: res.ok, message: res.message };
+  }
+
+  /**
+   * Deletes an item from Bag, Craft Slot, Equipped Slot, or Chest (for the Test Item Disintegrator!).
+   */
+  public deleteItemById(instanceId: string, chestGrid?: SpatialItemGrid): boolean {
+    if (this.bag.remove(instanceId)) {
+      this.version++;
+      return true;
+    }
+    if (this.craftSlotItem?.instanceId === instanceId) {
+      this.craftSlotItem = null;
+      this.version++;
+      return true;
+    }
+    if (chestGrid?.remove(instanceId)) {
+      this.version++;
+      return true;
+    }
+    for (const [slot, eq] of this.equipped.entries()) {
+      if (eq.instanceId === instanceId) {
+        this.equipped.delete(slot);
+        this.version++;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public clearBackpack(): number {
+    const count = this.bag.getPlacements().length;
+    this.bag.clearAll();
+    this.version++;
+    return count;
   }
 
   public allocateAttribute(attr: keyof BaseAttributes): boolean {
@@ -264,35 +474,30 @@ export class InventorySystem {
   }
 
   /**
-   * Fixes BUG-INV-DUP: Equips the starter set using ALREADY EXISTING items
-   * from character / bag / chest without ever spawning duplicate copies!
+   * Equips the starter set using ALREADY EXISTING items without spawning duplicate copies!
    */
   public equipStarterSetWithoutDuplicates(chestGrid: SpatialItemGrid): void {
     for (const defId of STARTER_CHEST_LOOT_IDS) {
       const def = ITEM_DEFINITIONS[defId];
       if (!def) continue;
 
-      // 1. Already equipped in its slot? Skip!
       const curEq = this.equipped.get(def.slot);
       if (curEq && curEq.defId === defId) {
         continue;
       }
 
-      // 2. Exists in player bag? Equip from bag!
       const inBag = this.bag.findByDefId(defId);
       if (inBag) {
         this.equipFromGrid(this.bag, inBag.item.instanceId, def.slot);
         continue;
       }
 
-      // 3. Exists in chest? Equip directly from chest!
       const inChest = chestGrid.findByDefId(defId);
       if (inChest) {
         this.equipFromGrid(chestGrid, inChest.item.instanceId, def.slot);
         continue;
       }
 
-      // 4. Only if completely missing from world: create 1 instance and equip
       const created = this.createInstance(defId);
       const prev = this.equipped.get(def.slot);
       if (prev) {
@@ -460,8 +665,8 @@ export class InventorySystem {
       hasBoots: this.equipped.has('boots'),
       hasCloak: this.equipped.has('cosmeticCloak'),
       hasBeltLantern: sheet.grantsLightRadius,
-      hasShield: offHand?.defId === 'oak_buckler',
-      mainHandDefId: mainWeapon?.defId ?? null,
+      hasShield: offHand !== undefined,
+      mainHandDefId: mainWeapon ? 'wooden_sword' : null,
     };
   }
 }

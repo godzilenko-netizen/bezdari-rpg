@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SeededRandom } from '../../core/math/random';
 import { clamp } from '../../core/math/vec2';
+import { LEVA_FACE_PIXEL_SIZE, decodeLevaFacePixels } from './levaFacePixelData';
 
 export interface PixelMaterialSet {
   stoneFloor: THREE.MeshStandardMaterial;
@@ -15,9 +16,14 @@ export interface PixelMaterialSet {
   darkBootsLeather: THREE.MeshStandardMaterial;
   cloakFabric: THREE.MeshStandardMaterial;
   linenUnderwear: THREE.MeshStandardMaterial;
+  monkDarkShorts: THREE.MeshStandardMaterial;
   strawBurlap: THREE.MeshStandardMaterial;
   skinTone: THREE.MeshStandardMaterial;
   darkHair: THREE.MeshStandardMaterial;
+  levaBlondeHair: THREE.MeshStandardMaterial;
+  levaFace: THREE.MeshStandardMaterial;
+  mirrorGlass: THREE.MeshStandardMaterial;
+  arcaneCrystal: THREE.MeshStandardMaterial;
   runeStoneGlow: THREE.MeshStandardMaterial;
   emberGlow: THREE.MeshStandardMaterial;
   dispose: () => void;
@@ -281,6 +287,65 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     0xc0c
   );
 
+  // Dark charcoal monk sweat-shorts weave for Leva Jr's unarmored base look
+  const monkShortsMaps = registerMaps(
+    16,
+    2,
+    1,
+    (x, y, rng) => {
+      const waistband = y <= 2;
+      const weave = (x + y) % 2 === 0 ? 3 : -3;
+      const n = rng.range(-4, 4);
+      if (waistband) return { r: 18 + n, g: 19 + n, b: 24 + n, h: 200 };
+      return { r: 30 + weave + n, g: 31 + weave + n, b: 37 + weave + n, h: 145 + weave * 4 };
+    },
+    0xe0e
+  );
+
+  // Bleached sandy-blonde vertical hair strands with subtle dark root gradient for Leva Jr
+  const blondeHairMaps = registerMaps(
+    32,
+    1,
+    1,
+    (x, y, rng) => {
+      // Vertical strand waves (x-driven) instead of blocky spots!
+      const strandId = (x * 5 + Math.floor(Math.sin(y * 0.22) * 2) + 32) % 8;
+      const n = rng.range(-6, 6);
+      // Dark root blend only at the very top edge (y < 4)
+      if (y < 3 || (y === 3 && strandId % 2 === 0)) {
+        return { r: 58 + n * 0.5, g: 44 + n * 0.5, b: 31 + n * 0.4, h: 110 };
+      }
+      if (strandId === 0) {
+        // Lowlight caramel-brown strand between blonde locks
+        return { r: 128 + n, g: 102 + n * 0.8, b: 66 + n * 0.6, h: 125 };
+      }
+      if (strandId >= 5) {
+        // Bright bleached-blonde highlight lock
+        return { r: 224 + n, g: 199 + n * 0.9, b: 144 + n * 0.75, h: 195 };
+      }
+      // Warm sandy-blonde main lock
+      return { r: 198 + n, g: 171 + n * 0.85, b: 118 + n * 0.7, h: 160 };
+    },
+    0xf0f
+  );
+
+  // Authentic 48x48 NearestFilter portrait texture for Leva Jr
+  const levaFacePixels = decodeLevaFacePixels();
+  const levaFaceTex = new THREE.DataTexture(
+    levaFacePixels,
+    LEVA_FACE_PIXEL_SIZE,
+    LEVA_FACE_PIXEL_SIZE,
+    THREE.RGBAFormat
+  );
+  levaFaceTex.magFilter = THREE.NearestFilter;
+  levaFaceTex.minFilter = THREE.NearestFilter;
+  levaFaceTex.generateMipmaps = false;
+  levaFaceTex.wrapS = THREE.ClampToEdgeWrapping;
+  levaFaceTex.wrapT = THREE.ClampToEdgeWrapping;
+  levaFaceTex.colorSpace = THREE.SRGBColorSpace;
+  levaFaceTex.needsUpdate = true;
+  texturesToDispose.push(levaFaceTex);
+
   // Coarse golden straw/burlap for training dummies
   const strawMaps = registerMaps(
     32,
@@ -442,6 +507,16 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         flatShading: true,
       })
     ),
+    monkDarkShorts: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: monkShortsMaps.albedo,
+        bumpMap: monkShortsMaps.bump,
+        bumpScale: 0.07,
+        roughness: 0.9,
+        metalness: 0.02,
+        flatShading: true,
+      })
+    ),
     strawBurlap: trackMat(
       new THREE.MeshStandardMaterial({
         map: strawMaps.albedo,
@@ -467,6 +542,43 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         color: new THREE.Color('#281f1b'),
         roughness: 0.88,
         metalness: 0.04,
+        flatShading: true,
+      })
+    ),
+    levaBlondeHair: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: blondeHairMaps.albedo,
+        bumpMap: blondeHairMaps.bump,
+        bumpScale: 0.1,
+        roughness: 0.82,
+        metalness: 0.05,
+        flatShading: true,
+      })
+    ),
+    levaFace: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: levaFaceTex,
+        roughness: 0.78,
+        metalness: 0.02,
+        flatShading: false,
+      })
+    ),
+    mirrorGlass: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#9ad8f5'),
+        emissive: new THREE.Color('#3b82a6'),
+        emissiveIntensity: 0.65,
+        roughness: 0.12,
+        metalness: 0.88,
+      })
+    ),
+    arcaneCrystal: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#8ad4ff'),
+        emissive: new THREE.Color('#3182ce'),
+        emissiveIntensity: 1.45,
+        roughness: 0.22,
+        metalness: 0.35,
         flatShading: true,
       })
     ),

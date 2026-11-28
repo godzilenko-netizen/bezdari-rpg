@@ -11,12 +11,30 @@
   --rarity-magic: #6b97eb;
   --rarity-rare: #e6c155;
   --rarity-unique: #dd6b20;
-  --cell-px: 42px;
+  --cell-px: 48px;
 }
 
 * {
   box-sizing: border-box;
   user-select: none;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #0b0d12;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #7d5f37;
+  border-radius: 3px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #b88a4c;
 }
 
 html,
@@ -866,10 +884,31 @@ select {
   bottom: 0;
   left: 304px;
   right: 334px;
-  height: 5px;
+  height: 8px;
   background: #0b0d12;
-  border-top: 1px solid #473926;
-  z-index: 21;
+  border-top: 1px solid #6b5333;
+  z-index: 22;
+  pointer-events: auto;
+}
+
+.poe-level-plaque {
+  position: absolute;
+  bottom: 9px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 16px 4px;
+  background: linear-gradient(180deg, #271f17 0%, #120f0c 100%);
+  border: 1px solid #a8824c;
+  border-bottom: none;
+  border-radius: 5px 5px 0 0;
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.9);
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ffe6bd;
+  white-space: nowrap;
+  z-index: 23;
   pointer-events: auto;
 }
 
@@ -892,29 +931,50 @@ select {
 }
 
 /* ==========================================================================
-   SCALED-UP POE 2 INVENTORY [I], CHEST [F], AND CHARACTER STATS SHEET [C]
+   MONUMENTAL POE 2 INVENTORY [I], STATS [C], CRAFTING, GENERATOR & MIRROR
    ========================================================================== */
 
-/* Character Sheet [C] — Left Monumental Panel with Rotatable 3D Hero + Stats */
+/* Character Sheet [C] — Enlarged Left Monumental Panel (770px, 276x380 3D Hero) */
 .poe-stats-drawer {
   position: absolute;
-  top: 48px;
-  left: 14px;
-  width: min(650px, 50vw);
-  max-height: calc(100vh - 170px);
+  top: 38px;
+  left: 12px;
+  width: min(770px, 50.5vw);
+  max-height: calc(100vh - 126px);
   overflow-y: auto;
-  padding: 16px 20px 18px;
-  background: linear-gradient(180deg, rgba(18, 20, 27, 0.97) 0%, rgba(11, 12, 17, 0.98) 100%);
-  border: 1px solid #967343;
-  box-shadow: 12px 18px 48px rgba(0, 0, 0, 0.9);
+  padding: 15px 20px 16px;
+  background: linear-gradient(180deg, rgba(18, 20, 27, 0.98) 0%, rgba(11, 12, 17, 0.99) 100%);
+  border: 1px solid #a67f4a;
+  box-shadow: 14px 20px 54px rgba(0, 0, 0, 0.92);
   pointer-events: auto;
   z-index: 27;
 }
 
+.stats-hero-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 14px;
+  margin-bottom: 12px;
+  background: linear-gradient(90deg, rgba(58, 42, 25, 0.68) 0%, rgba(20, 23, 32, 0.85) 100%);
+  border: 1px solid rgba(180, 138, 80, 0.5);
+}
+
+.stats-level-pill {
+  padding: 4px 12px;
+  background: #3b2a18;
+  border: 1px solid #e6b467;
+  color: #fff0d1;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
 .stats-layout-grid {
   display: grid;
-  grid-template-columns: 234px 1fr;
-  gap: 16px;
+  grid-template-columns: 292px 1fr;
+  gap: 18px;
 }
 
 .preview-pedestal-box {
@@ -922,13 +982,13 @@ select {
   flex-direction: column;
   align-items: center;
   background: radial-gradient(circle at 50% 42%, rgba(56, 42, 28, 0.38) 0%, rgba(9, 10, 14, 0.92) 80%);
-  border: 1px solid rgba(145, 110, 63, 0.42);
+  border: 1px solid rgba(145, 110, 63, 0.46);
   padding: 8px;
 }
 
 #char-preview-canvas {
-  width: 230px;
-  height: 310px;
+  width: 276px;
+  height: 380px;
   cursor: grab;
   image-rendering: pixelated;
 }
@@ -938,7 +998,7 @@ select {
 }
 
 .preview-rotate-hint {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
   margin-top: 4px;
   margin-bottom: 8px;
@@ -948,23 +1008,23 @@ select {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .attr-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 8px;
-  background: rgba(14, 16, 22, 0.9);
-  border: 1px solid rgba(120, 100, 72, 0.3);
-  font-size: 12.5px;
+  padding: 6px 10px;
+  background: rgba(14, 16, 22, 0.92);
+  border: 1px solid rgba(120, 100, 72, 0.34);
+  font-size: 13.5px;
   font-weight: 700;
 }
 
 .attr-plus-btn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   background: #332519;
   border: 1px solid #d49448;
   color: #ffe3b8;
@@ -976,32 +1036,32 @@ select {
 .stats-tables-col {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
   min-width: 0;
 }
 
 .stat-card-block {
-  padding: 9px 12px;
-  background: rgba(10, 12, 16, 0.8);
-  border: 1px solid rgba(139, 105, 60, 0.3);
+  padding: 11px 14px;
+  background: rgba(10, 12, 16, 0.84);
+  border: 1px solid rgba(139, 105, 60, 0.34);
 }
 
 .stat-card-header {
   font-family: Georgia, 'Times New Roman', serif;
-  font-size: 12px;
+  font-size: 13px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--bronze-bright);
-  margin-bottom: 6px;
-  padding-bottom: 3px;
-  border-bottom: 1px solid rgba(139, 105, 60, 0.25);
+  margin-bottom: 7px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(139, 105, 60, 0.28);
 }
 
 .stat-kv-row {
   display: flex;
   justify-content: space-between;
-  padding: 2.5px 0;
-  font-size: 12.5px;
+  padding: 3.5px 0;
+  font-size: 13.5px;
 }
 
 .stat-kv-val {
@@ -1013,36 +1073,218 @@ select {
 .res-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 4px 14px;
+  gap: 5px 16px;
 }
 
-/* Scaled-up Left Chest Stash Window (8x6 * 42px) */
+/* Scaled-up Left Chest Stash Window (8x6 * 48px = 384px grid) */
 .poe-chest-drawer {
   position: absolute;
-  top: 48px;
-  left: 14px;
-  width: 378px;
-  padding: 16px 20px 18px;
-  background: linear-gradient(180deg, rgba(18, 20, 27, 0.97) 0%, rgba(11, 12, 17, 0.98) 100%);
-  border: 1px solid #967343;
+  top: 42px;
+  left: 12px;
+  width: 430px;
+  padding: 18px 22px 20px;
+  background: linear-gradient(180deg, rgba(18, 20, 27, 0.98) 0%, rgba(11, 12, 17, 0.99) 100%);
+  border: 1px solid #a67f4a;
   box-shadow: 12px 18px 48px rgba(0, 0, 0, 0.9);
   pointer-events: auto;
   z-index: 28;
 }
 
-/* Scaled-up Right PoE 2 Monumental Inventory Window (12x5 * 42px = 504px grid!) */
+/* Left Station Drawers: Crafting Table, Test Generator & Mirror of Incarnations */
+.poe-station-drawer {
+  position: absolute;
+  top: 42px;
+  left: 12px;
+  width: min(670px, 49.5vw);
+  max-height: calc(100vh - 142px);
+  overflow-y: auto;
+  padding: 18px 22px 20px;
+  background: linear-gradient(180deg, rgba(18, 20, 27, 0.98) 0%, rgba(11, 12, 17, 0.99) 100%);
+  border: 1px solid #a67f4a;
+  box-shadow: 14px 20px 54px rgba(0, 0, 0, 0.92);
+  pointer-events: auto;
+  z-index: 28;
+}
+
+.craft-workbench-split {
+  display: grid;
+  grid-template-columns: 196px 1fr;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.craft-altar-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: radial-gradient(circle at 50% 50%, rgba(56, 78, 115, 0.25) 0%, rgba(9, 11, 16, 0.95) 80%);
+  border: 1px solid #6b82a8;
+  min-height: 210px;
+}
+
+.craft-target-slot {
+  width: 112px;
+  height: 148px;
+  background: rgba(12, 15, 22, 0.95);
+  border: 2px dashed #7b93ba;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 6px;
+  text-align: center;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.craft-target-slot.filled {
+  border-style: solid;
+  border-color: var(--bronze-bright);
+  background: linear-gradient(180deg, rgba(35, 42, 58, 0.96) 0%, rgba(16, 19, 28, 0.98) 100%);
+}
+
+.craft-target-slot.slot-valid-target {
+  border-color: #65d678;
+  background: rgba(42, 92, 52, 0.45);
+}
+
+.stones-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.stone-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 11px;
+  background: linear-gradient(180deg, #1d2230 0%, #11141d 100%);
+  border: 1px solid #594a34;
+  color: #f2e6d0;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.12s ease;
+}
+
+.stone-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--bronze-bright);
+  background: linear-gradient(180deg, #2a241d 0%, #161412 100%);
+}
+
+.stone-btn-top {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 700;
+  font-size: 12.5px;
+}
+
+.stone-inf-badge {
+  padding: 1px 6px;
+  background: rgba(255, 196, 107, 0.16);
+  border: 1px solid rgba(255, 196, 107, 0.45);
+  border-radius: 2px;
+  font-size: 11px;
+  color: #ffd88a;
+}
+
+.stone-btn-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.32;
+}
+
+.craft-feedback-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: rgba(20, 25, 36, 0.92);
+  border-left: 3px solid var(--bronze-bright);
+  font-size: 12.5px;
+  color: #f5e8d0;
+}
+
+.gen-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.gen-slot-btn {
+  padding: 9px 6px;
+  background: linear-gradient(180deg, #222634 0%, #131620 100%);
+  border: 1px solid #6b5537;
+  color: #f2e5ce;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.gen-slot-btn:hover {
+  border-color: var(--bronze-bright);
+  background: #302419;
+}
+
+.trash-furnace-zone {
+  margin-top: 12px;
+  padding: 12px 14px;
+  background: linear-gradient(90deg, rgba(78, 22, 20, 0.55) 0%, rgba(28, 13, 14, 0.88) 100%);
+  border: 1px dashed #d95c4f;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.trash-furnace-zone.slot-valid-target {
+  background: rgba(168, 38, 32, 0.65);
+  border-style: solid;
+  border-color: #ff8b80;
+}
+
+.mirror-cards-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.mirror-char-card {
+  padding: 14px;
+  background: rgba(13, 16, 23, 0.92);
+  border: 1px solid #594a36;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.mirror-char-card.active {
+  border: 2px solid #7dd3fc;
+  background: radial-gradient(circle at 50% 0%, rgba(56, 128, 172, 0.28) 0%, rgba(13, 17, 25, 0.96) 80%);
+}
+
+/* Enlarged Right PoE 2 Monumental Inventory Window (12x5 * 48px = 576px grid -> 624px panel!) */
 .poe-inventory-drawer {
   position: absolute;
-  top: 48px;
-  right: 14px;
-  width: 548px;
-  max-height: calc(100vh - 170px);
+  top: 38px;
+  right: 12px;
+  width: min(624px, 47.5vw);
+  max-height: calc(100vh - 126px);
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 16px 21px 18px;
-  background: linear-gradient(180deg, rgba(18, 20, 27, 0.97) 0%, rgba(11, 12, 17, 0.98) 100%);
-  border: 1px solid #967343;
-  box-shadow: -12px 18px 48px rgba(0, 0, 0, 0.9);
+  padding: 15px 21px 16px;
+  background: linear-gradient(180deg, rgba(18, 20, 27, 0.98) 0%, rgba(11, 12, 17, 0.99) 100%);
+  border: 1px solid #a67f4a;
+  box-shadow: -14px 20px 54px rgba(0, 0, 0, 0.92);
   pointer-events: auto;
   z-index: 28;
 }
@@ -1051,26 +1293,26 @@ select {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  border-bottom: 1px solid rgba(145, 110, 63, 0.4);
-  padding-bottom: 8px;
-  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(145, 110, 63, 0.44);
+  padding-bottom: 9px;
+  margin-bottom: 11px;
 }
 
 .inv-title {
   font-family: Georgia, 'Times New Roman', serif;
-  font-size: 18px;
+  font-size: 19px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: #f2e4cc;
+  color: #f5e7d0;
 }
 
-/* Enlarged PoE 2 Paperdoll Stage (10 Canonical Slots + 1 Cosmetic Slot) */
+/* Enlarged PoE 2 Paperdoll Stage (576px wide x 368px tall) */
 .paperdoll-stage {
   position: relative;
-  height: 332px;
+  height: 368px;
   margin-bottom: 12px;
-  background: radial-gradient(circle at 50% 48%, rgba(52, 40, 27, 0.38) 0%, rgba(10, 12, 16, 0.88) 78%);
-  border: 1px solid rgba(145, 110, 63, 0.42);
+  background: radial-gradient(circle at 50% 48%, rgba(52, 40, 27, 0.4) 0%, rgba(10, 12, 16, 0.9) 78%);
+  border: 1px solid rgba(145, 110, 63, 0.46);
 }
 
 .weapon-set-tabs {
