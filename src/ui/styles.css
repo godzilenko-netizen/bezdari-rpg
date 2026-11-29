@@ -2367,3 +2367,150 @@ select {
 .popover-item-btn.current {
   border-color: #68d391;
 }
+
+
+/* ==========================================================================
+   SETTINGS 3-TAB NAVIGATION (ГРАФИКА / ИНТЕРФЕЙС HUD / ЗВУК)
+   ========================================================================== */
+.settings-tabs-bar {
+  display: flex;
+  gap: 7px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid rgba(150, 115, 67, 0.4);
+  padding-bottom: 10px;
+}
+
+.settings-tab-btn {
+  flex: 1;
+  padding: 8px 12px;
+  background: #151822;
+  border: 1px solid #59462d;
+  color: #a99c89;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.settings-tab-btn.active {
+  background: linear-gradient(180deg, #362718 0%, #1f170f 100%);
+  border-color: var(--bronze-bright);
+  color: #fff3de;
+}
+
+/* ==========================================================================
+   ENEMY HEALTH BARS: TOP-CENTER TARGET NAMEPLATE & FLOATING OVERHEAD BARS
+   ========================================================================== */
+.top-enemy-bar {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(390px, 56vw);
+  padding: 7px 14px 9px;
+  background: linear-gradient(180deg, rgba(22, 19, 23, 0.94) 0%, rgba(10, 10, 14, 0.96) 100%);
+  border: 1px solid #9e7746;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.88);
+  z-index: 24;
+  pointer-events: none;
+  text-align: center;
+}
+
+.top-enemy-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 5px;
+}
+
+.top-enemy-name {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #f7ead7;
+  letter-spacing: 0.04em;
+}
+
+.top-enemy-lvl {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #e6b873;
+}
+
+.top-enemy-hp-track {
+  position: relative;
+  width: 100%;
+  height: 15px;
+  background: #14090a;
+  border: 1px solid #754a3a;
+  overflow: hidden;
+}
+
+.top-enemy-hp-fill {
+  height: 100%;
+  background: linear-gradient(180deg, #d9382e 0%, #871612 65%, #520908 100%);
+  transition: width 0.09s ease-out;
+}
+
+.top-enemy-hp-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff4e6;
+  text-shadow: 0 1px 3px #000;
+}
+
+.top-enemy-sub {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #a69884;
+}
+
+.enemy-bars-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 13;
+}
+
+.enemy-overhead-bar {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.enemy-overhead-name {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #f6e7d4;
+  text-shadow: 0 1px 4px #000, 0 0 6px #000;
+  white-space: nowrap;
+}
+
+.enemy-overhead-track {
+  width: 68px;
+  height: 7px;
+  background: rgba(12, 6, 7, 0.9);
+  border: 1px solid #6b4638;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+}
+
+.enemy-overhead-bar.hovered .enemy-overhead-track {
+  border-color: #ff6b5b;
+  box-shadow: 0 0 8px rgba(229, 62, 62, 0.78);
+}
+
+.enemy-overhead-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #a61c17 0%, #e53e3e 100%);
+}

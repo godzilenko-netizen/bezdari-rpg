@@ -288,4 +288,56 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(world.player.isDodging).toBe(true);
     expect(world.player.isAttacking).toBe(false);
   });
+
+  it('spawns Goblins, runs Goblin AI & player-vs-goblin kills, validates HudSettings, and uses authentic item flavor', () => {
+    const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
+    const g1 = world.spawnGoblin(1);
+    expect(world.enemies).toHaveLength(1);
+    expect(g1.name).toBe('Пещерный Гоблин');
+    expect(g1.hp).toBeGreaterThan(40);
+
+    // Move goblin right next to player and let player kill it
+    g1.x = world.player.position.x + 1.0;
+    g1.z = world.player.position.z;
+    g1.hp = 1;
+    let killed = false;
+    for (let i = 0; i < 40; i++) {
+      world.step({
+        moveRight: 0,
+        moveForward: 0,
+        cameraAzimuthRad: Math.PI / 4,
+        aimWorldPoint: { x: g1.x, z: g1.z },
+        attackRequested: i === 0,
+      });
+      if (g1.aiState === 'dead') {
+        killed = true;
+        break;
+      }
+    }
+    expect(killed).toBe(true);
+    expect(g1.hp).toBe(0);
+
+    world.spawnGoblinPack(3);
+    expect(world.enemies.filter((e) => e.aiState !== 'dead')).toHaveLength(3);
+    world.clearEnemies();
+    expect(world.enemies).toHaveLength(0);
+
+    // HudSettings sanitization
+    const s = sanitizeSettings({
+      hud: {
+        hudScale: 0.5,
+        topEnemyBar: false,
+        overheadEnemyBars: 'hover',
+        enemyHoverHighlight: false,
+      },
+    });
+    expect(s.hud.hudScale).toBe(0.65);
+    expect(s.hud.topEnemyBar).toBe(false);
+    expect(s.hud.overheadEnemyBars).toBe('hover');
+    expect(s.hud.enemyHoverHighlight).toBe(false);
+
+    // Authentic item flavor text (no meta references)
+    const gen = world.inventory.generateTestItem('chest', 10, 'normal', false);
+    expect(gen.item?.def.flavorText).not.toMatch(/Path of Exile|PoE|Diablo|Мануал/i);
+  });
 });

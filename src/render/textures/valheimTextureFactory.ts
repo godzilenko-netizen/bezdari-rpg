@@ -31,6 +31,8 @@ export interface PixelMaterialSet {
   arcaneCrystal: THREE.MeshStandardMaterial;
   runeStoneGlow: THREE.MeshStandardMaterial;
   emberGlow: THREE.MeshStandardMaterial;
+  goblinSkin: THREE.MeshStandardMaterial;
+  goblinRags: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -606,6 +608,52 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         emissive: new THREE.Color('#ff5500'),
         emissiveIntensity: 2.3,
         roughness: 0.5,
+        flatShading: true,
+      })
+    ),
+    goblinSkin: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          1,
+          1,
+          (x, y, rng) => {
+            const n = rng.range(-12, 12);
+            const wart = ((x * 11 + y * 19) % 23) === 0 ? -16 : 0;
+            return {
+              r: 68 + n + wart,
+              g: 108 + n * 1.15 + wart,
+              b: 52 + n * 0.7 + wart,
+              h: 150 + n * 2.5,
+            };
+          },
+          0x919
+        ).albedo,
+        roughness: 0.86,
+        metalness: 0.04,
+        flatShading: true,
+      })
+    ),
+    goblinRags: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          1,
+          1,
+          (_x, y, rng) => {
+            const n = rng.range(-10, 10);
+            const stitch = y % 7 === 0 ? -12 : 0;
+            return {
+              r: 72 + n + stitch,
+              g: 56 + n + stitch,
+              b: 42 + n + stitch,
+              h: 130 + n * 2,
+            };
+          },
+          0x929
+        ).albedo,
+        roughness: 0.94,
+        metalness: 0.02,
         flatShading: true,
       })
     ),

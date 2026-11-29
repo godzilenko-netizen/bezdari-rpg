@@ -7,6 +7,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { GameSettings, LightingPresetId } from '../../core/config/settings';
 import { Vec2, clamp, damp } from '../../core/math/vec2';
 import { InterpolatedPlayerView, PolygonWorld } from '../../core/world/polygonWorld';
+import { GoblinRig } from '../actors/goblinRig';
 import { WandererRig } from '../actors/wandererRig';
 import { SanctuaryEnvironment } from '../environment/sanctuaryScene';
 import { PixelMaterialSet, createValheimMaterialLibrary } from '../textures/valheimTextureFactory';
@@ -143,6 +144,8 @@ export class WorldRenderer {
   private materials: PixelMaterialSet;
   public environment: SanctuaryEnvironment;
   private heroRig: WandererRig;
+  private world: PolygonWorld;
+  private readonly enemyRigs = new Map<string, GoblinRig>();
 
   private readonly camTarget = new THREE.Vector3(0, 0.9, 3.6);
   private menuOrbitAngle = 0.65;
@@ -150,6 +153,7 @@ export class WorldRenderer {
   private lastKnownStep = 0;
 
   constructor(container: HTMLElement, world: PolygonWorld, initialSettings: GameSettings) {
+    this.world = world;
     this.currentSettings = structuredClone(initialSettings);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -217,6 +221,13 @@ export class WorldRenderer {
   }
 
   public rebuildForWorld(world: PolygonWorld): void {
+    this.world = world;
+    for (const rig of this.enemyRigs.values()) {
+      this.scene.remove(rig.root);
+      rig.dispose();
+    }
+    this.enemyRigs.clear();
+
     this.scene.remove(this.environment.group);
     this.scene.remove(this.heroRig.root);
     this.materials.dispose();
@@ -229,6 +240,44 @@ export class WorldRenderer {
     this.scene.add(this.heroRig.root);
     this.lastKnownStep = world.player.stepCount;
     this.applySettings(this.currentSettings);
+  }
+
+  public pickHoveredEnemy(clientX: number, clientY: number): string | null {
+    if (this.world.enemies.length === 0) return null;
+
+    const ndcX = (clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+    const ndcY = -(clientY / Math.max(1, window.innerHeight)) * 2 + 1;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+
+    const livingHitboxes: THREE.Object3D[] = [];
+    for (const e of this.world.enemies) {
+      if (e.aiState === 'dead') continue;
+      const rig = this.enemyRigs.get(e.id);
+      if (rig) livingHitboxes.push(rig.pickHitbox);
+    }
+
+    if (livingHitboxes.length > 0) {
+      const hits = this.raycaster.intersectObjects(livingHitboxes, false);
+      if (hits.length > 0) {
+        const hitId = hits[0]!.object.userData['enemyId'];
+        if (typeof hitId === 'string') return hitId;
+      }
+    }
+
+    // Generous ARPG cursor magnetism fallback on ground plane
+    const groundPt = this.raycaster.ray.intersectPlane(this.groundPlane, this.tempVec3);
+    if (!groundPt) return null;
+    let bestId: string | null = null;
+    let bestDist = 0.85;
+    for (const e of this.world.enemies) {
+      if (e.aiState === 'dead') continue;
+      const d = Math.hypot(e.x - groundPt.x, e.z - groundPt.z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = e.id;
+      }
+    }
+    return bestId;
   }
 
   public screenToGroundXZ(clientX: number, clientY: number): Vec2 | null {
@@ -279,6 +328,7 @@ export class WorldRenderer {
 
     this.bloomPass.strength = d.bloomIntensity;
     this.retroPass.uniforms['uDitherStrength']!.value = d.retroDither;
+    this.heroRig?.setFootArcsVisible(settings.hud.showFootArcs);
 
     this.handleResize();
   }
@@ -304,6 +354,7 @@ export class WorldRenderer {
     playerView: InterpolatedPlayerView,
     dt: number,
     inMainMenuDiorama: boolean,
+    hoveredEnemyId: string | null,
     onFootstepSound?: (stepIndex: number, isBarefoot: boolean) => void
   ): void {
     const torchMult = this.currentSettings.display.torchIntensity;
@@ -319,6 +370,7 @@ export class WorldRenderer {
     }
 
     this.heroRig.update(playerView, dt, torchMult);
+    this.syncAndAnimateEnemies(dt, hoveredEnemyId);
     this.environment.update(
       dt,
       torchMult,
@@ -366,5 +418,29 @@ export class WorldRenderer {
     }
 
     this.composer.render();
+  }
+
+  private syncAndAnimateEnemies(dt: number, hoveredEnemyId: string | null): void {
+    const activeIds = new Set<string>();
+    const hlEnabled = this.currentSettings.hud.enemyHoverHighlight;
+
+    for (const enemy of this.world.enemies) {
+      activeIds.add(enemy.id);
+      let rig = this.enemyRigs.get(enemy.id);
+      if (!rig) {
+        rig = new GoblinRig(enemy.id, this.materials);
+        this.enemyRigs.set(enemy.id, rig);
+        this.scene.add(rig.root);
+      }
+      rig.update(enemy, dt, hoveredEnemyId === enemy.id, hlEnabled);
+    }
+
+    for (const [id, rig] of this.enemyRigs.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(rig.root);
+        rig.dispose();
+        this.enemyRigs.delete(id);
+      }
+    }
   }
 }

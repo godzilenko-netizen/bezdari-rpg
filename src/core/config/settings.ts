@@ -2,23 +2,41 @@ import { clamp } from '../math/vec2';
 
 export type ShadowQuality = 'off' | 'medium' | 'high';
 export type LightingPresetId = 'valheim_mist' | 'diablo_catacombs' | 'ember_dusk';
+export type OverheadBarMode = 'always' | 'damaged' | 'hover' | 'off';
 
 export interface DisplaySettings {
   fullscreen: boolean;
   /** 1 = 100% native crispness, 1.5 = subtle retro crunch, 2.25 = classic D2 pixel crunch */
   pixelStep: number;
-  /** 0..1 strength of Diablo-style Bayer retro dithering & vignette */
+  /** 0..1 strength of retro Bayer dithering & vignette */
   retroDither: number;
   shadows: ShadowQuality;
   /** 0..1.5 Bloom intensity around flames, runes & steel highlights */
   bloomIntensity: number;
-  /** 0..2.0 Valheim atmospheric mist density multiplier */
+  /** 0..2.0 Atmospheric mist density multiplier */
   fogDensity: number;
   /** 0.5..1.6 Torch & Light Radius warmth/intensity */
   torchIntensity: number;
   lightingPreset: LightingPresetId;
-  /** 0.65..1.35 scale of the bottom combat HUD (orbs, hotbar, level plaque) */
+  /** 0.65..1.35 scale of the bottom combat HUD (mirrored with hud.hudScale) */
   hudScale: number;
+}
+
+export interface HudSettings {
+  /** 0.65..1.35 scale of the bottom combat HUD */
+  hudScale: number;
+  /** Top-center enemy nameplate when hovering or fighting an enemy */
+  topEnemyBar: boolean;
+  /** Floating HP bars above enemies' heads */
+  overheadEnemyBars: OverheadBarMode;
+  /** Crimson highlight + ground target ring when hovering enemies */
+  enemyHoverHighlight: boolean;
+  /** Floating damage numbers on hit */
+  showDamageNumbers: boolean;
+  /** In-world dodge & stamina arcs beneath hero's feet */
+  showFootArcs: boolean;
+  /** Top-left control hint bar */
+  showControlsHint: boolean;
 }
 
 export interface AudioSettings {
@@ -36,6 +54,7 @@ export interface GameplaySettings {
 
 export interface GameSettings {
   display: DisplaySettings;
+  hud: HudSettings;
   audio: AudioSettings;
   gameplay: GameplaySettings;
 }
@@ -52,6 +71,15 @@ export function createDefaultSettings(): GameSettings {
       torchIntensity: 1.1,
       lightingPreset: 'valheim_mist',
       hudScale: 1.0,
+    },
+    hud: {
+      hudScale: 1.0,
+      topEnemyBar: true,
+      overheadEnemyBars: 'always',
+      enemyHoverHighlight: true,
+      showDamageNumbers: true,
+      showFootArcs: true,
+      showControlsHint: true,
     },
     audio: {
       masterVolume: 0.65,
@@ -84,6 +112,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
 
   const obj = raw as Record<string, unknown>;
   const d = (obj.display && typeof obj.display === 'object' ? obj.display : {}) as Record<string, unknown>;
+  const h = (obj.hud && typeof obj.hud === 'object' ? obj.hud : {}) as Record<string, unknown>;
   const a = (obj.audio && typeof obj.audio === 'object' ? obj.audio : {}) as Record<string, unknown>;
   const g = (obj.gameplay && typeof obj.gameplay === 'object' ? obj.gameplay : {}) as Record<string, unknown>;
 
@@ -97,6 +126,18 @@ export function sanitizeSettings(raw: unknown): GameSettings {
     ? (d.lightingPreset as LightingPresetId)
     : def.display.lightingPreset;
 
+  const validOverhead: OverheadBarMode[] = ['always', 'damaged', 'hover', 'off'];
+  const overheadEnemyBars = validOverhead.includes(h.overheadEnemyBars as OverheadBarMode)
+    ? (h.overheadEnemyBars as OverheadBarMode)
+    : def.hud.overheadEnemyBars;
+
+  const resolvedHudScale = numOr(
+    h.hudScale !== undefined ? h.hudScale : d.hudScale,
+    def.hud.hudScale,
+    0.65,
+    1.35
+  );
+
   return {
     display: {
       fullscreen: boolOr(d.fullscreen, def.display.fullscreen),
@@ -107,7 +148,19 @@ export function sanitizeSettings(raw: unknown): GameSettings {
       fogDensity: numOr(d.fogDensity, def.display.fogDensity, 0, 2.0),
       torchIntensity: numOr(d.torchIntensity, def.display.torchIntensity, 0.4, 1.8),
       lightingPreset,
-      hudScale: numOr(d.hudScale, def.display.hudScale, 0.65, 1.35),
+      hudScale: resolvedHudScale,
+    },
+    hud: {
+      hudScale: resolvedHudScale,
+      topEnemyBar: boolOr(h.topEnemyBar, def.hud.topEnemyBar),
+      overheadEnemyBars,
+      enemyHoverHighlight: boolOr(h.enemyHoverHighlight, def.hud.enemyHoverHighlight),
+      showDamageNumbers: boolOr(h.showDamageNumbers, def.hud.showDamageNumbers),
+      showFootArcs: boolOr(h.showFootArcs, def.hud.showFootArcs),
+      showControlsHint: boolOr(
+        h.showControlsHint !== undefined ? h.showControlsHint : g.showControlsOverlay,
+        def.hud.showControlsHint
+      ),
     },
     audio: {
       masterVolume: numOr(a.masterVolume, def.audio.masterVolume, 0, 1),

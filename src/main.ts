@@ -568,6 +568,17 @@ class BezdariGameApplication {
             hit.colorHex
           );
         }
+        for (const ph of stepOut.playerHitsTaken) {
+          if (ph.evaded) {
+            this.ui.spawnFloatingDamage(ph.worldX, ph.worldZ, 'Уворот', false, '#68d391');
+          } else if (ph.blocked) {
+            this.soundscape.playEquipMaterial('iron', true);
+            this.ui.spawnFloatingDamage(ph.worldX, ph.worldZ, `Блок (${ph.damage})`, false, '#90cdf4');
+          } else {
+            this.soundscape.playDummyImpact(false, true);
+            this.ui.spawnFloatingDamage(ph.worldX, ph.worldZ, `-${ph.damage}`, false, '#fc8181');
+          }
+        }
 
         this.simAccumulator -= fixedDt;
         safetySteps++;
@@ -582,11 +593,23 @@ class BezdariGameApplication {
     const playerView = this.world.getInterpolatedPlayer(alpha);
     const isMenuDiorama = screen === 'MAIN_MENU' || screen === 'STORY_PREVIEW';
 
-    this.renderer.renderFrame(playerView, rawDt, isMenuDiorama, (stepIdx, isBarefoot) => {
-      this.soundscape.playFootstep(stepIdx, isBarefoot);
-    });
+    const hoveredEnemyId =
+      simActive && !this.ui.isAnyBuildWindowOpen()
+        ? this.renderer.pickHoveredEnemy(this.pointerScreen.x, this.pointerScreen.y)
+        : null;
+    document.body.style.cursor = hoveredEnemyId ? 'crosshair' : '';
 
-    this.ui.updateLiveHudAndProjections(rawDt, playerView, (wx, wy, wz) =>
+    this.renderer.renderFrame(
+      playerView,
+      rawDt,
+      isMenuDiorama,
+      hoveredEnemyId,
+      (stepIdx, isBarefoot) => {
+        this.soundscape.playFootstep(stepIdx, isBarefoot);
+      }
+    );
+
+    this.ui.updateLiveHudAndProjections(rawDt, playerView, hoveredEnemyId, (wx, wy, wz) =>
       this.renderer.projectWorldToScreen(wx, wy, wz)
     );
 

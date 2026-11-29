@@ -7,6 +7,7 @@ import {
 import {
   GameSettings,
   LightingPresetId,
+  OverheadBarMode,
   ShadowQuality,
   createDefaultSettings,
 } from '../core/config/settings';
@@ -169,7 +170,7 @@ export class GameUiController {
   private genSelectedArchetype: ArmorBaseArchetypeId | 'auto' = 'auto';
   private genSendToCraftSlot = false;
   private lastCraftFeedback =
-    'Бесконечный запас (∞) всех 6 камней Мануала активен. Перетащите предмет в гнездо или нажмите ПКМ по вещи в рюкзаке.';
+    'Поместите предмет в гнездо (перетащите или нажмите ПКМ по вещи в рюкзаке) и выберите камень крафта.';
 
   private lastRenderedInvVersion = -1;
   private lastOpenStation: InteractiveStationKind | null = null;
@@ -224,6 +225,10 @@ export class GameUiController {
   private tooltipEl!: HTMLElement;
   private heldGhostEl!: HTMLElement;
   private worldLabelsEl!: HTMLElement;
+  private enemyBarsLayerEl!: HTMLElement;
+  private topEnemyBarEl!: HTMLElement;
+  private zoneSubEl!: HTMLElement;
+  private readonly enemyOverheadEls = new Map<string, HTMLElement>();
   private debugOverlayEl!: HTMLElement;
   private debugStatsEl!: HTMLElement;
   private debugLogsEl!: HTMLElement;
@@ -412,20 +417,24 @@ export class GameUiController {
   }
 
   private applyHudScale(): void {
-    document.documentElement.style.setProperty('--hud-scale', String(this.settings.display.hudScale));
+    document.documentElement.style.setProperty('--hud-scale', String(this.settings.hud.hudScale));
+    if (this.zoneSubEl) {
+      this.zoneSubEl.classList.toggle('hidden', !this.settings.hud.showControlsHint);
+    }
   }
 
   public spawnFloatingDamage(
     worldX: number,
     worldZ: number,
-    damage: number,
+    damage: number | string,
     isCrit: boolean,
     colorHex: string
   ): void {
+    if (!this.settings.hud.showDamageNumbers) return;
     const el = document.createElement('div');
     el.className = `damage-floater${isCrit ? ' crit' : ''}`;
     el.style.color = isCrit ? '#ffe066' : colorHex;
-    el.textContent = isCrit ? `${damage}!` : String(damage);
+    el.textContent = typeof damage === 'string' ? damage : isCrit ? `${damage}!` : String(damage);
     this.worldLabelsEl.appendChild(el);
     this.damageFloaters.push({
       el,
@@ -462,7 +471,7 @@ export class GameUiController {
         </nav>
 
         <div class="menu-footer">
-          Версия ${CURRENT_GAME_VERSION} &bull; Мануал Боевой Системы + Крафт (∞) + Лёва младший
+          Версия ${CURRENT_GAME_VERSION}
         </div>
       </section>
 
@@ -495,7 +504,7 @@ export class GameUiController {
         <div class="gothic-panel">
           <h2 class="panel-title">Акт I: Падение с Сервера</h2>
           <p class="panel-desc">
-            Сюжетная кампания опирается на интегрированный Мануал боевой системы версии ${CURRENT_GAME_VERSION}.
+            Сюжетная кампания «Акт I: Падение с Сервера» находится в разработке. Для испытания боя и снаряжения откройте Тест-полигон.
           </p>
           <div class="panel-actions">
             <button id="btn-story-back" class="small-btn">Назад в меню</button>
@@ -507,12 +516,14 @@ export class GameUiController {
       <!-- TEST POLYGON HUD & OVERLAYS -->
       <section id="hud-polygon" class="polygon-hud hidden">
         <div id="world-labels" class="world-labels-layer"></div>
+        <div id="enemy-bars-layer" class="enemy-bars-layer"></div>
+        <div id="top-enemy-bar" class="top-enemy-bar hidden"></div>
 
         <div class="hud-top-bar">
           <div class="zone-plaque">
             <div class="zone-name">Святилище Руин &bull; v${CURRENT_GAME_VERSION}</div>
-            <div class="zone-sub">
-              WASD: Бег &bull; Space: Перекат &bull; F: Стол/Зеркало &bull; C: Статы &bull; P: Пассивки &bull; K: Древо Скиллов &bull; G: Сокеты &bull; I: Рюкзак
+            <div id="hud-zone-sub" class="zone-sub">
+              WASD: Бег &bull; Space: Перекат &bull; F: Взаимодействие &bull; C: Статы &bull; P: Пассивки &bull; K: Скиллы &bull; G: Сокеты &bull; I: Рюкзак
             </div>
           </div>
           <div class="hud-quick-buttons">
@@ -532,8 +543,8 @@ export class GameUiController {
 
           <div class="settings-section-title">Атмосфера и Свет</div>
           <div class="segmented-group">
-            <button data-preset="valheim_mist" class="seg-btn">Туман Valheim</button>
-            <button data-preset="diablo_catacombs" class="seg-btn">Мрак Diablo II</button>
+            <button data-preset="valheim_mist" class="seg-btn">Северный туман</button>
+            <button data-preset="diablo_catacombs" class="seg-btn">Катакомбы</button>
             <button data-preset="ember_dusk" class="seg-btn">Багровый закат</button>
           </div>
 
@@ -562,7 +573,7 @@ export class GameUiController {
           </div>
 
           <div class="setting-row">
-            <label>Дизеринг D2</label>
+            <label>Дизеринг</label>
             <div class="setting-control">
               <input id="insp-dither" type="range" min="0" max="1" step="0.05" />
               <span id="insp-dither-val" class="setting-val"></span>
@@ -577,13 +588,24 @@ export class GameUiController {
             </div>
           </div>
 
+          <div class="settings-section-title">Монстры (Тест боя)</div>
+          <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+            <button id="btn-spawn-goblin" class="small-btn primary" style="flex: 1; font-size: 11px;">+ Гоблин</button>
+            <button id="btn-spawn-goblin-pack" class="small-btn" style="flex: 1; font-size: 11px;">+ Отряд (3)</button>
+            <button id="btn-clear-enemies" class="small-btn" style="font-size: 11px;">Убрать</button>
+          </div>
+          <label style="display:flex;align-items:center;gap:7px;margin-bottom:6px;font-size:12px;color:#d6c6ae;cursor:pointer;">
+            <input id="chk-enemies-aggro" type="checkbox" checked />
+            Агрессивный ИИ гоблинов
+          </label>
+
           <div class="settings-section-title">Проверка Эмоций и Экипировки</div>
           <div style="display: flex; gap: 6px; margin-bottom: 6px;">
             <button id="btn-fidget-butt" class="small-btn" style="flex: 1; font-size: 11px;">Почесаться</button>
             <button id="btn-fidget-hand" class="small-btn" style="flex: 1; font-size: 11px;">Осмотреть руку</button>
           </div>
           <button id="btn-quick-equip-all" class="small-btn primary" style="width: 100%; margin-bottom: 6px;">
-            Надеть тестовый сет (без дюпа)
+            Надеть тестовый сет
           </button>
 
           <div class="settings-section-title">Камера и Сцена</div>
@@ -657,7 +679,7 @@ export class GameUiController {
           <div class="stat-card-block" style="margin-bottom: 10px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
               <div>
-                <div class="stat-card-header" style="margin-bottom:2px;border:none;padding:0;">Прокачка Уровня Героя (Раздел 1 Мануала)</div>
+                <div class="stat-card-header" style="margin-bottom:2px;border:none;padding:0;">Прокачка Уровня Героя</div>
                 <div id="craft-level-label" style="font-size:13.5px;color:#fff0d1;font-weight:700;">Уровень 1</div>
               </div>
               <div style="display:flex;gap:6px;">
@@ -691,7 +713,7 @@ export class GameUiController {
         <!-- STATION 2: TEST ITEM GENERATOR & DISINTEGRATOR (BESIDE CRAFTING TABLE) -->
         <aside id="poe-generator-drawer" class="poe-station-drawer hidden">
           <div class="inv-header">
-            <span class="inv-title">🎲 Генератор и Топка Шмоток [ТЕСТ]</span>
+            <span class="inv-title">🎲 Кузня и Топка</span>
             <div style="display:flex;gap:6px;">
               <button id="btn-switch-to-craft" class="small-btn primary" style="padding: 4px 10px;">⚒ К Столу Крафта</button>
               <button id="btn-gen-close" class="small-btn" style="padding: 4px 10px;">✕</button>
@@ -699,7 +721,7 @@ export class GameUiController {
           </div>
 
           <div class="stat-card-block" style="margin-bottom: 10px;">
-            <div class="stat-card-header">1. Параметры создаваемого предмета (Для тестов крафта и статов)</div>
+            <div class="stat-card-header">1. Параметры предмета</div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
               <span style="font-size:12.5px;color:#cbbba2;">Уровень предмета (iLvl / Тир):</span>
               <div id="gen-ilvl-group" class="segmented-group" style="margin:0;flex:1;max-width:430px;">
@@ -713,7 +735,7 @@ export class GameUiController {
             </div>
 
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
-              <span style="font-size:12.5px;color:#cbbba2;">Начальная редкость (PoE лимит):</span>
+              <span style="font-size:12.5px;color:#cbbba2;">Редкость:</span>
               <div id="gen-rarity-group" class="segmented-group" style="margin:0;flex:1;max-width:430px;">
                 <button data-gen-rarity="normal" class="seg-btn active">Белый (0 св.)</button>
                 <button data-gen-rarity="magic" class="seg-btn" style="color:#8eb4ff;">Синий (1–2 св.)</button>
@@ -722,7 +744,7 @@ export class GameUiController {
             </div>
 
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-              <span style="font-size:12.5px;color:#cbbba2;">База защиты брони (PoE):</span>
+              <span style="font-size:12.5px;color:#cbbba2;">Тип защиты брони:</span>
               <div id="gen-arch-group" class="segmented-group" style="margin:0;flex:1;max-width:430px;">
                 <button data-gen-arch="auto" class="seg-btn active">Авто</button>
                 <button data-gen-arch="str_armor" class="seg-btn">Броня</button>
@@ -786,7 +808,7 @@ export class GameUiController {
               <span class="ws-tab">Оружие I</span>
               <span class="ws-tab locked">Оружие II</span>
             </div>
-            <div class="cosmetic-badge-note">10 слотов + внешность</div>
+            <div class="cosmetic-badge-note">Снаряжение</div>
           </div>
 
           <div class="bag-grid-label">
@@ -876,7 +898,7 @@ export class GameUiController {
             <div class="support-palette-dock">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <span style="font-family:Georgia,serif;font-size:13.5px;color:#f5ead6;text-transform:uppercase;letter-spacing:0.08em;">
-                  Камни Поддержки (PoE 2 Support Gems &mdash; Бесконечно &infin; для тестов)
+                  Камни Поддержки
                 </span>
                 <span id="selected-sup-hint" style="font-size:12px;color:#ffd57e;font-weight:600;"></span>
               </div>
@@ -1013,76 +1035,124 @@ export class GameUiController {
         </div>
       </section>
 
-      <!-- SETTINGS MODAL -->
+      <!-- SETTINGS MODAL (3 TABS: ГРАФИКА / ИНТЕРФЕЙС HUD / ЗВУК) -->
       <section id="modal-settings" class="modal-backdrop hidden">
         <div class="gothic-panel">
           <h2 class="panel-title">Настройки</h2>
-          <p class="panel-desc">Параметры экрана, интерактивного тумана и звука сохраняются автоматически.</p>
+          <p class="panel-desc">Все параметры сохраняются автоматически.</p>
 
-          <div class="settings-section-title">Экран и Графика</div>
-          <div class="setting-row">
-            <label for="set-fullscreen">Полноэкранный режим [F11]</label>
-            <input id="set-fullscreen" type="checkbox" />
+          <div class="settings-tabs-bar">
+            <button type="button" data-set-tab="graphics" class="settings-tab-btn active">Графика</button>
+            <button type="button" data-set-tab="hud" class="settings-tab-btn">Интерфейс (HUD)</button>
+            <button type="button" data-set-tab="audio" class="settings-tab-btn">Звук</button>
           </div>
 
-          <div class="setting-row">
-            <label for="set-shadows">Качество динамических теней</label>
-            <select id="set-shadows">
-              <option value="high">Высокое (Мягкие тени)</option>
-              <option value="medium">Среднее</option>
-              <option value="off">Выключено</option>
-            </select>
-          </div>
+          <!-- TAB 1: GRAPHICS -->
+          <div id="set-tab-graphics">
+            <div class="setting-row">
+              <label for="set-fullscreen">Полноэкранный режим [F11]</label>
+              <input id="set-fullscreen" type="checkbox" />
+            </div>
 
-          <div class="setting-row">
-            <label for="set-pixel">Крупность пикселя рендера</label>
-            <div class="setting-control">
-              <input id="set-pixel" type="range" min="1" max="2.75" step="0.25" />
-              <span id="set-pixel-val" class="setting-val"></span>
+            <div class="setting-row">
+              <label for="set-shadows">Качество динамических теней</label>
+              <select id="set-shadows">
+                <option value="high">Высокое (Мягкие тени)</option>
+                <option value="medium">Среднее</option>
+                <option value="off">Выключено</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <label for="set-pixel">Крупность пикселя рендера</label>
+              <div class="setting-control">
+                <input id="set-pixel" type="range" min="1" max="2.75" step="0.25" />
+                <span id="set-pixel-val" class="setting-val"></span>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <label for="set-bloom">Свечение огня и рун</label>
+              <div class="setting-control">
+                <input id="set-bloom" type="range" min="0" max="1.3" step="0.05" />
+                <span id="set-bloom-val" class="setting-val"></span>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <label for="set-dither">Ретро-дизеринг палитры</label>
+              <div class="setting-control">
+                <input id="set-dither" type="range" min="0" max="1" step="0.05" />
+                <span id="set-dither-val" class="setting-val"></span>
+              </div>
             </div>
           </div>
 
-          <div class="setting-row">
-            <label for="set-bloom">Свечение огня и рун (Bloom)</label>
-            <div class="setting-control">
-              <input id="set-bloom" type="range" min="0" max="1.3" step="0.05" />
-              <span id="set-bloom-val" class="setting-val"></span>
+          <!-- TAB 2: HUD -->
+          <div id="set-tab-hud" class="hidden">
+            <div class="setting-row">
+              <label for="set-hud-scale">Размер нижнего интерфейса (HUD)</label>
+              <div class="setting-control">
+                <input id="set-hud-scale" type="range" min="0.65" max="1.35" step="0.05" />
+                <span id="set-hud-scale-val" class="setting-val"></span>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <label for="set-hud-top-enemy-bar">Полоска здоровья врага сверху экрана</label>
+              <input id="set-hud-top-enemy-bar" type="checkbox" />
+            </div>
+
+            <div class="setting-row">
+              <label for="set-hud-overhead-mode">Полоски здоровья над врагами</label>
+              <select id="set-hud-overhead-mode">
+                <option value="always">Всегда</option>
+                <option value="damaged">Только у раненых</option>
+                <option value="hover">Только при наведении</option>
+                <option value="off">Выключено</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <label for="set-hud-hover-hl">Подсветка и кольцо цели при наведении</label>
+              <input id="set-hud-hover-hl" type="checkbox" />
+            </div>
+
+            <div class="setting-row">
+              <label for="set-hud-dmg-nums">Всплывающие цифры урона</label>
+              <input id="set-hud-dmg-nums" type="checkbox" />
+            </div>
+
+            <div class="setting-row">
+              <label for="set-hud-foot-arcs">Дуги мобильности под ногами героя</label>
+              <input id="set-hud-foot-arcs" type="checkbox" />
+            </div>
+
+            <div class="setting-row">
+              <label for="set-hud-controls-hint">Подсказка клавиш вверху экрана</label>
+              <input id="set-hud-controls-hint" type="checkbox" />
             </div>
           </div>
 
-          <div class="setting-row">
-            <label for="set-dither">Ретро-дизеринг палитры (Diablo II)</label>
-            <div class="setting-control">
-              <input id="set-dither" type="range" min="0" max="1" step="0.05" />
-              <span id="set-dither-val" class="setting-val"></span>
+          <!-- TAB 3: AUDIO -->
+          <div id="set-tab-audio" class="hidden">
+            <div class="setting-row">
+              <label for="set-mute">Отключить весь звук</label>
+              <input id="set-mute" type="checkbox" />
             </div>
-          </div>
-
-          <div class="setting-row">
-            <label for="set-hud-scale">Размер нижнего интерфейса (HUD)</label>
-            <div class="setting-control">
-              <input id="set-hud-scale" type="range" min="0.65" max="1.35" step="0.05" />
-              <span id="set-hud-scale-val" class="setting-val"></span>
+            <div class="setting-row">
+              <label for="set-master">Общая громкость</label>
+              <div class="setting-control">
+                <input id="set-master" type="range" min="0" max="1" step="0.05" />
+                <span id="set-master-val" class="setting-val"></span>
+              </div>
             </div>
-          </div>
-
-          <div class="settings-section-title">Звук</div>
-          <div class="setting-row">
-            <label for="set-mute">Отключить весь звук</label>
-            <input id="set-mute" type="checkbox" />
-          </div>
-          <div class="setting-row">
-            <label for="set-master">Общая громкость</label>
-            <div class="setting-control">
-              <input id="set-master" type="range" min="0" max="1" step="0.05" />
-              <span id="set-master-val" class="setting-val"></span>
-            </div>
-          </div>
-          <div class="setting-row">
-            <label for="set-sfx">Шаги и эффекты</label>
-            <div class="setting-control">
-              <input id="set-sfx" type="range" min="0" max="1" step="0.05" />
-              <span id="set-sfx-val" class="setting-val"></span>
+            <div class="setting-row">
+              <label for="set-sfx">Шаги и эффекты</label>
+              <div class="setting-control">
+                <input id="set-sfx" type="range" min="0" max="1" step="0.05" />
+                <span id="set-sfx-val" class="setting-val"></span>
+              </div>
             </div>
           </div>
 
@@ -1134,6 +1204,9 @@ export class GameUiController {
     this.tooltipEl = this.q('#poe-tooltip');
     this.heldGhostEl = this.q('#held-item-ghost');
     this.worldLabelsEl = this.q('#world-labels');
+    this.enemyBarsLayerEl = this.q('#enemy-bars-layer');
+    this.topEnemyBarEl = this.q('#top-enemy-bar');
+    this.zoneSubEl = this.q('#hud-zone-sub');
     this.debugOverlayEl = this.q('#debug-overlay');
     this.debugStatsEl = this.q('#debug-stats');
     this.debugLogsEl = this.q('#debug-logs');
@@ -2134,11 +2207,10 @@ export class GameUiController {
     if (this.selectedPassiveNodeId === '__ascendancy') {
       this.passiveInspectorEl.innerHTML = `
         <div>
-          <div style="font-size:10.5px;letter-spacing:0.14em;text-transform:uppercase;color:#b794f4;margin-bottom:5px;">Возвышение (как в Path of Exile)</div>
+          <div style="font-size:10.5px;letter-spacing:0.14em;text-transform:uppercase;color:#b794f4;margin-bottom:5px;">Возвышение класса</div>
           <div style="font-family:Georgia,serif;font-size:18px;font-weight:700;color:#fff3de;margin-bottom:8px;">🏛 Сфера Возвышения</div>
           <div style="font-size:12.5px;color:#b8aa95;line-height:1.5;">
-            На ${tree.ascendancyUnlockLevel} уровне игроку предложат выбрать одно из Возвышений класса. Оно раскроется внутри большого древа
-            отдельной сферой со своими пассивными узлами и ключевыми талантами и своими очками. Пока сфера заперта и зарезервирована.
+            На ${tree.ascendancyUnlockLevel} уровне откроется выбор Возвышения — особой сферы талантов внутри этого древа.
           </div>
         </div>
         <div style="padding:9px 12px;background:rgba(36,24,48,0.55);border:1px solid #6b4a8a;font-size:12px;color:#d6bcfa;text-align:center;">
@@ -2154,9 +2226,9 @@ export class GameUiController {
     const chk = inv.checkSkillNodeUnlockState(node.id, classId);
 
     const tierNames: Record<PassiveNodeTierKind, string> = {
-      small: 'Малый пассивный узел (круглый)',
-      notable: 'Большой значимый узел (золотой)',
-      keystone: 'ОСОБЫЙ КЛЮЧЕВОЙ ТАЛАНТ (Алмаз)',
+      small: 'Малый узел',
+      notable: 'Значимый узел',
+      keystone: 'Ключевой талант',
     };
 
     const previewRank = Math.max(1, r);
@@ -2335,7 +2407,7 @@ export class GameUiController {
     this.activeInspectorEl.innerHTML = `
       <div>
         <div style="font-size:10.5px;letter-spacing:0.14em;text-transform:uppercase;color:${def.accentHex};margin-bottom:5px;">
-          Активное боевое умение (Diablo II стиль)
+          Активное умение
         </div>
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
           <span style="font-size:32px;">${def.icon}</span>
@@ -2471,7 +2543,7 @@ export class GameUiController {
               </div>
 
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
-                <button type="button" data-roll-sockets="${def.id}" class="small-btn" title="Тест ювелира PoE 2: изменить число гнёзд (1–4)">
+                <button type="button" data-roll-sockets="${def.id}" class="small-btn" title="Изменить число гнёзд (1–4)">
                   🎲 Гнёзда: ${st.socketCount}/4
                 </button>
                 <span style="font-size:11px;color:#9ea9ba;">Радиус: ${comp.effectiveRadius.toFixed(1)}м &bull; Скор.: &times;${comp.speedMultiplier.toFixed(2)}</span>
@@ -3207,7 +3279,7 @@ export class GameUiController {
           ${appMeta.name} &mdash; <span style="color:#ffd07b;">${appMeta.classTitle}</span>
         </div>
         <div style="font-size:12px;color:#b8aa96;margin-top:2px;">
-          Антропометрия: ${appMeta.heightPctLabel} &bull; Опыт: ${Math.round(p.xpRatio * 100)}%
+          Опыт: ${Math.round(p.xpRatio * 100)}%
         </div>
       </div>
       <div class="stats-level-pill">УРОВЕНЬ ${sheet.level}</div>
@@ -3291,7 +3363,7 @@ export class GameUiController {
       </div>
 
       <div class="stat-card-block">
-        <div class="stat-card-header">Защита и Мобильность (Формулы PoE)</div>
+        <div class="stat-card-header">Защита и Мобильность</div>
         <div class="stat-kv-row">
           <span style="color:#A0AEC0;">🛡 Броня (Срез физ. урона)</span>
           <span class="stat-kv-val">${sheet.armor} &rarr; <span style="color:#ffd07b;">${sheet.physDamageReductionPct.toFixed(1)}%</span></span>
@@ -3552,10 +3624,29 @@ export class GameUiController {
 
   private wireSettingsModal(): void {
     const emit = () => {
+      this.applyHudScale();
       this.refreshSettingsControls();
       this.refreshInspectorState();
       this.callbacks.onSettingsUpdated(structuredClone(this.settings));
     };
+
+    // 3-tab switching (Графика / Интерфейс HUD / Звук)
+    const tabBtns = Array.from(this.settingsModalEl.querySelectorAll<HTMLButtonElement>('[data-set-tab]'));
+    const tabViews: Record<string, HTMLElement> = {
+      graphics: this.q('#set-tab-graphics'),
+      hud: this.q('#set-tab-hud'),
+      audio: this.q('#set-tab-audio'),
+    };
+    tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiSound();
+        const tab = btn.dataset.setTab!;
+        tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
+        for (const [k, el] of Object.entries(tabViews)) {
+          el.classList.toggle('hidden', k !== tab);
+        }
+      });
+    });
 
     this.q<HTMLInputElement>('#set-fullscreen').addEventListener('change', (e) => {
       this.settings.display.fullscreen = (e.target as HTMLInputElement).checked;
@@ -3582,15 +3673,41 @@ export class GameUiController {
       emit();
     });
 
+    // HUD Settings Tab controls
+    const setHudScaleVal = (val: number) => {
+      this.settings.hud.hudScale = val;
+      this.settings.display.hudScale = val;
+      emit();
+    };
     this.q<HTMLInputElement>('#set-hud-scale').addEventListener('input', (e) => {
-      this.settings.display.hudScale = Number((e.target as HTMLInputElement).value);
-      this.applyHudScale();
+      setHudScaleVal(Number((e.target as HTMLInputElement).value));
+    });
+    this.q<HTMLInputElement>('#insp-hud-scale').addEventListener('input', (e) => {
+      setHudScaleVal(Number((e.target as HTMLInputElement).value));
+    });
+    this.q<HTMLInputElement>('#set-hud-top-enemy-bar').addEventListener('change', (e) => {
+      this.settings.hud.topEnemyBar = (e.target as HTMLInputElement).checked;
       emit();
     });
-
-    this.q<HTMLInputElement>('#insp-hud-scale').addEventListener('input', (e) => {
-      this.settings.display.hudScale = Number((e.target as HTMLInputElement).value);
-      this.applyHudScale();
+    this.q<HTMLSelectElement>('#set-hud-overhead-mode').addEventListener('change', (e) => {
+      this.settings.hud.overheadEnemyBars = (e.target as HTMLSelectElement).value as OverheadBarMode;
+      emit();
+    });
+    this.q<HTMLInputElement>('#set-hud-hover-hl').addEventListener('change', (e) => {
+      this.settings.hud.enemyHoverHighlight = (e.target as HTMLInputElement).checked;
+      emit();
+    });
+    this.q<HTMLInputElement>('#set-hud-dmg-nums').addEventListener('change', (e) => {
+      this.settings.hud.showDamageNumbers = (e.target as HTMLInputElement).checked;
+      emit();
+    });
+    this.q<HTMLInputElement>('#set-hud-foot-arcs').addEventListener('change', (e) => {
+      this.settings.hud.showFootArcs = (e.target as HTMLInputElement).checked;
+      emit();
+    });
+    this.q<HTMLInputElement>('#set-hud-controls-hint').addEventListener('change', (e) => {
+      this.settings.hud.showControlsHint = (e.target as HTMLInputElement).checked;
+      this.settings.gameplay.showControlsOverlay = this.settings.hud.showControlsHint;
       emit();
     });
 
@@ -3665,6 +3782,25 @@ export class GameUiController {
       emit();
     });
 
+    this.q('#btn-spawn-goblin').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnGoblin();
+    });
+
+    this.q('#btn-spawn-goblin-pack').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnGoblinPack(3);
+    });
+
+    this.q('#btn-clear-enemies').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.world.clearEnemies();
+    });
+
+    this.q<HTMLInputElement>('#chk-enemies-aggro').addEventListener('change', (e) => {
+      this.world.setEnemiesAggressive((e.target as HTMLInputElement).checked);
+    });
+
     this.q('#btn-fidget-butt').addEventListener('click', () => {
       this.callbacks.onUiSound();
       this.world.triggerFidgetManual('scratch_butt');
@@ -3697,6 +3833,7 @@ export class GameUiController {
   public updateLiveHudAndProjections(
     dt: number,
     playerView: InterpolatedPlayerView,
+    hoveredEnemyId: string | null,
     projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
   ): void {
     if (this.stateMachine.getState() !== 'TEST_POLYGON') return;
@@ -3913,6 +4050,82 @@ export class GameUiController {
       f.el.style.top = `${proj.y}px`;
       f.el.style.opacity = String(1 - Math.pow(f.age / f.maxAge, 1.6));
     }
+
+    // 5. Enemy Top-Center Target Bar & Floating Overhead HP Bars (driven by Settings -> HUD!)
+    this.updateEnemyBarsHud(hoveredEnemyId, projectFn);
+  }
+
+  private updateEnemyBarsHud(
+    hoveredEnemyId: string | null,
+    projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
+  ): void {
+    const hud = this.settings.hud;
+
+    // 5a. Top-Center Enemy Nameplate
+    const focusId = hoveredEnemyId ?? this.world.lastHitEnemyId;
+    const focusEnemy = focusId ? this.world.getEnemyById(focusId) : null;
+    if (hud.topEnemyBar && focusEnemy && focusEnemy.aiState !== 'dead') {
+      const pct = Math.max(0, Math.min(100, (focusEnemy.hp / Math.max(1, focusEnemy.maxHp)) * 100));
+      this.topEnemyBarEl.innerHTML = `
+        <div class="top-enemy-header">
+          <span class="top-enemy-name">${focusEnemy.name}</span>
+          <span class="top-enemy-lvl">Ур. ${focusEnemy.level}</span>
+        </div>
+        <div class="top-enemy-hp-track">
+          <div class="top-enemy-hp-fill" style="width:${pct.toFixed(1)}%;"></div>
+          <div class="top-enemy-hp-text">${Math.ceil(focusEnemy.hp)} / ${focusEnemy.maxHp}</div>
+        </div>
+        <div class="top-enemy-sub">${focusEnemy.subtitle}</div>
+      `;
+      this.topEnemyBarEl.classList.remove('hidden');
+    } else {
+      this.topEnemyBarEl.classList.add('hidden');
+    }
+
+    // 5b. Floating Overhead HP Bars
+    const activeIds = new Set<string>();
+    for (const enemy of this.world.enemies) {
+      if (enemy.aiState === 'dead') continue;
+      const isHovered = enemy.id === hoveredEnemyId;
+      const shouldShow =
+        hud.overheadEnemyBars === 'always' ||
+        (hud.overheadEnemyBars === 'damaged' && (enemy.hp < enemy.maxHp || isHovered)) ||
+        (hud.overheadEnemyBars === 'hover' && isHovered);
+
+      if (!shouldShow) continue;
+
+      const proj = projectFn(enemy.x, 1.52, enemy.z);
+      if (!proj.visible) continue;
+
+      activeIds.add(enemy.id);
+      let barEl = this.enemyOverheadEls.get(enemy.id);
+      if (!barEl) {
+        barEl = document.createElement('div');
+        barEl.className = 'enemy-overhead-bar';
+        barEl.innerHTML = `
+          <div class="enemy-overhead-name"></div>
+          <div class="enemy-overhead-track"><div class="enemy-overhead-fill"></div></div>
+        `;
+        this.enemyBarsLayerEl.appendChild(barEl);
+        this.enemyOverheadEls.set(enemy.id, barEl);
+      }
+
+      const pct = Math.max(0, Math.min(100, (enemy.hp / Math.max(1, enemy.maxHp)) * 100));
+      barEl.classList.toggle('hovered', isHovered);
+      barEl.style.left = `${proj.x}px`;
+      barEl.style.top = `${proj.y}px`;
+      const nameEl = barEl.firstElementChild as HTMLElement;
+      nameEl.textContent = isHovered ? `${enemy.name} (${enemy.level})` : '';
+      const fillEl = barEl.lastElementChild?.firstElementChild as HTMLElement | null;
+      if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+    }
+
+    for (const [id, el] of this.enemyOverheadEls.entries()) {
+      if (!activeIds.has(id)) {
+        el.remove();
+        this.enemyOverheadEls.delete(id);
+      }
+    }
   }
 
   private bindStateEvents(): void {
@@ -3988,6 +4201,7 @@ export class GameUiController {
 
   private refreshSettingsControls(): void {
     const d = this.settings.display;
+    const h = this.settings.hud;
     const a = this.settings.audio;
 
     this.q<HTMLInputElement>('#set-fullscreen').checked = d.fullscreen;
@@ -3998,8 +4212,16 @@ export class GameUiController {
     this.q('#set-bloom-val').textContent = `${Math.round(d.bloomIntensity * 100)}%`;
     this.q<HTMLInputElement>('#set-dither').value = String(d.retroDither);
     this.q('#set-dither-val').textContent = `${Math.round(d.retroDither * 100)}%`;
-    this.q<HTMLInputElement>('#set-hud-scale').value = String(d.hudScale);
-    this.q('#set-hud-scale-val').textContent = `${Math.round(d.hudScale * 100)}%`;
+
+    this.q<HTMLInputElement>('#set-hud-scale').value = String(h.hudScale);
+    this.q('#set-hud-scale-val').textContent = `${Math.round(h.hudScale * 100)}%`;
+    this.q<HTMLInputElement>('#set-hud-top-enemy-bar').checked = h.topEnemyBar;
+    this.q<HTMLSelectElement>('#set-hud-overhead-mode').value = h.overheadEnemyBars;
+    this.q<HTMLInputElement>('#set-hud-hover-hl').checked = h.enemyHoverHighlight;
+    this.q<HTMLInputElement>('#set-hud-dmg-nums').checked = h.showDamageNumbers;
+    this.q<HTMLInputElement>('#set-hud-foot-arcs').checked = h.showFootArcs;
+    this.q<HTMLInputElement>('#set-hud-controls-hint').checked = h.showControlsHint;
+    this.zoneSubEl?.classList.toggle('hidden', !h.showControlsHint);
 
     this.q<HTMLInputElement>('#set-mute').checked = a.muted;
     this.q<HTMLInputElement>('#set-master').value = String(a.masterVolume);
@@ -4010,6 +4232,7 @@ export class GameUiController {
 
   private refreshInspectorState(): void {
     const d = this.settings.display;
+    const h = this.settings.hud;
     const g = this.settings.gameplay;
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
@@ -4024,10 +4247,11 @@ export class GameUiController {
     this.q('#insp-pixel-val').textContent = `${d.pixelStep.toFixed(2)}x`;
     this.q<HTMLInputElement>('#insp-dither').value = String(d.retroDither);
     this.q('#insp-dither-val').textContent = `${Math.round(d.retroDither * 100)}%`;
-    this.q<HTMLInputElement>('#insp-hud-scale').value = String(d.hudScale);
-    this.q('#insp-hud-scale-val').textContent = `${Math.round(d.hudScale * 100)}%`;
+    this.q<HTMLInputElement>('#insp-hud-scale').value = String(h.hudScale);
+    this.q('#insp-hud-scale-val').textContent = `${Math.round(h.hudScale * 100)}%`;
     this.q<HTMLInputElement>('#insp-azimuth').value = String(g.cameraAzimuthDeg);
     this.q('#insp-azimuth-val').textContent = `${Math.round(g.cameraAzimuthDeg)}°`;
+    this.q<HTMLInputElement>('#chk-enemies-aggro').checked = this.world.enemiesAggressive;
   }
 
   public updateDiagnostics(fps: number): void {

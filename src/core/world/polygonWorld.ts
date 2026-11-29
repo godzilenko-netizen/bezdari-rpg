@@ -2,7 +2,9 @@ import {
   ComputedManualSheet,
   DAMAGE_TYPE_META,
   DamageType,
+  computeArmorMitigationRatio,
   rollStrikeDamage,
+  stepEvasionEntropy,
 } from '../combat/arpgManualStats';
 import { InventorySystem, SpatialItemGrid } from '../inventory/inventorySystem';
 import { ItemAudioMaterial } from '../items/itemDefinitions';
@@ -45,20 +47,19 @@ export const CHARACTER_APPEARANCES: Record<CharacterAppearanceId, CharacterAppea
   wanderer: {
     id: 'wanderer',
     name: 'Безымянный Попаданец',
-    classTitle: 'Странник Безднарей',
-    heightPctLabel: '100% (Базовый рост)',
+    classTitle: 'Странник',
+    heightPctLabel: 'Средний рост',
     baseAttrsLabel: '10 STR / 10 DEX / 10 INT',
-    summary:
-      'Классическая базовая кукла тестового полигона с равномерным распределением 30 стартовых характеристик.',
+    summary: 'Стойкий путник с уравновешенным развитием силы, ловкости и разума.',
   },
   leva_junior: {
     id: 'leva_junior',
     name: 'Лёва младший',
-    classTitle: 'Монах (Первый класс)',
-    heightPctLabel: '90% (Компактный и юркий)',
+    classTitle: 'Монах',
+    heightPctLabel: 'Компактный и юркий',
     baseAttrsLabel: '6 STR / 14 DEX / 10 INT',
     summary:
-      'Первый именной класс сервера: стартовый профиль Монаха (6/14/10), Пустая Ладонь, Сферы Резонанса Ци, осветлённая причёска, пиксельное лицо и фирменные шорты со Шреками.',
+      'Ловкий и стремительный мастер ближнего боя, владеющий техникой Пустой Ладони и потоком Ци.',
   },
 };
 
@@ -184,6 +185,48 @@ export interface CombatHitFeedback {
   colorHex: string;
 }
 
+export type EnemyAiState = 'idle' | 'chase' | 'windup' | 'attack' | 'hitstun' | 'dead';
+
+export interface EnemySimState {
+  id: string;
+  kind: 'goblin';
+  name: string;
+  subtitle: string;
+  level: number;
+  x: number;
+  z: number;
+  prevX: number;
+  prevZ: number;
+  vx: number;
+  vz: number;
+  facingAngle: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  armor: number;
+  damage: number;
+  attackRange: number;
+  aggroRange: number;
+  moveSpeed: number;
+  aiState: EnemyAiState;
+  stateTimer: number;
+  windupDuration: number;
+  attackDuration: number;
+  attackImpactApplied: boolean;
+  attackCooldown: number;
+  gaitPhase: number;
+  hitFlash: number;
+  deathTimer: number;
+}
+
+export interface PlayerHitTakenFeedback {
+  damage: number;
+  blocked: boolean;
+  evaded: boolean;
+  worldX: number;
+  worldZ: number;
+}
+
 export interface SkillBurstVisualEvent {
   x: number;
   z: number;
@@ -193,6 +236,7 @@ export interface SkillBurstVisualEvent {
 
 export interface WorldStepFeedback {
   hits: CombatHitFeedback[];
+  playerHitsTaken: PlayerHitTakenFeedback[];
   skillBursts: SkillBurstVisualEvent[];
   swingTriggered: boolean;
   swingIsUnarmed: boolean;
@@ -348,10 +392,15 @@ export class PolygonWorld {
   public readonly appearanceMirror: WorldStationNode;
 
   public readonly dummies: TrainingDummyState[] = [];
+  public readonly enemies: EnemySimState[] = [];
+  public enemiesAggressive = true;
+  public lastHitEnemyId: string | null = null;
+  public lastHitEnemyTimer = 0;
   public readonly player: PlayerSimState;
 
   private readonly fidgetRng: SeededRandom;
   private readonly combatRng: SeededRandom;
+  private nextEnemySeq = 1;
   private tickCounter = 0;
   private lastFidgetWasScratch = false;
   private hitstopTimer = 0;
@@ -886,10 +935,120 @@ export class PolygonWorld {
     return Math.max(0, this.player.skillCooldowns[skillId] ?? 0);
   }
 
+  public getEnemyById(id: string): EnemySimState | null {
+    return this.enemies.find((e) => e.id === id) ?? null;
+  }
+
+  public setEnemiesAggressive(aggro: boolean): void {
+    this.enemiesAggressive = aggro;
+    if (!aggro) {
+      for (const e of this.enemies) {
+        if (e.aiState !== 'dead') {
+          e.aiState = 'idle';
+          e.vx = 0;
+          e.vz = 0;
+        }
+      }
+    }
+  }
+
+  public clearEnemies(): void {
+    this.enemies.length = 0;
+    this.lastHitEnemyId = null;
+    this.lastHitEnemyTimer = 0;
+  }
+
+  public spawnGoblin(level = this.inventory.getLevel()): EnemySimState {
+    const seq = this.nextEnemySeq++;
+    const lvl = clamp(Math.floor(level), 1, 100);
+    let spawnX = this.player.position.x + 4.5;
+    let spawnZ = this.player.position.z - 2.0;
+
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const ang = this.combatRng.range(0, Math.PI * 2);
+      const dist = this.combatRng.range(4.2, 6.2);
+      const cx = this.player.position.x + Math.cos(ang) * dist;
+      const cz = this.player.position.z + Math.sin(ang) * dist;
+      if (Math.hypot(cx, cz) > this.arenaRadius - 2.2) continue;
+
+      let blocked = false;
+      for (const col of this.colliders) {
+        if (col.kind === 'circle') {
+          if (Math.hypot(cx - col.x, cz - col.z) < col.radius + 0.75) {
+            blocked = true;
+            break;
+          }
+        } else {
+          if (
+            Math.abs(cx - col.x) < col.halfWidth + 0.75 &&
+            Math.abs(cz - col.z) < col.halfDepth + 0.75
+          ) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) {
+        spawnX = cx;
+        spawnZ = cz;
+        break;
+      }
+    }
+
+    const maxHp = Math.round(45 + lvl * 14);
+    const facingAngle = Math.atan2(
+      this.player.position.x - spawnX,
+      this.player.position.z - spawnZ
+    );
+
+    const goblin: EnemySimState = {
+      id: `goblin_${seq}`,
+      kind: 'goblin',
+      name: 'Пещерный Гоблин',
+      subtitle: 'Обычный • Ближний бой',
+      level: lvl,
+      x: spawnX,
+      z: spawnZ,
+      prevX: spawnX,
+      prevZ: spawnZ,
+      vx: 0,
+      vz: 0,
+      facingAngle,
+      radius: 0.42,
+      hp: maxHp,
+      maxHp,
+      armor: Math.round(12 + lvl * 4),
+      damage: Math.round(7 + lvl * 2.1),
+      attackRange: 1.48,
+      aggroRange: 9.5,
+      moveSpeed: 3.15,
+      aiState: 'idle',
+      stateTimer: 0,
+      windupDuration: 0.44,
+      attackDuration: 0.36,
+      attackImpactApplied: false,
+      attackCooldown: 0.35,
+      gaitPhase: this.combatRng.range(0, Math.PI * 2),
+      hitFlash: 0,
+      deathTimer: 0,
+    };
+    this.enemies.push(goblin);
+    return goblin;
+  }
+
+  public spawnGoblinPack(count = 3, level = this.inventory.getLevel()): EnemySimState[] {
+    const list: EnemySimState[] = [];
+    for (let i = 0; i < count; i++) {
+      list.push(this.spawnGoblin(level));
+    }
+    return list;
+  }
+
   public step(input: PlayerInputCommand, dt = PolygonWorld.FIXED_DT): WorldStepFeedback {
     this.tickCounter++;
     const feedback: WorldStepFeedback = {
       hits: [],
+      playerHitsTaken: [],
       skillBursts: [],
       swingTriggered: false,
       swingIsUnarmed: false,
@@ -1243,7 +1402,249 @@ export class PolygonWorld {
       }
     }
 
+    this.stepEnemies(sheet, feedback, dt);
+
     return feedback;
+  }
+
+  private stepEnemies(
+    sheet: ComputedManualSheet,
+    feedback: WorldStepFeedback,
+    dt: number
+  ): void {
+    if (this.lastHitEnemyTimer > 0) {
+      this.lastHitEnemyTimer = Math.max(0, this.lastHitEnemyTimer - dt);
+      if (this.lastHitEnemyTimer === 0) {
+        this.lastHitEnemyId = null;
+      }
+    }
+
+    const p = this.player;
+    const isPlayerInvuln = p.isDodging && p.dodgeElapsed <= this.dodgeProfile.invulnerableSec;
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i]!;
+      e.prevX = e.x;
+      e.prevZ = e.z;
+      if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt * 4.5);
+      if (e.attackCooldown > 0) e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+
+      if (e.aiState === 'dead') {
+        e.deathTimer += dt;
+        e.vx = damp(e.vx, 0, 10, dt);
+        e.vz = damp(e.vz, 0, 10, dt);
+        e.x += e.vx * dt;
+        e.z += e.vz * dt;
+        if (e.deathTimer >= 1.7) {
+          if (this.lastHitEnemyId === e.id) {
+            this.lastHitEnemyId = null;
+            this.lastHitEnemyTimer = 0;
+          }
+          this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
+      if (e.aiState === 'hitstun') {
+        e.stateTimer -= dt;
+        e.vx = damp(e.vx, 0, 12, dt);
+        e.vz = damp(e.vz, 0, 12, dt);
+        e.x += e.vx * dt;
+        e.z += e.vz * dt;
+        this.resolveEnemyCollisions(e);
+        if (e.stateTimer <= 0) {
+          e.aiState = 'idle';
+        }
+        continue;
+      }
+
+      const dx = p.position.x - e.x;
+      const dz = p.position.z - e.z;
+      const dist = Math.hypot(dx, dz);
+      const angleToPlayer = Math.atan2(dx, dz);
+
+      if (!this.enemiesAggressive) {
+        e.aiState = 'idle';
+        e.vx = damp(e.vx, 0, 12, dt);
+        e.vz = damp(e.vz, 0, 12, dt);
+        e.gaitPhase += dt * 2.2;
+        continue;
+      }
+
+      if (e.aiState === 'windup') {
+        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 10, dt);
+        e.vx = damp(e.vx, 0, 14, dt);
+        e.vz = damp(e.vz, 0, 14, dt);
+        e.stateTimer += dt;
+        if (e.stateTimer >= e.windupDuration) {
+          e.aiState = 'attack';
+          e.stateTimer = 0;
+          e.attackImpactApplied = false;
+        }
+        continue;
+      }
+
+      if (e.aiState === 'attack') {
+        e.stateTimer += dt;
+        if (!e.attackImpactApplied && e.stateTimer >= e.attackDuration * 0.35) {
+          e.attackImpactApplied = true;
+          if (dist <= e.attackRange + p.radius + 0.35 && !isPlayerInvuln) {
+            this.resolveEnemyStrikeOnPlayer(e, sheet, feedback);
+          }
+        }
+        if (e.stateTimer >= e.attackDuration) {
+          e.aiState = 'idle';
+          e.stateTimer = 0;
+          e.attackCooldown = 1.15;
+        }
+        continue;
+      }
+
+      // Idle or Chase
+      if (dist <= e.attackRange && e.attackCooldown <= 0) {
+        e.aiState = 'windup';
+        e.stateTimer = 0;
+        e.vx = 0;
+        e.vz = 0;
+      } else if (dist <= e.aggroRange && dist > e.attackRange * 0.85) {
+        e.aiState = 'chase';
+        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 12, dt);
+        const dirX = dist > 1e-4 ? dx / dist : 0;
+        const dirZ = dist > 1e-4 ? dz / dist : 0;
+        e.vx = damp(e.vx, dirX * e.moveSpeed, 11, dt);
+        e.vz = damp(e.vz, dirZ * e.moveSpeed, 11, dt);
+        e.x += e.vx * dt;
+        e.z += e.vz * dt;
+        this.resolveEnemyCollisions(e);
+        e.gaitPhase += Math.hypot(e.vx, e.vz) * 5.2 * dt;
+      } else {
+        e.aiState = 'idle';
+        e.vx = damp(e.vx, 0, 12, dt);
+        e.vz = damp(e.vz, 0, 12, dt);
+        e.gaitPhase += dt * 2.2;
+      }
+    }
+
+    // Soft separation between living goblins
+    for (let i = 0; i < this.enemies.length; i++) {
+      const a = this.enemies[i]!;
+      if (a.aiState === 'dead') continue;
+      for (let j = i + 1; j < this.enemies.length; j++) {
+        const b = this.enemies[j]!;
+        if (b.aiState === 'dead') continue;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const minD = a.radius + b.radius + 0.15;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 1e-6 && dSq < minD * minD) {
+          const d = Math.sqrt(dSq);
+          const push = (minD - d) * 0.5;
+          const nx = dx / d;
+          const nz = dz / d;
+          a.x -= nx * push;
+          a.z -= nz * push;
+          b.x += nx * push;
+          b.z += nz * push;
+        }
+      }
+    }
+  }
+
+  private resolveEnemyStrikeOnPlayer(
+    e: EnemySimState,
+    sheet: ComputedManualSheet,
+    feedback: WorldStepFeedback
+  ): void {
+    const p = this.player;
+    const goblinAccuracy = 100 + e.level * 12;
+    const eva = stepEvasionEntropy(p.evasionEntropy, goblinAccuracy, sheet.evasion);
+    p.evasionEntropy = eva.nextEntropy;
+    if (!eva.hit) {
+      feedback.playerHitsTaken.push({
+        damage: 0,
+        blocked: false,
+        evaded: true,
+        worldX: p.position.x,
+        worldZ: p.position.z,
+      });
+      return;
+    }
+
+    let dmg = e.damage * this.combatRng.range(0.85, 1.15);
+    let blocked = false;
+    if (sheet.blockChancePct > 0 && this.combatRng.chance(sheet.blockChancePct / 100)) {
+      blocked = true;
+      dmg *= 0.42;
+    }
+
+    const armorDr = computeArmorMitigationRatio(sheet.armor);
+    const finalDmg = Math.max(1, Math.round(dmg * (1 - armorDr)));
+
+    p.timeSinceLastHit = 0;
+    let rem = finalDmg;
+    if (p.energyShield > 0) {
+      const esAbsorb = Math.min(p.energyShield, rem);
+      p.energyShield -= esAbsorb;
+      rem -= esAbsorb;
+    }
+    if (rem > 0) {
+      p.hp = Math.max(0, p.hp - rem);
+    }
+
+    if (p.isSprinting && !blocked && finalDmg > p.maxHp * 0.12) {
+      p.stunRemainingSec = 1.6;
+      p.isSprinting = false;
+    }
+
+    // On Test Polygon, recover cleanly if player HP hits 0 so testing never deadlocks
+    if (p.hp <= 0) {
+      p.hp = p.maxHp;
+      p.energyShield = p.maxEnergyShield;
+      this.logger.info('Combat', 'PLAYER_POLYGON_RECOVER', 'Hero restored after lethal goblin hit');
+    }
+
+    feedback.playerHitsTaken.push({
+      damage: finalDmg,
+      blocked,
+      evaded: false,
+      worldX: p.position.x,
+      worldZ: p.position.z,
+    });
+  }
+
+  private resolveEnemyCollisions(e: EnemySimState): void {
+    for (const col of this.colliders) {
+      if (col.kind === 'circle') {
+        const dx = e.x - col.x;
+        const dz = e.z - col.z;
+        const minDist = e.radius + col.radius;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 1e-6 && dSq < minDist * minDist) {
+          const d = Math.sqrt(dSq);
+          const push = (minDist - d) / d;
+          e.x += dx * push;
+          e.z += dz * push;
+        }
+      } else {
+        const clampedX = clamp(e.x, col.x - col.halfWidth, col.x + col.halfWidth);
+        const clampedZ = clamp(e.z, col.z - col.halfDepth, col.z + col.halfDepth);
+        const dx = e.x - clampedX;
+        const dz = e.z - clampedZ;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 1e-6 && dSq < e.radius * e.radius) {
+          const d = Math.sqrt(dSq);
+          const push = (e.radius - d) / d;
+          e.x += dx * push;
+          e.z += dz * push;
+        }
+      }
+    }
+    const radial = Math.hypot(e.x, e.z);
+    if (radial > this.arenaRadius - e.radius) {
+      const s = (this.arenaRadius - e.radius) / radial;
+      e.x *= s;
+      e.z *= s;
+    }
   }
 
   private beginSkillSwing(
@@ -1365,6 +1766,64 @@ export class PolygonWorld {
       });
     }
 
+    // Strike living enemies (Goblins) in range & arc!
+    for (const e of this.enemies) {
+      if (e.aiState === 'dead') continue;
+      const dx = e.x - p.position.x;
+      const dz = e.z - p.position.z;
+      const centerDist = Math.hypot(dx, dz);
+      if (centerDist > effRange + e.radius) continue;
+
+      const angleToEnemy = Math.atan2(dx, dz);
+      const angleDiff = Math.abs(wrapAngle(angleToEnemy - p.facingAngle));
+      if (!isRadialNova && angleDiff > halfArcRad && centerDist > 0.85) continue;
+
+      const strike = rollStrikeDamage(sheet, this.combatRng, e.armor);
+      let finalDmg = strike.totalDamage * dmgMult;
+      if (compSkill?.extraLightningPct) {
+        finalDmg *= 1 + compSkill.extraLightningPct / 100;
+      }
+      if (compSkill?.addedFlatHoly) {
+        finalDmg += compSkill.addedFlatHoly * 0.8;
+      }
+      const roundedDmg = Math.max(1, Math.floor(finalDmg));
+
+      e.hp = Math.max(0, e.hp - roundedDmg);
+      e.hitFlash = 1.0;
+      this.lastHitEnemyId = e.id;
+      this.lastHitEnemyTimer = 3.5;
+
+      const kbDirX = centerDist > 1e-4 ? dx / centerDist : Math.sin(p.facingAngle);
+      const kbDirZ = centerDist > 1e-4 ? dz / centerDist : Math.cos(p.facingAngle);
+      if (e.hp <= 0) {
+        e.aiState = 'dead';
+        e.deathTimer = 0;
+        e.vx = kbDirX * 2.2;
+        e.vz = kbDirZ * 2.2;
+        p.xpRatio = (p.xpRatio + 0.12) % 1;
+      } else {
+        e.aiState = 'hitstun';
+        e.stateTimer = 0.2;
+        e.vx = kbDirX * 2.6;
+        e.vz = kbDirZ * 2.6;
+      }
+
+      const domType = compSkill?.def.forcedDominantElement ?? strike.dominantType;
+      totalDealt += roundedDmg;
+      if (strike.isCrit) anyCrit = true;
+
+      feedback.hits.push({
+        dummyId: e.id,
+        worldX: e.x,
+        worldZ: e.z,
+        damage: roundedDmg,
+        isCrit: strike.isCrit,
+        isUnarmed: sheet.weapon.isUnarmed,
+        dominantType: domType,
+        colorHex: DAMAGE_TYPE_META[domType].hexColor,
+      });
+    }
+
     if (feedback.hits.length > 0) {
       this.hitstopTimer = sheet.weapon.isUnarmed ? 0.022 : 0.034;
       p.xpRatio = (p.xpRatio + 0.035 * feedback.hits.length) % 1;
@@ -1409,6 +1868,38 @@ export class PolygonWorld {
                 dummyId: d.id,
                 worldX: d.x,
                 worldZ: d.z,
+                damage: waveDmg,
+                isCrit: waveStrike.isCrit,
+                isUnarmed: true,
+                dominantType: 'lightning',
+                colorHex: DAMAGE_TYPE_META.lightning.hexColor,
+              });
+            }
+          }
+          for (const e of this.enemies) {
+            if (e.aiState === 'dead') continue;
+            if (Math.hypot(e.x - p.position.x, e.z - p.position.z) <= sheet.skillMods.qiWaveRadius + e.radius) {
+              const waveStrike = rollStrikeDamage(sheet, this.combatRng, e.armor);
+              const waveDmg = Math.max(
+                1,
+                Math.floor(waveStrike.totalDamage * sheet.skillMods.qiWaveDamageMultiplier)
+              );
+              e.hp = Math.max(0, e.hp - waveDmg);
+              e.hitFlash = 1.0;
+              this.lastHitEnemyId = e.id;
+              this.lastHitEnemyTimer = 3.5;
+              if (e.hp <= 0) {
+                e.aiState = 'dead';
+                e.deathTimer = 0;
+                p.xpRatio = (p.xpRatio + 0.12) % 1;
+              } else {
+                e.aiState = 'hitstun';
+                e.stateTimer = 0.22;
+              }
+              feedback.hits.push({
+                dummyId: e.id,
+                worldX: e.x,
+                worldZ: e.z,
                 damage: waveDmg,
                 isCrit: waveStrike.isCrit,
                 isUnarmed: true,

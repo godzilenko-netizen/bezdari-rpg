@@ -118,6 +118,10 @@ export class WandererRig {
   private smoothedCapeLift = 0;
   private idleClock = 0;
 
+  public setFootArcsVisible(visible: boolean): void {
+    this.footHudGroup.visible = this.showWorldIndicators && visible;
+  }
+
   constructor(
     private readonly mats: PixelMaterialSet,
     private readonly showWorldIndicators = true
