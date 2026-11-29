@@ -315,8 +315,8 @@ export function mountAssetInspectionStudio(
       { cam: camBack, pos: [0, targetY + 0.1, -dist], lookY: targetY, vx: 0, vy: 0 },
       {
         cam: camClose,
-        pos: [closeDist * 0.55, torsoY + 0.15, closeDist * 0.85],
-        lookY: torsoY,
+        pos: [closeDist * 0.45, torsoY + 0.48, closeDist * 0.76],
+        lookY: torsoY + 0.08,
         vx: cw,
         vy: 0,
       },

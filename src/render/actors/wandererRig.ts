@@ -83,10 +83,10 @@ export class WandererRig {
 
   private readonly leftUpperArmMesh: THREE.Mesh;
   private readonly rightUpperArmMesh: THREE.Mesh;
-  private readonly leftShoulderCapMesh: THREE.Mesh;
-  private readonly rightShoulderCapMesh: THREE.Mesh;
   private readonly leftForearmMesh: THREE.Mesh;
   private readonly rightForearmMesh: THREE.Mesh;
+  private readonly leftHandMesh: THREE.Mesh;
+  private readonly rightHandMesh: THREE.Mesh;
 
   private readonly leftLowerThighMesh: THREE.Mesh;
   private readonly rightLowerThighMesh: THREE.Mesh;
@@ -375,8 +375,8 @@ export class WandererRig {
     // === 5. ARMS, SHIELD, SWORD & MONK QUARTERSTAFF ===
     const leftArmParts = this.buildArm(mats, this.leftShoulder, this.leftElbow, 1);
     this.leftUpperArmMesh = leftArmParts.upperArm;
-    this.leftShoulderCapMesh = leftArmParts.shoulderCap;
     this.leftForearmMesh = leftArmParts.forearm;
+    this.leftHandMesh = leftArmParts.hand;
 
     this.buildOakBucklerMesh(mats);
     this.oakBucklerGroup.position.set(0.085, -0.14, 0.03);
@@ -385,8 +385,8 @@ export class WandererRig {
 
     const rightArmParts = this.buildArm(mats, this.rightShoulder, this.rightElbow, -1);
     this.rightUpperArmMesh = rightArmParts.upperArm;
-    this.rightShoulderCapMesh = rightArmParts.shoulderCap;
     this.rightForearmMesh = rightArmParts.forearm;
+    this.rightHandMesh = rightArmParts.hand;
 
     this.rightHandSocket.position.set(0, -0.26, 0.03);
     this.rightElbow.add(this.rightHandSocket);
@@ -758,35 +758,37 @@ export class WandererRig {
     elbow: THREE.Group,
     side: 1 | -1
   ) {
-    shoulder.position.set(side * 0.275, 0.39, 0);
+    shoulder.position.set(side * 0.255, 0.375, 0);
     this.spine.add(shoulder);
 
-    const shoulderCap = this.castMesh(new THREE.SphereGeometry(0.072, 10, 8), mats.skinTone);
-    shoulderCap.position.set(0, -0.005, 0);
-    shoulder.add(shoulderCap);
-
+    // Single seamless rounded-top capsule upper arm (zero pinched shoulder sphere seam!)
     const upperArm = this.castMesh(
-      new THREE.CylinderGeometry(0.068, 0.058, 0.27, 10),
+      new THREE.CapsuleGeometry(0.062, 0.18, 8, 12),
       mats.skinTone
     );
-    upperArm.position.y = -0.13;
+    upperArm.position.y = -0.125;
     shoulder.add(upperArm);
 
-    elbow.position.set(0, -0.26, 0);
+    elbow.position.set(0, -0.255, 0);
     shoulder.add(elbow);
 
     const forearm = this.castMesh(
-      new THREE.CylinderGeometry(0.062, 0.052, 0.24, 10),
+      new THREE.CylinderGeometry(0.06, 0.05, 0.235, 12),
       mats.skinTone
     );
-    forearm.position.y = -0.12;
+    forearm.position.y = -0.118;
     elbow.add(forearm);
 
-    const fist = this.castMesh(new THREE.BoxGeometry(0.08, 0.088, 0.092), mats.skinTone);
-    fist.position.set(0, -0.26, 0.01);
-    elbow.add(fist);
+    // Smoothly sculpted rounded hand (material swaps cleanly for gloves — zero box-vs-sphere clipping!)
+    const hand = this.castMesh(
+      new THREE.CapsuleGeometry(0.044, 0.032, 6, 10),
+      mats.skinTone
+    );
+    hand.scale.set(0.95, 1.0, 1.08);
+    hand.position.set(0, -0.258, 0.008);
+    elbow.add(hand);
 
-    return { upperArm, shoulderCap, forearm };
+    return { upperArm, forearm, hand };
   }
 
   private buildOakBucklerMesh(mats: PixelMaterialSet): void {
@@ -1025,14 +1027,14 @@ export class WandererRig {
         this.modelScaleGroup.scale.set(0.92, 0.895, 0.92);
         this.bareTorsoGroup.scale.set(0.89, 0.99, 0.88);
         this.headPivot.scale.set(1.06, 1.07, 1.05);
-        this.leftShoulder.position.set(0.268, 0.385, 0);
-        this.rightShoulder.position.set(-0.268, 0.385, 0);
+        this.leftShoulder.position.set(0.242, 0.37, 0);
+        this.rightShoulder.position.set(-0.242, 0.37, 0);
       } else {
         this.modelScaleGroup.scale.set(1, 1, 1);
         this.bareTorsoGroup.scale.set(1, 1, 1);
         this.headPivot.scale.set(1, 1, 1);
-        this.leftShoulder.position.set(0.295, 0.39, 0);
-        this.rightShoulder.position.set(-0.295, 0.39, 0);
+        this.leftShoulder.position.set(0.255, 0.375, 0);
+        this.rightShoulder.position.set(-0.255, 0.375, 0);
       }
     }
 
@@ -1075,12 +1077,14 @@ export class WandererRig {
     const upperMat = this.armorRigSet.getUpperArmMaterial(chestVis);
     this.leftUpperArmMesh.material = upperMat;
     this.rightUpperArmMesh.material = upperMat;
-    this.leftShoulderCapMesh.material = upperMat;
-    this.rightShoulderCapMesh.material = upperMat;
 
     const foreMat = this.armorRigSet.getForearmMaterial(glovesVis);
     this.leftForearmMesh.material = foreMat;
     this.rightForearmMesh.material = foreMat;
+
+    const handMat = this.armorRigSet.getHandMaterial(glovesVis);
+    this.leftHandMesh.material = handMat;
+    this.rightHandMesh.material = handMat;
 
     this.leftLowerThighMesh.material = thighMat;
     this.rightLowerThighMesh.material = thighMat;

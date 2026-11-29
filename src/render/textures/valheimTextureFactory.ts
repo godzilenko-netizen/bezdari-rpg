@@ -296,7 +296,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
   );
 
   const ironMaps = registerPainterlyMaps(
-    128,
+    256,
     1,
     1,
     (u, v) => {
@@ -320,7 +320,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
   );
 
   const bronzeMaps = registerPainterlyMaps(
-    128,
+    256,
     1,
     1,
     (u, v) => {
@@ -385,7 +385,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
   );
 
   const leatherMaps = registerPainterlyMaps(
-    128,
+    256,
     1,
     1,
     (u, v) => {
@@ -410,7 +410,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
   );
 
   const darkBootsMaps = registerPainterlyMaps(
-    128,
+    256,
     1,
     1,
     (u, v) => {
@@ -430,7 +430,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
   );
 
   const cloakMaps = registerPainterlyMaps(
-    128,
+    256,
     1,
     1,
     (u, v) => {
@@ -913,10 +913,10 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         flatShading: true,
       })
     ),
-    // === TIER 5 VALHEIM-GRADE PAINTERLY 128x128 MATERIALS (SMOOTH + BUMP + ROUGHNESS) ===
+    // === TIER 5 VALHEIM-GRADE PAINTERLY 256x256 MATERIALS (SMOOTH + BUMP + ROUGHNESS) ===
     t5RustyIron: (() => {
       const m = registerPainterlyMaps(
-        128,
+        256,
         1,
         1,
         (u, v) => {
@@ -957,7 +957,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
 
     t5WornBurlap: (() => {
       const m = registerPainterlyMaps(
-        128,
+        256,
         1,
         1,
         (u, v) => {
@@ -992,24 +992,24 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
 
     t5PatchedHide: (() => {
       const m = registerPainterlyMaps(
-        128,
+        256,
         1,
         1,
         (u, v) => {
           const fbm = tileFbm2D(u, v, 8, seed ^ 0xa03);
-          const pebble = tileNoise2D(u, v, 32, seed ^ 0xa31) - 0.5;
+          const pebble = tileNoise2D(u, v, 48, seed ^ 0xa31) - 0.5;
           const crease = Math.sin(v * Math.PI * 4 + fbm * 2.8) * 7;
-          // Soft curved leather seam line instead of harsh pixel cross
-          const seamCurve = Math.abs(v - (0.5 + Math.sin(u * Math.PI * 2) * 0.06));
-          const isSeam = seamCurve < 0.018;
-          const isStitch = seamCurve < 0.032 && Math.sin(u * Math.PI * 28) > 0.55;
-          const sideTint = v > 0.5 + Math.sin(u * Math.PI * 2) * 0.06 ? -7 : 5;
+          // Delicate subtle whip-stitched leather seam (fine close-up craft!)
+          const seamCurve = Math.abs(v - (0.5 + Math.sin(u * Math.PI * 2) * 0.05));
+          const isSeam = seamCurve < 0.008;
+          const isStitch = seamCurve < 0.015 && Math.sin(u * Math.PI * 44) > 0.68;
+          const sideTint = v > 0.5 + Math.sin(u * Math.PI * 2) * 0.05 ? -5 : 4;
           if (isStitch) {
-            return { r: 142, g: 132, b: 112, h: 218, rough: 0.9 };
+            return { r: 126, g: 116, b: 98, h: 204, rough: 0.9 };
           }
-          const seamDark = isSeam ? -24 : 0;
+          const seamDark = isSeam ? -18 : 0;
           return {
-            r: 102 + sideTint + (fbm - 0.5) * 24 + crease + pebble * 9 + seamDark,
+            r: 102 + sideTint + (fbm - 0.5) * 24 + crease + pebble * 10 + seamDark,
             g: 85 + sideTint * 0.85 + (fbm - 0.5) * 20 + crease * 0.85 + pebble * 8 + seamDark,
             b: 70 + sideTint * 0.72 + (fbm - 0.5) * 16 + crease * 0.7 + pebble * 6 + seamDark,
             h: clamp(135 + crease * 3.5 + pebble * 28 + (fbm - 0.5) * 40 + seamDark * 2.5, 25, 235),
@@ -1033,7 +1033,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
 
     t5AshCloth: (() => {
       const m = registerPainterlyMaps(
-        128,
+        256,
         1,
         1,
         (u, v) => {
@@ -1070,7 +1070,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     t5DullScale: (() => {
       // COMPLETELY REDESIGNED: Rounded overlapping teardrop/fish-scale dull iron plates over dark leather (ZERO bricks!)
       const m = registerPainterlyMaps(
-        128,
+        256,
         1,
         1,
         (u, v) => {
@@ -1151,7 +1151,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
 
     t5ChapelWool: (() => {
       const m = registerPainterlyMaps(
-        128,
+        256,
         1,
         1,
         (u, v) => {
@@ -1215,7 +1215,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
 
     t5LinenWrap: (() => {
       const m = registerPainterlyMaps(
-        128,
+        256,
         1,
         1,
         (u, v) => {
@@ -1247,7 +1247,7 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
 
     t5DarkLeather: (() => {
       const m = registerPainterlyMaps(
-        128,
+        256,
         1,
         1,
         (u, v) => {

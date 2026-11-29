@@ -20,13 +20,13 @@ const ALL_SHOTS = [
   { id: 'hero_tpose', group: 'hero', pose: 'tpose', shot: 'studio_07_hero_tpose', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false, "t4_str")' },
   { id: 'hero_bloody', group: 'hero', pose: 'idle', shot: 'studio_09_hero_bloody', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "idle", true, true, "t4_str")' },
   { id: 'hero_ragdoll', group: 'hero', pose: 'ragdoll', shot: 'studio_08_hero_ragdoll', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "ragdoll", true, true, "t4_str")' },
-  { id: 'armor_t4_str', group: 'armor', pose: 'tpose', shot: 'studio_10_armor_t4_str', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false, "t4_str")' },
-  { id: 'armor_t5_str', group: 'armor', pose: 'tpose', shot: 'studio_11_armor_t5_str', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false, "t5_str")' },
-  { id: 'armor_t5_dex', group: 'armor', pose: 'tpose', shot: 'studio_12_armor_t5_dex', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false, "t5_dex")' },
-  { id: 'armor_t5_int', group: 'armor', pose: 'tpose', shot: 'studio_13_armor_t5_int', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false, "t5_int")' },
-  { id: 'armor_t5_str_dex', group: 'armor', pose: 'tpose', shot: 'studio_14_armor_t5_str_dex', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false, "t5_str_dex")' },
-  { id: 'armor_t5_dex_int', group: 'armor', pose: 'tpose', shot: 'studio_15_armor_t5_dex_int', cmd: 'window.__BEZDARI_STUDIO__.setModel("leva_junior", "tpose", true, false, "t5_dex_int")' },
-  { id: 'armor_t5_str_int', group: 'armor', pose: 'tpose', shot: 'studio_16_armor_t5_str_int', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false, "t5_str_int")' },
+  { id: 'armor_t4_str', group: 'armor', pose: 'idle', shot: 'studio_10_armor_t4_str', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "idle", true, false, "t4_str")' },
+  { id: 'armor_t5_str', group: 'armor', pose: 'idle', shot: 'studio_11_armor_t5_str', cmd: 'window.__BEZDARI_STUDIO__.setModel("leva_junior", "idle", true, false, "t5_str")' },
+  { id: 'armor_t5_dex', group: 'armor', pose: 'idle', shot: 'studio_12_armor_t5_dex', cmd: 'window.__BEZDARI_STUDIO__.setModel("leva_junior", "idle", true, false, "t5_dex")' },
+  { id: 'armor_t5_int', group: 'armor', pose: 'idle', shot: 'studio_13_armor_t5_int', cmd: 'window.__BEZDARI_STUDIO__.setModel("leva_junior", "idle", true, false, "t5_int")' },
+  { id: 'armor_t5_str_dex', group: 'armor', pose: 'idle', shot: 'studio_14_armor_t5_str_dex', cmd: 'window.__BEZDARI_STUDIO__.setModel("leva_junior", "idle", true, false, "t5_str_dex")' },
+  { id: 'armor_t5_dex_int', group: 'armor', pose: 'idle', shot: 'studio_15_armor_t5_dex_int', cmd: 'window.__BEZDARI_STUDIO__.setModel("leva_junior", "idle", true, false, "t5_dex_int")' },
+  { id: 'armor_t5_str_int', group: 'armor', pose: 'idle', shot: 'studio_16_armor_t5_str_int', cmd: 'window.__BEZDARI_STUDIO__.setModel("leva_junior", "idle", true, false, "t5_str_int")' },
 ];
 
 const GROUP_ALIASES = {
