@@ -35,3 +35,7 @@
 
 ### 2.5. Build & Packaging Test
 - Сборка релизного бандла и исполняемого файла `BezdariRPG.exe`, проверка наличия исполняемого файла, зависимостей и ненулевого запуска процесса.
+
+### 2.6. LookDev Asset & Texture Inspection Studio (`npm run inspect:assets`)
+- Подробный регламент описан в [ASSET_INSPECTION_STUDIO.md](file:///c:/Users/ipala/Desktop/%D0%B8%D0%B3%D1%80%D0%B0%20%D0%B4%D0%BB%D1%8F%20%D1%81%D0%B5%D1%80%D0%B2%D0%B5%D1%80%D0%B0/docs/ASSET_INSPECTION_STUDIO.md).
+- При любом создании или изменении 3D-моделей, анимаций, рэгдолла смерти или пиксельных текстур обязателен прогон `npm run inspect:assets` на светлой нейтральной площадке (`?studio=1`, без блума/тумана/дизеринга, 4 ракурса + сетка `y = 0` + атлас текстур 1:1) с проверкой телеметрии `minExtremityY >= 0.03` на рэгдолле смерти.

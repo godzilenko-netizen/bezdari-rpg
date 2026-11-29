@@ -2,6 +2,7 @@ node_modules/
 dist/
 release/
 userdata/
+scratch_studio_captures/
 *.log
 .DS_Store
 Thumbs.db

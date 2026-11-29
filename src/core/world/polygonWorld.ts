@@ -63,7 +63,7 @@ export const CHARACTER_APPEARANCES: Record<CharacterAppearanceId, CharacterAppea
   },
 };
 
-export type InteractiveStationKind = 'chest' | 'craft' | 'generator' | 'mirror';
+export type InteractiveStationKind = 'chest' | 'craft' | 'generator' | 'mirror' | 'summon';
 
 export interface WorldStationNode {
   kind: InteractiveStationKind;
@@ -186,10 +186,27 @@ export interface CombatHitFeedback {
 }
 
 export type EnemyAiState = 'idle' | 'chase' | 'windup' | 'attack' | 'hitstun' | 'dead';
+export type EnemyKind = 'goblin' | 'skeleton_archer';
+
+export interface EnemyProjectile {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  angle: number;
+  damage: number;
+  level: number;
+  radius: number;
+  lifeSec: number;
+  maxLifeSec: number;
+}
 
 export interface EnemySimState {
   id: string;
-  kind: 'goblin';
+  kind: EnemyKind;
   name: string;
   subtitle: string;
   level: number;
@@ -411,9 +428,11 @@ export class PolygonWorld {
   public readonly craftingTable: WorldStationNode;
   public readonly itemGenerator: WorldStationNode;
   public readonly appearanceMirror: WorldStationNode;
+  public readonly summoningAltar: WorldStationNode;
 
   public readonly dummies: TrainingDummyState[] = [];
   public readonly enemies: EnemySimState[] = [];
+  public readonly projectiles: EnemyProjectile[] = [];
   public enemiesAggressive = true;
   public lastHitEnemyId: string | null = null;
   public lastHitEnemyTimer = 0;
@@ -422,6 +441,7 @@ export class PolygonWorld {
   private readonly fidgetRng: SeededRandom;
   private readonly combatRng: SeededRandom;
   private nextEnemySeq = 1;
+  private nextProjectileSeq = 1;
   private tickCounter = 0;
   private lastFidgetWasScratch = false;
   private hitstopTimer = 0;
@@ -474,6 +494,16 @@ export class PolygonWorld {
       x: 2.25,
       z: -2.15,
       rotationY: -0.48,
+      isOpen: false,
+    };
+
+    this.summoningAltar = {
+      kind: 'summon',
+      id: 'station_summoning_altar',
+      label: '☠ Алтарь Призыва [F]',
+      x: 3.15,
+      z: 3.65,
+      rotationY: -1.15,
       isOpen: false,
     };
 
@@ -611,6 +641,13 @@ export class PolygonWorld {
         x: this.appearanceMirror.x,
         z: this.appearanceMirror.z,
         radius: 0.52,
+      },
+      {
+        kind: 'circle',
+        id: 'summoning_altar_col',
+        x: this.summoningAltar.x,
+        z: this.summoningAltar.z,
+        radius: 0.68,
       }
     );
 
@@ -814,6 +851,8 @@ export class PolygonWorld {
         return { x: this.itemGenerator.x, z: this.itemGenerator.z };
       case 'mirror':
         return { x: this.appearanceMirror.x, z: this.appearanceMirror.z };
+      case 'summon':
+        return { x: this.summoningAltar.x, z: this.summoningAltar.z };
     }
   }
 
@@ -827,6 +866,8 @@ export class PolygonWorld {
         return this.itemGenerator.isOpen;
       case 'mirror':
         return this.appearanceMirror.isOpen;
+      case 'summon':
+        return this.summoningAltar.isOpen;
     }
   }
 
@@ -835,6 +876,7 @@ export class PolygonWorld {
     if (this.craftingTable.isOpen) return 'craft';
     if (this.itemGenerator.isOpen) return 'generator';
     if (this.appearanceMirror.isOpen) return 'mirror';
+    if (this.summoningAltar.isOpen) return 'summon';
     return null;
   }
 
@@ -844,6 +886,7 @@ export class PolygonWorld {
     this.craftingTable.isOpen = false;
     this.itemGenerator.isOpen = false;
     this.appearanceMirror.isOpen = false;
+    this.summoningAltar.isOpen = false;
     this.pendingStationApproach = null;
     return prev;
   }
@@ -854,6 +897,7 @@ export class PolygonWorld {
     else if (kind === 'craft') this.craftingTable.isOpen = true;
     else if (kind === 'generator') this.itemGenerator.isOpen = true;
     else if (kind === 'mirror') this.appearanceMirror.isOpen = true;
+    else if (kind === 'summon') this.summoningAltar.isOpen = true;
   }
 
   public requestInteractStation(kind: InteractiveStationKind): 'opened' | 'closed' | 'approaching' {
@@ -881,7 +925,7 @@ export class PolygonWorld {
       return { kind: openNow, result: 'closed' };
     }
 
-    const kinds: InteractiveStationKind[] = ['craft', 'generator', 'mirror', 'chest'];
+    const kinds: InteractiveStationKind[] = ['craft', 'generator', 'mirror', 'summon', 'chest'];
     let bestKind: InteractiveStationKind = 'craft';
     let bestDist = Infinity;
     for (const k of kinds) {
@@ -899,6 +943,7 @@ export class PolygonWorld {
       { kind: 'craft', hitR: 1.25 },
       { kind: 'generator', hitR: 1.1 },
       { kind: 'mirror', hitR: 1.15 },
+      { kind: 'summon', hitR: 1.2 },
       { kind: 'chest', hitR: 1.15 },
     ];
     for (const entry of kinds) {
@@ -981,19 +1026,18 @@ export class PolygonWorld {
 
   public clearEnemies(): void {
     this.enemies.length = 0;
+    this.projectiles.length = 0;
     this.lastHitEnemyId = null;
     this.lastHitEnemyTimer = 0;
   }
 
-  public spawnGoblin(level = this.inventory.getLevel()): EnemySimState {
-    const seq = this.nextEnemySeq++;
-    const lvl = clamp(Math.floor(level), 1, 100);
-    let spawnX = this.player.position.x + 4.5;
+  private findSafeMobSpawnPoint(minDist = 4.2, maxDist = 6.4): { x: number; z: number } {
+    let spawnX = this.player.position.x + minDist;
     let spawnZ = this.player.position.z - 2.0;
 
     for (let attempt = 0; attempt < 24; attempt++) {
       const ang = this.combatRng.range(0, Math.PI * 2);
-      const dist = this.combatRng.range(4.2, 6.2);
+      const dist = this.combatRng.range(minDist, maxDist);
       const cx = this.player.position.x + Math.cos(ang) * dist;
       const cz = this.player.position.z + Math.sin(ang) * dist;
       if (Math.hypot(cx, cz) > this.arenaRadius - 2.2) continue;
@@ -1021,6 +1065,13 @@ export class PolygonWorld {
         break;
       }
     }
+    return { x: spawnX, z: spawnZ };
+  }
+
+  public spawnGoblin(level = this.inventory.getLevel()): EnemySimState {
+    const seq = this.nextEnemySeq++;
+    const lvl = clamp(Math.floor(level), 1, 100);
+    const { x: spawnX, z: spawnZ } = this.findSafeMobSpawnPoint(4.2, 6.2);
 
     const maxHp = Math.round(45 + lvl * 14);
     const facingAngle = Math.atan2(
@@ -1077,6 +1128,75 @@ export class PolygonWorld {
     return list;
   }
 
+  public spawnSkeletonArcher(level = this.inventory.getLevel()): EnemySimState {
+    const seq = this.nextEnemySeq++;
+    const lvl = clamp(Math.floor(level), 1, 100);
+    const { x: spawnX, z: spawnZ } = this.findSafeMobSpawnPoint(5.2, 7.6);
+
+    const maxHp = Math.round(36 + lvl * 11);
+    const facingAngle = Math.atan2(
+      this.player.position.x - spawnX,
+      this.player.position.z - spawnZ
+    );
+
+    const archer: EnemySimState = {
+      id: `skeleton_archer_${seq}`,
+      kind: 'skeleton_archer',
+      name: 'Скелет-Лучник',
+      subtitle: 'Обычный • Дальний бой',
+      level: lvl,
+      x: spawnX,
+      z: spawnZ,
+      prevX: spawnX,
+      prevZ: spawnZ,
+      vx: 0,
+      vz: 0,
+      facingAngle,
+      radius: 0.42,
+      hp: maxHp,
+      maxHp,
+      armor: Math.round(8 + lvl * 3),
+      damage: Math.round(8 + lvl * 2),
+      attackRange: 7.8,
+      aggroRange: 11.5,
+      moveSpeed: 2.65,
+      aiState: 'idle',
+      stateTimer: 0,
+      windupDuration: 0.62,
+      attackDuration: 0.34,
+      attackImpactApplied: false,
+      attackCooldown: 0.55,
+      gaitPhase: this.combatRng.range(0, Math.PI * 2),
+      hitFlash: 0,
+      deathTimer: 0,
+      deathImpactAngle: 0,
+      deathImpulse: 4.1,
+      attackVariant: 0,
+      hasTargetFocus: false,
+      lookTargetX: this.player.position.x,
+      lookTargetZ: this.player.position.z,
+    };
+    this.enemies.push(archer);
+    return archer;
+  }
+
+  public spawnSkeletonArcherPack(count = 3, level = this.inventory.getLevel()): EnemySimState[] {
+    const list: EnemySimState[] = [];
+    for (let i = 0; i < count; i++) {
+      list.push(this.spawnSkeletonArcher(level));
+    }
+    return list;
+  }
+
+  public spawnMixedSquad(level = this.inventory.getLevel()): EnemySimState[] {
+    return [
+      this.spawnGoblin(level),
+      this.spawnGoblin(level),
+      this.spawnSkeletonArcher(level),
+      this.spawnSkeletonArcher(level),
+    ];
+  }
+
   public respawnPlayer(): void {
     const p = this.player;
     const sheet = this.computeLiveSheet();
@@ -1121,6 +1241,7 @@ export class PolygonWorld {
         this.resolveEnemyCollisions(e);
       }
     }
+    this.projectiles.length = 0;
     this.logger.info('Combat', 'PLAYER_RESPAWNED', 'Hero respawned at Sanctuary center');
   }
 
@@ -1596,22 +1717,68 @@ export class PolygonWorld {
 
       if (e.aiState === 'attack') {
         e.stateTimer += dt;
-        if (!e.attackImpactApplied && e.stateTimer >= e.attackDuration * 0.35) {
+        const hitFrame = e.kind === 'skeleton_archer' ? 0.25 : 0.35;
+        if (!e.attackImpactApplied && e.stateTimer >= e.attackDuration * hitFrame) {
           e.attackImpactApplied = true;
-          if (dist <= e.attackRange + p.radius + 0.35 && !isPlayerInvuln) {
+          if (e.kind === 'skeleton_archer') {
+            this.fireEnemyArrow(e, angleToPlayer);
+          } else if (dist <= e.attackRange + p.radius + 0.35 && !isPlayerInvuln) {
             this.resolveEnemyStrikeOnPlayer(e, sheet, feedback);
           }
         }
         if (e.stateTimer >= e.attackDuration) {
           e.aiState = 'idle';
           e.stateTimer = 0;
-          e.attackCooldown = 1.15;
+          e.attackCooldown = e.kind === 'skeleton_archer' ? 1.55 : 1.15;
         }
         continue;
       }
 
-      // Idle or Chase
-      if (dist <= e.attackRange && e.attackCooldown <= 0) {
+      // Idle, Chase or Archer Kiting
+      if (e.kind === 'skeleton_archer') {
+        if (dist <= e.attackRange && dist >= 2.2 && e.attackCooldown <= 0) {
+          e.aiState = 'windup';
+          e.stateTimer = 0;
+          e.attackVariant = this.combatRng.chance(0.7)
+            ? e.attackVariant === 0
+              ? 1
+              : 0
+            : e.attackVariant;
+          e.vx = 0;
+          e.vz = 0;
+        } else if (dist < 3.2 && dist <= e.aggroRange) {
+          // Archer kites backward while keeping eyes & bow facing the hero!
+          e.aiState = 'chase';
+          e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 8.5, dt);
+          const awayX = dist > 1e-4 ? -dx / dist : 0;
+          const awayZ = dist > 1e-4 ? -dz / dist : 0;
+          e.vx = damp(e.vx, awayX * e.moveSpeed * 0.82, 10, dt);
+          e.vz = damp(e.vz, awayZ * e.moveSpeed * 0.82, 10, dt);
+          e.x += e.vx * dt;
+          e.z += e.vz * dt;
+          this.resolveEnemyCollisions(e);
+          e.gaitPhase -= Math.hypot(e.vx, e.vz) * 4.4 * dt;
+        } else if (dist > e.attackRange * 0.88 && dist <= e.aggroRange) {
+          e.aiState = 'chase';
+          e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 7.2, dt);
+          const dirX = dist > 1e-4 ? dx / dist : 0;
+          const dirZ = dist > 1e-4 ? dz / dist : 0;
+          e.vx = damp(e.vx, dirX * e.moveSpeed, 10, dt);
+          e.vz = damp(e.vz, dirZ * e.moveSpeed, 10, dt);
+          e.x += e.vx * dt;
+          e.z += e.vz * dt;
+          this.resolveEnemyCollisions(e);
+          e.gaitPhase += Math.hypot(e.vx, e.vz) * 4.6 * dt;
+        } else {
+          e.aiState = 'idle';
+          if (canSeePlayer) {
+            e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 6.5, dt);
+          }
+          e.vx = damp(e.vx, 0, 12, dt);
+          e.vz = damp(e.vz, 0, 12, dt);
+          e.gaitPhase += dt * 2.0;
+        }
+      } else if (dist <= e.attackRange && e.attackCooldown <= 0) {
         e.aiState = 'windup';
         e.stateTimer = 0;
         e.attackVariant = this.combatRng.chance(0.7) ? (e.attackVariant === 0 ? 1 : 0) : e.attackVariant;
@@ -1662,6 +1829,89 @@ export class PolygonWorld {
         }
       }
     }
+
+    this.stepEnemyProjectiles(sheet, feedback, dt, isPlayerInvuln);
+  }
+
+  private fireEnemyArrow(e: EnemySimState, angle: number): void {
+    const speed = 11.8;
+    const vx = Math.sin(angle) * speed;
+    const vz = Math.cos(angle) * speed;
+    this.projectiles.push({
+      id: `arrow_${this.nextProjectileSeq++}`,
+      ownerId: e.id,
+      ownerName: e.name,
+      x: e.x + Math.sin(angle) * 0.65,
+      z: e.z + Math.cos(angle) * 0.65,
+      vx,
+      vz,
+      angle,
+      damage: e.damage,
+      level: e.level,
+      radius: 0.22,
+      lifeSec: 0,
+      maxLifeSec: 2.2,
+    });
+  }
+
+  private stepEnemyProjectiles(
+    sheet: ComputedManualSheet,
+    feedback: WorldStepFeedback,
+    dt: number,
+    isPlayerInvuln: boolean
+  ): void {
+    const p = this.player;
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const proj = this.projectiles[i]!;
+      proj.x += proj.vx * dt;
+      proj.z += proj.vz * dt;
+      proj.lifeSec += dt;
+
+      if (proj.lifeSec >= proj.maxLifeSec || Math.hypot(proj.x, proj.z) > this.arenaRadius - 0.5) {
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      // Stop arrow on pillars, stations & walls
+      let hitWall = false;
+      for (const col of this.colliders) {
+        if (col.kind === 'circle') {
+          if (Math.hypot(proj.x - col.x, proj.z - col.z) < col.radius + 0.14) {
+            hitWall = true;
+            break;
+          }
+        } else {
+          if (
+            Math.abs(proj.x - col.x) < col.halfWidth + 0.14 &&
+            Math.abs(proj.z - col.z) < col.halfDepth + 0.14
+          ) {
+            hitWall = true;
+            break;
+          }
+        }
+      }
+      if (hitWall) {
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      // Hit player check
+      if (
+        !p.isDead &&
+        !isPlayerInvuln &&
+        Math.hypot(proj.x - p.position.x, proj.z - p.position.z) <= p.radius + proj.radius
+      ) {
+        this.applyIncomingEnemyHit(
+          proj.ownerName,
+          proj.level,
+          proj.damage,
+          proj.angle,
+          sheet,
+          feedback
+        );
+        this.projectiles.splice(i, 1);
+      }
+    }
   }
 
   private resolveEnemyStrikeOnPlayer(
@@ -1669,9 +1919,21 @@ export class PolygonWorld {
     sheet: ComputedManualSheet,
     feedback: WorldStepFeedback
   ): void {
+    const impactAngle = Math.atan2(this.player.position.x - e.x, this.player.position.z - e.z);
+    this.applyIncomingEnemyHit(e.name, e.level, e.damage, impactAngle, sheet, feedback);
+  }
+
+  private applyIncomingEnemyHit(
+    attackerName: string,
+    attackerLevel: number,
+    baseDamage: number,
+    impactAngle: number,
+    sheet: ComputedManualSheet,
+    feedback: WorldStepFeedback
+  ): void {
     const p = this.player;
-    const goblinAccuracy = 100 + e.level * 12;
-    const eva = stepEvasionEntropy(p.evasionEntropy, goblinAccuracy, sheet.evasion);
+    const enemyAccuracy = 100 + attackerLevel * 12;
+    const eva = stepEvasionEntropy(p.evasionEntropy, enemyAccuracy, sheet.evasion);
     p.evasionEntropy = eva.nextEntropy;
     if (!eva.hit) {
       feedback.playerHitsTaken.push({
@@ -1686,7 +1948,7 @@ export class PolygonWorld {
       return;
     }
 
-    let dmg = e.damage * this.combatRng.range(0.88, 1.14);
+    let dmg = baseDamage * this.combatRng.range(0.88, 1.14);
     let blocked = false;
     if (sheet.blockChancePct > 0 && this.combatRng.chance(sheet.blockChancePct / 100)) {
       blocked = true;
@@ -1707,7 +1969,6 @@ export class PolygonWorld {
       p.hp = Math.max(0, p.hp - rem);
     }
 
-    const impactAngle = Math.atan2(p.position.x - e.x, p.position.z - e.z);
     let knockedDown = false;
     let killedPlayer = false;
 
@@ -1716,14 +1977,14 @@ export class PolygonWorld {
       p.hp = 0;
       p.energyShield = 0;
       p.deathTimer = 0;
-      p.killedByName = e.name;
+      p.killedByName = attackerName;
       p.deathImpactAngle = impactAngle;
       p.stunRemainingSec = 0;
       p.isSprinting = false;
       p.isAttacking = false;
       p.isDodging = false;
       killedPlayer = true;
-      this.logger.info('Combat', 'PLAYER_DIED', `Hero slain by ${e.name}`);
+      this.logger.info('Combat', 'PLAYER_DIED', `Hero slain by ${attackerName}`);
     } else if (p.isSprinting && finalDmg > 0) {
       // Any damage while sprinting triggers the 4.0s Sprint Knockdown with backward tumble slide & get-up!
       p.stunRemainingSec = 4.0;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import {
   computeArmorMitigationRatio,
   computeCooldownWithCdr,
@@ -10,6 +11,7 @@ import {
 } from '../../src/core/combat/arpgManualStats';
 import { sanitizeSettings } from '../../src/core/config/settings';
 import { ACTIVE_SKILLS_BY_CLASS } from '../../src/core/skills/activeSkillsAndSockets';
+import { enforceRagdollAboveGround } from '../../src/render/actors/ragdollGroundClamp';
 import { ArticulatedRagdoll } from '../../src/render/actors/ragdollPhysics';
 import { LEVA_MONK_SKILL_TREE } from '../../src/core/skills/classSkillTree';
 import { InventorySystem } from '../../src/core/inventory/inventorySystem';
@@ -461,5 +463,76 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
       goblin.z - world.player.position.z
     );
     expect(distAfterRespawn).toBeGreaterThanOrEqual(5.8);
+  });
+
+  it('spawns Skeleton Archers that shoot flying arrows, supports Summoning Altar [F], and clamps ragdoll limbs above y=0', () => {
+    const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
+
+    // 1. Summoning Altar station [F] interaction
+    world.player.position.x = world.summoningAltar.x - 1.2;
+    world.player.position.z = world.summoningAltar.z;
+    expect(world.requestInteractStation('summon')).toBe('opened');
+    expect(world.getActiveOpenStation()).toBe('summon');
+    expect(world.requestInteractStation('summon')).toBe('closed');
+
+    // 2. Skeleton Archer spawns, aims, and fires an EnemyProjectile arrow!
+    world.player.position.x = 0;
+    world.player.position.z = 3.2;
+    const archer = world.spawnSkeletonArcher(1);
+    expect(archer.kind).toBe('skeleton_archer');
+    expect(archer.name).toBe('Скелет-Лучник');
+    archer.x = 0;
+    archer.z = -2.2; // 5.4m away -> inside bow range (3.6..7.8m)
+    archer.attackCooldown = 0;
+
+    let arrowFired = false;
+    for (let i = 0; i < 80; i++) {
+      world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+      if (world.projectiles.length > 0) {
+        arrowFired = true;
+        break;
+      }
+    }
+    expect(arrowFired).toBe(true);
+    expect(world.projectiles[0]!.ownerName).toBe('Скелет-Лучник');
+
+    // Let arrow fly into 1-HP player -> kills hero with killer name "Скелет-Лучник"
+    world.player.hp = 1;
+    world.player.energyShield = 0;
+    let arrowKilled = false;
+    for (let i = 0; i < 90; i++) {
+      const res = world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+      if (res.playerHitsTaken.some((h) => h.killedPlayer)) {
+        arrowKilled = true;
+        break;
+      }
+    }
+    expect(arrowKilled).toBe(true);
+    expect(world.player.killedByName).toBe('Скелет-Лучник');
+
+    // 3. Verify enforceRagdollAboveGround lifts sunken hand/limb strictly above y = 0!
+    const root = new THREE.Group();
+    const pivot = new THREE.Group();
+    pivot.position.set(0, 0.15, 0);
+    const shoulder = new THREE.Group();
+    const elbow = new THREE.Group();
+    elbow.position.set(0, -0.3, 0);
+    const elbowM = new THREE.Object3D();
+    const handM = new THREE.Object3D();
+    handM.position.set(0, -0.35, 0); // starts deep underground at y = -0.50!
+    elbow.add(elbowM, handM);
+    shoulder.add(elbow);
+    pivot.add(shoulder);
+    root.add(pivot);
+
+    const minY = enforceRagdollAboveGround(
+      root,
+      pivot,
+      1,
+      [elbowM, handM],
+      [{ shoulder, elbow, handMarker: handM, elbowMarker: elbowM }],
+      0.035
+    );
+    expect(minY).toBeGreaterThanOrEqual(0.034);
   });
 });

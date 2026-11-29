@@ -218,6 +218,10 @@ export class GameUiController {
   private genBagDeleteListEl!: HTMLElement;
   private mirrorDrawerEl!: HTMLElement;
   private mirrorCardsWrapEl!: HTMLElement;
+  private summonDrawerEl!: HTMLElement;
+  private summonCountEl!: HTMLElement;
+  private summonLevelValEl!: HTMLElement;
+  private summonLevelInputEl!: HTMLInputElement;
 
   private inventoryDrawerEl!: HTMLElement;
   private paperdollStageEl!: HTMLElement;
@@ -598,17 +602,6 @@ export class GameUiController {
             </div>
           </div>
 
-          <div class="settings-section-title">Монстры (Тест боя)</div>
-          <div style="display: flex; gap: 6px; margin-bottom: 6px;">
-            <button id="btn-spawn-goblin" class="small-btn primary" style="flex: 1; font-size: 11px;">+ Гоблин</button>
-            <button id="btn-spawn-goblin-pack" class="small-btn" style="flex: 1; font-size: 11px;">+ Отряд (3)</button>
-            <button id="btn-clear-enemies" class="small-btn" style="font-size: 11px;">Убрать</button>
-          </div>
-          <label style="display:flex;align-items:center;gap:7px;margin-bottom:6px;font-size:12px;color:#d6c6ae;cursor:pointer;">
-            <input id="chk-enemies-aggro" type="checkbox" checked />
-            Агрессивный ИИ гоблинов
-          </label>
-
           <div class="settings-section-title">Проверка Эмоций и Экипировки</div>
           <div style="display: flex; gap: 6px; margin-bottom: 6px;">
             <button id="btn-fidget-butt" class="small-btn" style="flex: 1; font-size: 11px;">Почесаться</button>
@@ -804,6 +797,52 @@ export class GameUiController {
               Открыть Характеристики [C] и покрутить 3D-модель
             </button>
           </div>
+        </aside>
+
+        <!-- STATION 4: SUMMONING ALTAR («АЛТАРЬ ПРИЗЫВА [F]») -->
+        <aside id="poe-summon-drawer" class="poe-station-drawer hidden">
+          <div class="inv-header">
+            <span class="inv-title">☠ Алтарь Призыва</span>
+            <button id="btn-summon-close" class="small-btn" style="padding: 4px 10px;">✕</button>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding:8px 10px;background:rgba(18,14,18,0.85);border:1px solid rgba(190,64,74,0.45);border-radius:4px;">
+            <span style="font-size:12px;color:#d6c6ae;">Призывайте противников для испытания боя и билдов.</span>
+            <span id="summon-active-count" style="font-size:12px;font-weight:700;color:#fc8181;white-space:nowrap;margin-left:8px;">На арене: 0</span>
+          </div>
+
+          <div class="setting-row" style="margin-bottom:10px;">
+            <label>Уровень монстров</label>
+            <div class="setting-control">
+              <input id="summon-level-range" type="range" min="1" max="20" step="1" value="1" />
+              <span id="summon-level-val" class="setting-val">Ур. 1</span>
+            </div>
+          </div>
+
+          <div class="settings-section-title">Пещерный Гоблин (Ближний бой)</div>
+          <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <button id="btn-summon-goblin-1" class="small-btn primary" style="flex:1;">+ 1 Гоблин</button>
+            <button id="btn-summon-goblin-3" class="small-btn" style="flex:1;">+ Отряд (3)</button>
+          </div>
+
+          <div class="settings-section-title">Скелет-Лучник (Дальний бой • Стрелы)</div>
+          <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <button id="btn-summon-archer-1" class="small-btn primary" style="flex:1;">+ 1 Лучник</button>
+            <button id="btn-summon-archer-3" class="small-btn" style="flex:1;">+ Отряд (3)</button>
+          </div>
+
+          <div class="settings-section-title">Боевые Волны</div>
+          <button id="btn-summon-mixed" class="small-btn primary" style="width:100%;margin-bottom:10px;">
+            ⚔ Призвать Смешанный Отряд (2 Гоблина + 2 Лучника)
+          </button>
+
+          <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:13px;color:#e6dac8;cursor:pointer;">
+            <input id="chk-summon-aggro" type="checkbox" checked />
+            Агрессивный ИИ монстров
+          </label>
+
+          <button id="btn-summon-clear" class="small-btn" style="width:100%;border-color:rgba(229,62,62,0.55);color:#feb2b2;">
+            Изгнать всех монстров с арены
+          </button>
         </aside>
 
         <!-- RIGHT MONUMENTAL POE 2 INVENTORY PANEL [I] (12x5 * 48px = 576px GRID) -->
@@ -1207,6 +1246,10 @@ export class GameUiController {
     this.genBagDeleteListEl = this.q('#gen-bag-delete-list');
     this.mirrorDrawerEl = this.q('#poe-mirror-drawer');
     this.mirrorCardsWrapEl = this.q('#mirror-cards-wrap');
+    this.summonDrawerEl = this.q('#poe-summon-drawer');
+    this.summonCountEl = this.q('#summon-active-count');
+    this.summonLevelValEl = this.q('#summon-level-val');
+    this.summonLevelInputEl = this.q<HTMLInputElement>('#summon-level-range');
 
     this.inventoryDrawerEl = this.q('#poe-inventory');
     this.paperdollStageEl = this.q('#paperdoll-stage');
@@ -3803,22 +3846,59 @@ export class GameUiController {
       emit();
     });
 
-    this.q('#btn-spawn-goblin').addEventListener('click', () => {
-      this.callbacks.onUiSound(true);
-      this.world.spawnGoblin();
+    const getSummonLevel = (): number => Math.max(1, Number(this.summonLevelInputEl.value) || 1);
+    const refreshSummonCount = (): void => {
+      const alive = this.world.enemies.filter((e) => e.aiState !== 'dead').length;
+      this.summonCountEl.textContent = `На арене: ${alive}`;
+    };
+
+    this.summonLevelInputEl.addEventListener('input', () => {
+      this.summonLevelValEl.textContent = `Ур. ${getSummonLevel()}`;
     });
 
-    this.q('#btn-spawn-goblin-pack').addEventListener('click', () => {
-      this.callbacks.onUiSound(true);
-      this.world.spawnGoblinPack(3);
+    this.q('#btn-summon-close').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.world.closeAllStations();
+      this.syncVisibility();
     });
 
-    this.q('#btn-clear-enemies').addEventListener('click', () => {
+    this.q('#btn-summon-goblin-1').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnGoblin(getSummonLevel());
+      refreshSummonCount();
+    });
+
+    this.q('#btn-summon-goblin-3').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnGoblinPack(3, getSummonLevel());
+      refreshSummonCount();
+    });
+
+    this.q('#btn-summon-archer-1').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnSkeletonArcher(getSummonLevel());
+      refreshSummonCount();
+    });
+
+    this.q('#btn-summon-archer-3').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnSkeletonArcherPack(3, getSummonLevel());
+      refreshSummonCount();
+    });
+
+    this.q('#btn-summon-mixed').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnMixedSquad(getSummonLevel());
+      refreshSummonCount();
+    });
+
+    this.q('#btn-summon-clear').addEventListener('click', () => {
       this.callbacks.onUiSound();
       this.world.clearEnemies();
+      refreshSummonCount();
     });
 
-    this.q<HTMLInputElement>('#chk-enemies-aggro').addEventListener('change', (e) => {
+    this.q<HTMLInputElement>('#chk-summon-aggro').addEventListener('change', (e) => {
       this.world.setEnemiesAggressive((e.target as HTMLInputElement).checked);
     });
 
@@ -4018,6 +4098,13 @@ export class GameUiController {
             : '🪞 Зеркало: Лёва младший / Облик [F]',
       },
       {
+        kind: 'summon',
+        x: this.world.summoningAltar.x,
+        y: 2.18,
+        z: this.world.summoningAltar.z,
+        text: this.world.summoningAltar.label,
+      },
+      {
         kind: 'chest',
         x: this.world.chest.x,
         y: 1.18,
@@ -4205,6 +4292,14 @@ export class GameUiController {
       'hidden',
       state !== 'TEST_POLYGON' || openSt !== 'mirror'
     );
+    this.summonDrawerEl.classList.toggle(
+      'hidden',
+      state !== 'TEST_POLYGON' || openSt !== 'summon'
+    );
+    if (openSt === 'summon') {
+      const alive = this.world.enemies.filter((e) => e.aiState !== 'dead').length;
+      this.summonCountEl.textContent = `На арене: ${alive}`;
+    }
     this.inspectorEl.classList.toggle(
       'hidden',
       state !== 'TEST_POLYGON' ||
@@ -4288,7 +4383,7 @@ export class GameUiController {
     this.q('#insp-hud-scale-val').textContent = `${Math.round(h.hudScale * 100)}%`;
     this.q<HTMLInputElement>('#insp-azimuth').value = String(g.cameraAzimuthDeg);
     this.q('#insp-azimuth-val').textContent = `${Math.round(g.cameraAzimuthDeg)}°`;
-    this.q<HTMLInputElement>('#chk-enemies-aggro').checked = this.world.enemiesAggressive;
+    this.q<HTMLInputElement>('#chk-summon-aggro').checked = this.world.enemiesAggressive;
   }
 
   public updateDiagnostics(fps: number): void {

@@ -51,6 +51,7 @@ export class SanctuaryEnvironment {
   private readonly chestGlowLight: THREE.PointLight;
   private readonly craftCrystalsOrbit = new THREE.Group();
   private readonly generatorGearRing = new THREE.Group();
+  private readonly summonTotemOrbit = new THREE.Group();
   private readonly mirrorSurfaceMesh!: THREE.Mesh;
   private readonly dummyNodes = new Map<string, DummyVisualNode>();
 
@@ -106,6 +107,9 @@ export class SanctuaryEnvironment {
 
     // 2D. Interactive Mirror of Incarnations (Wanderer <-> Leva Jr)
     this.mirrorSurfaceMesh = this.buildAppearanceMirror();
+
+    // 2E. Interactive Summoning Altar («Алтарь Призыва»)
+    this.buildSummoningAltar();
 
     // 3. Three Straw Training Dummies
     for (const d of world.dummies) {
@@ -403,6 +407,88 @@ export class SanctuaryEnvironment {
     holder.add(step1, step2, pillarL, pillarR, crestArch, backing, glass, mirrorLight);
     this.group.add(holder);
     return glass;
+  }
+
+  /**
+   * 3D Dark-Fantasy Summoning Altar («Алтарь Призыва») for spawning test mobs in the Sanctuary.
+   */
+  private buildSummoningAltar(): void {
+    const altar = this.world.summoningAltar;
+    const holder = new THREE.Group();
+    holder.position.set(altar.x, 0, altar.z);
+    holder.rotation.y = altar.rotationY;
+
+    // Crimson-violet glowing summoning rune circle on flagstones
+    const runeMat = new THREE.MeshBasicMaterial({
+      color: '#d9384a',
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(0.76, 0.9, 24), runeMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.y = 0.022;
+    const innerRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.54, 16), runeMat);
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.y = 0.024;
+
+    // Stepped obsidian-stone ritual pedestal
+    const baseStep = this.shadowMesh(
+      new THREE.CylinderGeometry(0.62, 0.72, 0.22, 8),
+      this.mats.carvedStone
+    );
+    baseStep.position.y = 0.11;
+    const altarPillar = this.shadowMesh(
+      new THREE.CylinderGeometry(0.32, 0.44, 0.88, 7),
+      this.mats.carvedStone
+    );
+    altarPillar.position.y = 0.66;
+    const ironCrown = this.shadowMesh(
+      new THREE.CylinderGeometry(0.46, 0.34, 0.16, 8),
+      this.mats.hammeredIron
+    );
+    ironCrown.position.y = 1.14;
+
+    // 4 Iron Corner Spikes around the crown
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const spike = this.shadowMesh(new THREE.ConeGeometry(0.06, 0.34, 4), this.mats.hammeredIron);
+      spike.position.set(Math.cos(a) * 0.38, 1.34, Math.sin(a) * 0.38);
+      spike.rotation.z = -Math.cos(a) * 0.22;
+      spike.rotation.x = Math.sin(a) * 0.22;
+      holder.add(spike);
+    }
+
+    // Floating rotating bone-skull & crimson soul-crystal totem above altar
+    this.summonTotemOrbit.position.set(0, 1.62, 0);
+    const skullCore = this.shadowMesh(new THREE.DodecahedronGeometry(0.18, 0), this.mats.agedBone);
+    skullCore.scale.set(0.95, 1.08, 1.02);
+    const skullRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.32, 0.024, 6, 16),
+      new THREE.MeshBasicMaterial({ color: '#f56565' })
+    );
+    skullRing.rotation.x = Math.PI * 0.35;
+    const eyeGlowMat = new THREE.MeshBasicMaterial({ color: '#ff4d6d' });
+    const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.035, 0.03), eyeGlowMat);
+    eyeL.position.set(-0.06, 0.03, 0.16);
+    const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.035, 0.03), eyeGlowMat);
+    eyeR.position.set(0.06, 0.03, 0.16);
+    this.summonTotemOrbit.add(skullCore, skullRing, eyeL, eyeR);
+
+    const altarLight = new THREE.PointLight('#e53e3e', 2.2, 6.8, 1.7);
+    altarLight.position.set(0, 1.75, 0);
+
+    holder.add(
+      outerRing,
+      innerRing,
+      baseStep,
+      altarPillar,
+      ironCrown,
+      this.summonTotemOrbit,
+      altarLight
+    );
+    this.group.add(holder);
   }
 
   private buildTrainingDummy(id: string, x: number, z: number, rotY: number): void {
@@ -816,6 +902,9 @@ export class SanctuaryEnvironment {
 
     this.generatorGearRing.rotation.y -= dt * 1.1;
     this.generatorGearRing.rotation.x = Math.sin(this.clock * 1.6) * 0.32;
+
+    this.summonTotemOrbit.rotation.y += dt * 1.15;
+    this.summonTotemOrbit.position.y = 1.62 + Math.sin(this.clock * 2.6) * 0.07;
 
     this.mats.mirrorGlass.emissiveIntensity = 0.55 + Math.sin(this.clock * 2.8) * 0.18;
     void this.mirrorSurfaceMesh;

@@ -6,6 +6,7 @@ import { AppStateMachine } from './core/state/appStateMachine';
 import { InteractiveStationKind, PolygonWorld } from './core/world/polygonWorld';
 import { DesktopBridge } from './platform/desktopBridge';
 import { ProceduralSoundscape } from './render/audio/soundscape';
+import { mountAssetInspectionStudio } from './render/debug/assetInspectionStudio';
 import { WorldRenderer } from './render/pipeline/worldRenderer';
 import { GameUiController } from './ui/gameUi';
 import './ui/styles.css';
@@ -86,6 +87,11 @@ class BezdariGameApplication {
     const uiContainer = document.getElementById('ui-root');
     if (!renderContainer || !uiContainer) {
       throw new Error('Fatal: Missing root mount containers in index.html');
+    }
+
+    if (new URLSearchParams(window.location.search).get('studio') === '1') {
+      mountAssetInspectionStudio(renderContainer, uiContainer);
+      return;
     }
 
     this.renderer = new WorldRenderer(renderContainer, this.world, this.settings);

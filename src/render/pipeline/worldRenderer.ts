@@ -6,9 +6,17 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { GameSettings, LightingPresetId } from '../../core/config/settings';
 import { Vec2, clamp, damp } from '../../core/math/vec2';
-import { InterpolatedPlayerView, PolygonWorld } from '../../core/world/polygonWorld';
+import { EnemySimState, InterpolatedPlayerView, PolygonWorld } from '../../core/world/polygonWorld';
 import { GoblinRig } from '../actors/goblinRig';
+import { SkeletonArcherRig } from '../actors/skeletonArcherRig';
 import { WandererRig } from '../actors/wandererRig';
+
+interface EnemyRigLike {
+  readonly root: THREE.Group;
+  readonly pickHitbox: THREE.Mesh;
+  update(enemy: EnemySimState, dt: number, isHovered: boolean, highlightEnabled: boolean): void;
+  dispose(): void;
+}
 import { SanctuaryEnvironment } from '../environment/sanctuaryScene';
 import { PixelMaterialSet, createValheimMaterialLibrary } from '../textures/valheimTextureFactory';
 
@@ -145,7 +153,19 @@ export class WorldRenderer {
   public environment: SanctuaryEnvironment;
   private heroRig: WandererRig;
   private world: PolygonWorld;
-  private readonly enemyRigs = new Map<string, GoblinRig>();
+  private readonly enemyRigs = new Map<string, EnemyRigLike>();
+  private readonly projectileMeshes = new Map<string, THREE.Group>();
+  private readonly arrowShaftGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.82, 5);
+  private readonly arrowHeadGeo = new THREE.ConeGeometry(0.032, 0.13, 4);
+  private readonly arrowFletchGeo = new THREE.BoxGeometry(0.068, 0.018, 0.12);
+  private readonly arrowFletchMat = new THREE.MeshBasicMaterial({ color: '#e53e3e' });
+  private readonly arrowTrailMat = new THREE.MeshBasicMaterial({
+    color: '#9bf2ff',
+    transparent: true,
+    opacity: 0.45,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
 
   private readonly camTarget = new THREE.Vector3(0, 0.9, 3.6);
   private menuOrbitAngle = 0.65;
@@ -371,6 +391,7 @@ export class WorldRenderer {
 
     this.heroRig.update(playerView, dt, torchMult);
     this.syncAndAnimateEnemies(dt, hoveredEnemyId);
+    this.syncProjectiles();
     this.environment.update(
       dt,
       torchMult,
@@ -428,7 +449,10 @@ export class WorldRenderer {
       activeIds.add(enemy.id);
       let rig = this.enemyRigs.get(enemy.id);
       if (!rig) {
-        rig = new GoblinRig(enemy.id, this.materials);
+        rig =
+          enemy.kind === 'skeleton_archer'
+            ? new SkeletonArcherRig(enemy.id, this.materials)
+            : new GoblinRig(enemy.id, this.materials);
         this.enemyRigs.set(enemy.id, rig);
         this.scene.add(rig.root);
       }
@@ -440,6 +464,43 @@ export class WorldRenderer {
         this.scene.remove(rig.root);
         rig.dispose();
         this.enemyRigs.delete(id);
+      }
+    }
+  }
+
+  private createArrowMesh(): THREE.Group {
+    const g = new THREE.Group();
+    const shaft = new THREE.Mesh(this.arrowShaftGeo, this.materials.roughTimber);
+    shaft.rotation.x = Math.PI * 0.5;
+    const head = new THREE.Mesh(this.arrowHeadGeo, this.materials.hammeredIron);
+    head.rotation.x = Math.PI * 0.5;
+    head.position.z = 0.46;
+    const fletch = new THREE.Mesh(this.arrowFletchGeo, this.arrowFletchMat);
+    fletch.position.z = -0.36;
+    const trail = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 0.55), this.arrowTrailMat);
+    trail.position.z = -0.58;
+    g.add(shaft, head, fletch, trail);
+    return g;
+  }
+
+  private syncProjectiles(): void {
+    const activeIds = new Set<string>();
+    for (const proj of this.world.projectiles) {
+      activeIds.add(proj.id);
+      let mesh = this.projectileMeshes.get(proj.id);
+      if (!mesh) {
+        mesh = this.createArrowMesh();
+        this.projectileMeshes.set(proj.id, mesh);
+        this.scene.add(mesh);
+      }
+      mesh.position.set(proj.x, 1.08, proj.z);
+      mesh.rotation.y = proj.angle;
+    }
+
+    for (const [id, mesh] of this.projectileMeshes.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(mesh);
+        this.projectileMeshes.delete(id);
       }
     }
   }

@@ -11,6 +11,7 @@
     "test": "vitest run",
     "build:web": "tsc --noEmit && vite build",
     "build:exe": "npm run build:web && node scripts/package-exe.mjs",
+    "inspect:assets": "node scripts/inspect-assets.mjs",
     "verify": "npm run typecheck && npm run test && npm run build:exe"
   },
   "dependencies": {

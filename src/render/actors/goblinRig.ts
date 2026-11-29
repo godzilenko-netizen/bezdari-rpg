@@ -3,6 +3,7 @@ import { clamp } from '../../core/math/vec2';
 import { EnemySimState } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 import { computeMobHeadLookAt } from './headTracking';
+import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
 import { ArticulatedRagdoll } from './ragdollPhysics';
 
 /**
@@ -35,6 +36,8 @@ export class GoblinRig {
   private readonly kneeR = new THREE.Group();
 
   private readonly soleMarkers: THREE.Object3D[] = [];
+  private readonly ragdollMarkers: THREE.Object3D[] = [];
+  private readonly ragdollArms: RagdollClampArm[] = [];
   private readonly tmpWorldPos = new THREE.Vector3();
 
   private readonly targetRing: THREE.Mesh;
@@ -182,7 +185,8 @@ export class GoblinRig {
 
     // Articulated Left Arm (-X side -> NEGATIVE rotation.z swings OUTWARD!)
     // + Spiked Scrap-Iron Pauldron + Forearm Scrap Buckler + Pale Claws
-    this.armL.position.set(-0.265, 0.37, 0.02);
+    this.armL.position.set(-0.225, 0.37, 0.02);
+    const shoulderBallL = addShadowMesh(new THREE.DodecahedronGeometry(0.068, 0), skinMat);
     const pauldron = addShadowMesh(new THREE.DodecahedronGeometry(0.12, 0), bladeMat);
     pauldron.scale.set(1.15, 0.78, 1.05);
     pauldron.position.set(-0.02, 0.03, 0);
@@ -191,7 +195,7 @@ export class GoblinRig {
     pSpike.rotation.z = 0.65;
     const upperArmL = addShadowMesh(new THREE.CylinderGeometry(0.062, 0.052, 0.26, 6), skinMat);
     upperArmL.position.y = -0.125;
-    this.armL.add(pauldron, pSpike, upperArmL);
+    this.armL.add(shoulderBallL, pauldron, pSpike, upperArmL);
 
     this.elbowL.position.set(0, -0.25, 0);
     const forearmL = addShadowMesh(new THREE.CylinderGeometry(0.054, 0.046, 0.25, 6), skinMat);
@@ -215,10 +219,11 @@ export class GoblinRig {
     this.spine.add(this.armL);
 
     // Articulated Right Arm (+X side -> POSITIVE rotation.z swings OUTWARD!) + Curved Notched Cleaver
-    this.armR.position.set(0.265, 0.37, 0.02);
+    this.armR.position.set(0.225, 0.37, 0.02);
+    const shoulderBallR = addShadowMesh(new THREE.DodecahedronGeometry(0.068, 0), skinMat);
     const upperArmR = addShadowMesh(new THREE.CylinderGeometry(0.062, 0.052, 0.26, 6), skinMat);
     upperArmR.position.y = -0.125;
-    this.armR.add(upperArmR);
+    this.armR.add(shoulderBallR, upperArmR);
 
     this.elbowR.position.set(0, -0.25, 0);
     const forearmR = addShadowMesh(new THREE.CylinderGeometry(0.054, 0.046, 0.25, 6), skinMat);
@@ -284,6 +289,71 @@ export class GoblinRig {
     this.pelvis.add(this.legR);
 
     this.soleMarkers.push(soleLHeel, soleLToe, soleRHeel, soleRToe);
+
+    // Full-body ragdoll extremity markers so NO hand/elbow/head/foot clips below y = 0 on death
+    const pelvisMarker = new THREE.Object3D();
+    this.pelvis.add(pelvisMarker);
+    const headTopMarker = new THREE.Object3D();
+    headTopMarker.position.set(0, 0.18, 0);
+    this.headGroup.add(headTopMarker);
+    const elbowLMarker = new THREE.Object3D();
+    this.elbowL.add(elbowLMarker);
+    const handLMarker = new THREE.Object3D();
+    handLMarker.position.set(0, -0.28, 0);
+    this.elbowL.add(handLMarker);
+    const elbowRMarker = new THREE.Object3D();
+    this.elbowR.add(elbowRMarker);
+    const handRMarker = new THREE.Object3D();
+    handRMarker.position.set(0, -0.28, 0);
+    this.elbowR.add(handRMarker);
+
+    this.ragdollMarkers.push(
+      pelvisMarker,
+      headTopMarker,
+      elbowLMarker,
+      handLMarker,
+      elbowRMarker,
+      handRMarker,
+      ...this.soleMarkers
+    );
+    this.ragdollArms.push(
+      { shoulder: this.armL, elbow: this.elbowL, handMarker: handLMarker, elbowMarker: elbowLMarker },
+      { shoulder: this.armR, elbow: this.elbowR, handMarker: handRMarker, elbowMarker: elbowRMarker }
+    );
+  }
+
+  public getMinExtremityWorldY(): number {
+    this.root.updateMatrixWorld(true);
+    let minY = Infinity;
+    for (const m of this.ragdollMarkers) {
+      m.getWorldPosition(this.tmpWorldPos);
+      if (this.tmpWorldPos.y < minY) minY = this.tmpWorldPos.y;
+    }
+    return minY;
+  }
+
+  public setTPose(): void {
+    this.ragdoll.reset();
+    this.root.position.set(0, 0, 0);
+    this.root.rotation.set(0, 0, 0);
+    this.targetRing.visible = false;
+    this.bodyPivot.position.set(0, 0, 0);
+    this.bodyPivot.rotation.set(0, 0, 0);
+    this.pelvis.position.set(0, 0.625, 0);
+    this.spine.rotation.set(0, 0, 0);
+    this.headGroup.rotation.set(0, 0, 0);
+    this.earL.rotation.set(0, 0, 0);
+    this.earR.rotation.set(0, 0, 0);
+    // armL is -X -> -PI/2 is horizontally outward left; armR is +X -> +PI/2 is horizontally outward right
+    this.armL.rotation.set(0, 0, -Math.PI * 0.48);
+    this.elbowL.rotation.set(0, 0, 0);
+    this.armR.rotation.set(0, 0, Math.PI * 0.48);
+    this.elbowR.rotation.set(0, 0, 0);
+    this.legL.rotation.set(0, 0, 0);
+    this.kneeL.rotation.set(0, 0, 0);
+    this.legR.rotation.set(0, 0, 0);
+    this.kneeR.rotation.set(0, 0, 0);
+    this.clampFeetToGround();
   }
 
   private clampFeetToGround(): void {
@@ -382,11 +452,11 @@ export class GoblinRig {
           }
         );
       }
-      this.ragdoll.step(dt, 0.18);
+      this.ragdoll.step(dt, 0.2);
       const r = this.ragdoll;
       const sink = enemy.deathTimer > 3.7 ? clamp((enemy.deathTimer - 3.7) / 0.8, 0, 1) * 0.6 : 0;
 
-      this.bodyPivot.position.set(r.x, r.y - sink, r.z);
+      this.bodyPivot.position.set(r.x, r.y, r.z);
       this.bodyPivot.rotation.set(r.rotX, r.rotY, r.rotZ);
       this.pelvis.position.set(0, 0, 0);
       this.spine.rotation.set(r.joints.spine.rx, 0, r.joints.spine.rz);
@@ -399,6 +469,19 @@ export class GoblinRig {
       this.kneeL.rotation.set(r.joints.kneeL.rx, 0, r.joints.kneeL.rz);
       this.legR.rotation.set(r.joints.legR.rx, 0, r.joints.legR.rz);
       this.kneeR.rotation.set(r.joints.kneeR.rx, 0, r.joints.kneeR.rz);
+
+      // Guarantee NO hand/elbow/head/foot clips below y = 0 BEFORE post-3.7s despawn sink!
+      enforceRagdollAboveGround(
+        this.root,
+        this.bodyPivot,
+        1,
+        this.ragdollMarkers,
+        this.ragdollArms,
+        0.038
+      );
+      if (sink > 0) {
+        this.bodyPivot.position.y -= sink;
+      }
       this.eyeMat.emissiveIntensity = Math.max(0, 1.5 - enemy.deathTimer * 2.5);
       return;
     }

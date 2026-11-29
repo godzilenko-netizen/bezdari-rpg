@@ -33,6 +33,15 @@ export interface PixelMaterialSet {
   emberGlow: THREE.MeshStandardMaterial;
   goblinSkin: THREE.MeshStandardMaterial;
   goblinRags: THREE.MeshStandardMaterial;
+  agedBone: THREE.MeshStandardMaterial;
+  skeletonCloak: THREE.MeshStandardMaterial;
+  quiverLeather: THREE.MeshStandardMaterial;
+  getInspectableTextures: () => Array<{
+    key: string;
+    label: string;
+    map: THREE.DataTexture | null;
+    colorHex: string;
+  }>;
   dispose: () => void;
 }
 
@@ -657,6 +666,102 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         flatShading: true,
       })
     ),
+    agedBone: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          1,
+          1,
+          (x, y, rng) => {
+            const n = rng.range(-11, 10);
+            const crack = ((x * 7 + y * 13) % 29) === 0 ? -36 : 0;
+            const marrow = y % 11 === 0 && x % 5 === 0 ? -16 : 0;
+            return {
+              r: 206 + n + crack + marrow,
+              g: 196 + n + crack + marrow,
+              b: 174 + n * 0.9 + crack + marrow,
+              h: 165 + n * 2 + crack,
+            };
+          },
+          0x939
+        ).albedo,
+        roughness: 0.78,
+        metalness: 0.04,
+        flatShading: true,
+      })
+    ),
+    skeletonCloak: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          1,
+          1,
+          (x, y, rng) => {
+            const n = rng.range(-9, 9);
+            const weave = (x + y) % 4 === 0 ? -10 : 4;
+            return {
+              r: 42 + n + weave,
+              g: 46 + n + weave,
+              b: 60 + n + weave,
+              h: 115 + n * 2,
+            };
+          },
+          0x949
+        ).albedo,
+        roughness: 0.93,
+        metalness: 0.04,
+        flatShading: true,
+      })
+    ),
+    quiverLeather: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          1,
+          1,
+          (x, y, rng) => {
+            const n = rng.range(-10, 10);
+            const seam = x % 8 === 0 || y % 12 === 0 ? -18 : 0;
+            return {
+              r: 92 + n + seam,
+              g: 56 + n * 0.8 + seam,
+              b: 34 + n * 0.6 + seam,
+              h: 140 + n * 2,
+            };
+          },
+          0x959
+        ).albedo,
+        roughness: 0.84,
+        metalness: 0.06,
+        flatShading: true,
+      })
+    ),
+    getInspectableTextures() {
+      const entries: Array<[string, string, THREE.MeshStandardMaterial]> = [
+        ['stoneFloor', 'Каменные плиты', this.stoneFloor],
+        ['carvedStone', 'Резной камень', this.carvedStone],
+        ['hammeredIron', 'Кованое железо', this.hammeredIron],
+        ['agedBronze', 'Старая бронза', this.agedBronze],
+        ['roughTimber', 'Дерево / Лук', this.roughTimber],
+        ['quiltedLeather', 'Стёганая броня', this.quiltedLeather],
+        ['darkBootsLeather', 'Тёмная кожа', this.darkBootsLeather],
+        ['cloakFabric', 'Плащ героя', this.cloakFabric],
+        ['skinTone', 'Кожа героя', this.skinTone],
+        ['levaFace', 'Лицо Лёвы (48×48)', this.levaFace],
+        ['monkDarkShorts', 'Шорты со Шреком', this.monkDarkShorts],
+        ['goblinSkin', 'Кожа Гоблина', this.goblinSkin],
+        ['goblinRags', 'Лохмотья Гоблина', this.goblinRags],
+        ['agedBone', 'Древняя Кость', this.agedBone],
+        ['skeletonCloak', 'Капюшон Скелета', this.skeletonCloak],
+        ['quiverLeather', 'Колчан (Кожа)', this.quiverLeather],
+      ];
+      return entries.map(([key, label, mat]) => ({
+        key,
+        label,
+        map: mat.map instanceof THREE.DataTexture ? mat.map : null,
+        colorHex: '#' + mat.color.getHexString(),
+      }));
+    },
     dispose: () => {
       texturesToDispose.forEach((t) => t.dispose());
       materialsToDispose.forEach((m) => m.dispose());
