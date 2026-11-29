@@ -26,6 +26,7 @@
    - **Быстрый точечный прогон в процессе моделирования** (занимает пару секунд, рендерит только нужную модель/позу):
      - `npm run inspect:assets -- --only goblin`
      - `npm run inspect:assets -- --only goblin --pose tpose`
+     - `npm run inspect:assets -- --only armor` — все 6 сетов брони Тира 5 + резервный `STR T4` (можно и по одному: `--only armor_t5_str`, `--only armor_t5_dex_int`, и т.д.).
      - `npm run inspect:assets -- --only hero,textures`
      - `npm run inspect:assets -- --list` — список всех групп и кадров.
    - Скрипт сохраняет серию контрастных **6-ракурсных снимков (сетка 3×2)** — `Front`, `Left Profile Y=0`, `Right Profile Y=0`, `Back`, `Close-Up Torso/Head` и `3/4 Hero` — а также атлас текстур 1:1 в папку `scratch_studio_captures/` и выводит JSON-телеметрию `minExtremityY`.

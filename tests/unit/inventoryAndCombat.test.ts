@@ -16,6 +16,11 @@ import { enforceRagdollAboveGround } from '../../src/render/actors/ragdollGround
 import { ArticulatedRagdoll } from '../../src/render/actors/ragdollPhysics';
 import { LEVA_MONK_SKILL_TREE } from '../../src/core/skills/classSkillTree';
 import { InventorySystem } from '../../src/core/inventory/inventorySystem';
+import {
+  ARMOR_BASE_CATALOG,
+  ArmorBaseArchetypeId,
+  ArmorVisualSlot,
+} from '../../src/core/items/itemDefinitions';
 import { DiagnosticLogger } from '../../src/core/logging/logger';
 import { PolygonWorld } from '../../src/core/world/polygonWorld';
 
@@ -590,5 +595,78 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
       expect(Number.isFinite(posAttr.getZ(i))).toBe(true);
     }
     strapGeo.dispose();
+  });
+
+  it('provides all 24 Tier 5 bases (6 archetypes x 4 visual slots), reserves STR T4 at iLvl 17+, hides belt visually, and supports per-slot mix-and-match', () => {
+    const t5Bases = ARMOR_BASE_CATALOG.filter((e) => e.tier === 5);
+    const t4Bases = ARMOR_BASE_CATALOG.filter((e) => e.tier === 4);
+    expect(t5Bases).toHaveLength(24);
+    expect(t4Bases).toHaveLength(4);
+
+    const inv = new InventorySystem();
+    const archetypes: ArmorBaseArchetypeId[] = [
+      'str_armor',
+      'dex_evasion',
+      'int_es',
+      'str_dex_hybrid',
+      'dex_int_monk',
+      'str_int_hybrid',
+    ];
+    const slots: ArmorVisualSlot[] = ['helm', 'chest', 'gloves', 'boots'];
+    const seenVisualIds = new Set<string>();
+
+    for (const arch of archetypes) {
+      for (const slot of slots) {
+        inv.clearBackpack();
+        const gen = inv.generateTestItem(slot, 5, 'normal', false, arch);
+        expect(gen.ok).toBe(true);
+        const def = gen.item!.def;
+        expect(def.armorTier).toBe(5);
+        expect(def.visualArmorId).toMatch(/^t5_/);
+        expect(def.name.length).toBeGreaterThan(4);
+        expect(def.flavorText.length).toBeGreaterThan(10);
+        seenVisualIds.add(def.visualArmorId!);
+
+        // Verify hybrid defense headers
+        if (arch === 'str_dex_hybrid') {
+          expect(def.defenseHeader?.baseArmor).toBeGreaterThan(0);
+          expect(def.defenseHeader?.baseEvasion).toBeGreaterThan(0);
+        } else if (arch === 'str_int_hybrid') {
+          expect(def.defenseHeader?.baseArmor).toBeGreaterThan(0);
+          expect(def.defenseHeader?.baseEnergyShield).toBeGreaterThan(0);
+        }
+      }
+    }
+    expect(seenVisualIds.size).toBe(6);
+
+    // Reserved STR T4 set at iLvl 20
+    inv.clearBackpack();
+    const t4Chest = inv.generateTestItem('chest', 20, 'normal', false, 'str_armor');
+    expect(t4Chest.item?.def.armorTier).toBe(4);
+    expect(t4Chest.item?.def.visualArmorId).toBe('t4_str');
+
+    // Belt has no visual lantern & never activates belt visuals
+    inv.clearBackpack();
+    const beltGen = inv.generateTestItem('belt', 5, 'normal', false);
+    expect(beltGen.ok).toBe(true);
+    inv.equipFromBag(beltGen.item!.instanceId);
+    expect(inv.getVisualEquipment().hasBeltLantern).toBe(false);
+    expect(inv.getVisualEquipment().hasChest).toBe(false);
+
+    // Mix-and-match across all 4 visual slots
+    inv.clearBackpack();
+    const h = inv.generateTestItem('helm', 5, 'normal', false, 'int_es').item!;
+    const c = inv.generateTestItem('chest', 5, 'normal', false, 'str_armor').item!;
+    const g = inv.generateTestItem('gloves', 5, 'normal', false, 'dex_evasion').item!;
+    const b = inv.generateTestItem('boots', 20, 'normal', false, 'str_armor').item!;
+    inv.equipFromBag(h.instanceId);
+    inv.equipFromBag(c.instanceId);
+    inv.equipFromBag(g.instanceId);
+    inv.equipFromBag(b.instanceId);
+    const vis = inv.getVisualEquipment();
+    expect(vis.helmVisual).toBe('t5_int');
+    expect(vis.chestVisual).toBe('t5_str');
+    expect(vis.glovesVisual).toBe('t5_dex');
+    expect(vis.bootsVisual).toBe('t4_str');
   });
 });

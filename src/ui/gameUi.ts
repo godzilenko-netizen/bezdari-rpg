@@ -759,12 +759,14 @@ export class GameUiController {
 
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <span style="font-size:12.5px;color:#cbbba2;">Тип защиты брони:</span>
-              <div id="gen-arch-group" class="segmented-group" style="margin:0;flex:1;max-width:430px;">
+              <div id="gen-arch-group" class="segmented-group" style="margin:0;flex:1;max-width:460px;flex-wrap:wrap;">
                 <button data-gen-arch="auto" class="seg-btn active">Авто</button>
                 <button data-gen-arch="str_armor" class="seg-btn">Броня</button>
                 <button data-gen-arch="dex_evasion" class="seg-btn">Уворот</button>
                 <button data-gen-arch="int_es" class="seg-btn">ЭЩ</button>
+                <button data-gen-arch="str_dex_hybrid" class="seg-btn">Бр+Ув</button>
                 <button data-gen-arch="dex_int_monk" class="seg-btn" style="color:#7dd3fc;">Укл+ЭЩ</button>
+                <button data-gen-arch="str_int_hybrid" class="seg-btn">Бр+ЭЩ</button>
               </div>
             </div>
 

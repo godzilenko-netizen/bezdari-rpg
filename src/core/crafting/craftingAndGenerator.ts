@@ -2,12 +2,15 @@ import { EquipmentStatBonuses, ResistanceType } from '../combat/arpgManualStats'
 import {
   AffixSlotKind,
   ArmorBaseArchetypeId,
+  ArmorVisualId,
+  ArmorVisualSlot,
   EquipmentSlotId,
   ItemAffixDisplay,
   ItemAudioMaterial,
   ItemDefenseHeaderStats,
   ItemDefinition,
   ItemRarity,
+  resolveArmorBaseTemplate,
 } from '../items/itemDefinitions';
 import { SeededRandom } from '../math/random';
 import { clamp } from '../math/vec2';
@@ -106,6 +109,9 @@ export interface CraftableItemMeta {
   presetId: string;
   baseSlot: EquipmentSlotId;
   armorArchetype?: ArmorBaseArchetypeId;
+  visualArmorId?: ArmorVisualId;
+  armorTier?: 1 | 2 | 3 | 4 | 5;
+  customFlavorText?: string;
   visualWeaponKind?: 'sword' | 'quarterstaff';
   baseTypeLine: string;
   baseName: string;
@@ -1023,13 +1029,13 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
   {
     id: 'belt',
     slot: 'belt',
-    buttonLabel: '🏮 Пояс-фонарь',
-    baseName: 'Ремень с Фонарём',
+    buttonLabel: '🪢 Пояс',
+    baseName: 'Потёртый кожаный ремень',
     typeLine: 'Пояс',
-    iconGlyph: '🏮',
+    iconGlyph: '🪢',
     gridWidth: 2,
     gridHeight: 1,
-    audioMaterial: 'lantern_chain',
+    audioMaterial: 'leather',
   },
   {
     id: 'amulet',
@@ -1143,21 +1149,22 @@ function pickWeightedAffix(
     if (existingModGroups.has(a.modGroup)) return false;
 
     if (meta.armorArchetype) {
-      if (a.modGroup === 'flat_armor' && meta.armorArchetype !== 'str_armor') return false;
-      if (
-        a.modGroup === 'flat_evasion' &&
-        meta.armorArchetype !== 'dex_evasion' &&
-        meta.armorArchetype !== 'dex_int_monk'
-      ) {
-        return false;
-      }
-      if (
-        a.modGroup === 'flat_es' &&
-        meta.armorArchetype !== 'int_es' &&
-        meta.armorArchetype !== 'dex_int_monk'
-      ) {
-        return false;
-      }
+      const hasAr =
+        meta.armorArchetype === 'str_armor' ||
+        meta.armorArchetype === 'str_dex_hybrid' ||
+        meta.armorArchetype === 'str_int_hybrid';
+      const hasEv =
+        meta.armorArchetype === 'dex_evasion' ||
+        meta.armorArchetype === 'str_dex_hybrid' ||
+        meta.armorArchetype === 'dex_int_monk';
+      const hasEs =
+        meta.armorArchetype === 'int_es' ||
+        meta.armorArchetype === 'dex_int_monk' ||
+        meta.armorArchetype === 'str_int_hybrid';
+
+      if (a.modGroup === 'flat_armor' && !hasAr) return false;
+      if (a.modGroup === 'flat_evasion' && !hasEv) return false;
+      if (a.modGroup === 'flat_es' && !hasEs) return false;
     }
     return true;
   });
@@ -1323,6 +1330,8 @@ export function buildDefinitionFromCraftMeta(
     audioMaterial: meta.audioMaterial,
     iconGlyph: meta.iconGlyph,
     visualWeaponKind: meta.visualWeaponKind,
+    visualArmorId: meta.visualArmorId,
+    armorTier: meta.armorTier,
     reqStr: meta.reqStr,
     reqDex: meta.reqDex,
     reqInt: meta.reqInt,
@@ -1342,6 +1351,7 @@ export function buildDefinitionFromCraftMeta(
       }
     },
     flavorText: (() => {
+      if (meta.customFlavorText) return meta.customFlavorText;
       if (meta.baseSlot === 'cosmeticCloak') {
         return 'Потёртый походный плащ, защищающий плечи от сырого ветра руин.';
       }
@@ -1416,20 +1426,35 @@ export function generateProceduralItem(
     str_armor: 'Броня',
     dex_evasion: 'Уклонение',
     int_es: 'Энерг. щит',
+    str_dex_hybrid: 'Броня / Уклонение',
     dex_int_monk: 'Уклонение / ЭЩ',
+    str_int_hybrid: 'Броня / ЭЩ',
   };
+
+  const isVisualArmorSlot =
+    slot === 'helm' || slot === 'chest' || slot === 'gloves' || slot === 'boots';
+  const armorBase = isVisualArmorSlot
+    ? resolveArmorBaseTemplate(slot as ArmorVisualSlot, armorArchetype, ilvl)
+    : null;
 
   const meta: CraftableItemMeta = {
     presetId: preset.id,
     baseSlot: slot,
     armorArchetype: isArmorOrShield ? armorArchetype : undefined,
+    visualArmorId: armorBase?.visualArmorId,
+    armorTier: armorBase?.tier,
+    customFlavorText: armorBase?.flavorText,
     visualWeaponKind: preset.visualWeaponKind,
-    baseTypeLine: isArmorOrShield ? `${preset.typeLine} (${archLabels[armorArchetype]})` : preset.typeLine,
-    baseName: preset.baseName,
-    iconGlyph: preset.iconGlyph,
+    baseTypeLine: armorBase
+      ? armorBase.typeLine
+      : isArmorOrShield
+        ? `${preset.typeLine} (${archLabels[armorArchetype]})`
+        : preset.typeLine,
+    baseName: armorBase ? armorBase.baseName : preset.baseName,
+    iconGlyph: armorBase ? armorBase.iconGlyph : preset.iconGlyph,
     gridWidth: preset.gridWidth,
     gridHeight: preset.gridHeight,
-    audioMaterial: preset.audioMaterial,
+    audioMaterial: armorBase ? armorBase.audioMaterial : preset.audioMaterial,
     itemLevel: ilvl,
     rolledAffixes: [],
   };
@@ -1450,6 +1475,16 @@ export function generateProceduralItem(
     } else if (armorArchetype === 'int_es') {
       meta.baseEnergyShield = rawEs;
       meta.reqInt = reqVal;
+    } else if (armorArchetype === 'str_dex_hybrid') {
+      meta.baseArmor = Math.max(8, Math.round(rawAr * 0.62));
+      meta.baseEvasion = Math.max(8, Math.round(rawEv * 0.62));
+      meta.reqStr = Math.max(6, Math.round(reqVal * 0.75));
+      meta.reqDex = Math.max(6, Math.round(reqVal * 0.75));
+    } else if (armorArchetype === 'str_int_hybrid') {
+      meta.baseArmor = Math.max(8, Math.round(rawAr * 0.62));
+      meta.baseEnergyShield = Math.max(5, Math.round(rawEs * 0.62));
+      meta.reqStr = Math.max(6, Math.round(reqVal * 0.75));
+      meta.reqInt = Math.max(6, Math.round(reqVal * 0.75));
     } else {
       // Monk Hybrid DEX/INT: Evasion + Energy Shield!
       meta.baseEvasion = Math.max(8, Math.round(rawEv * 0.62));
@@ -1498,12 +1533,13 @@ export function generateProceduralItem(
       };
     }
   } else if (slot === 'belt') {
+    const beltHp = clamp(10 + Math.floor(ilvl * 0.2), 10, 26);
     meta.implicitAffix = {
-      modGroup: 'implicit_lantern',
-      label: 'Озаряет тьму и разгоняет живой туман вокруг героя',
-      rangeLabel: 'Фонарь',
+      modGroup: 'implicit_belt_hp',
+      label: `+${beltHp} к максимуму Здоровья (Встроенное)`,
+      rangeLabel: '10–26',
       apply: (b) => {
-        b.grantsLightRadius = true;
+        b.flatHp += beltHp;
       },
     };
   } else if (slot === 'amulet') {

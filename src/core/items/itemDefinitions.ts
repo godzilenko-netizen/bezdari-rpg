@@ -23,7 +23,383 @@ export type EquipmentSlotId =
 
 export type ItemRarity = 'normal' | 'magic' | 'rare' | 'unique';
 
-export type ArmorBaseArchetypeId = 'str_armor' | 'dex_evasion' | 'int_es' | 'dex_int_monk';
+export type ArmorBaseArchetypeId =
+  | 'str_armor'
+  | 'dex_evasion'
+  | 'int_es'
+  | 'str_dex_hybrid'
+  | 'dex_int_monk'
+  | 'str_int_hybrid';
+
+export type ArmorVisualSlot = 'helm' | 'chest' | 'gloves' | 'boots';
+
+export type ArmorVisualId =
+  | 'none'
+  | 't5_str'
+  | 't5_dex'
+  | 't5_int'
+  | 't5_str_dex'
+  | 't5_dex_int'
+  | 't5_str_int'
+  | 't4_str';
+
+export interface ArmorBaseCatalogEntry {
+  tier: 4 | 5;
+  archetype: ArmorBaseArchetypeId;
+  slot: ArmorVisualSlot;
+  visualArmorId: Exclude<ArmorVisualId, 'none'>;
+  baseName: string;
+  typeLine: string;
+  iconGlyph: string;
+  audioMaterial: ItemAudioMaterial;
+  flavorText: string;
+}
+
+/**
+ * Canonical Base Armor Catalog:
+ * - Tier 5 (Act 1: Dark Forest -> Undead Village -> Border Fort): 6 archetypes x 4 visual slots = 24 humble, worn, muted bases
+ * - Tier 4 STR (Reserved Garrison Set): 4 forged-iron & quilted-leather bases
+ */
+export const ARMOR_BASE_CATALOG: readonly ArmorBaseCatalogEntry[] = [
+  // === TIER 5: STR (Чистая Броня — Сельский ополченец) ===
+  {
+    tier: 5,
+    archetype: 'str_armor',
+    slot: 'helm',
+    visualArmorId: 't5_str',
+    baseName: 'Помятый железный колпак',
+    typeLine: 'Шлем (Броня)',
+    iconGlyph: '🪖',
+    audioMaterial: 'iron',
+    flavorText: 'Криво выкованная сельская мисюрка со следами ржавчины и старой вмятиной на темени.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_armor',
+    slot: 'chest',
+    visualArmorId: 't5_str',
+    baseName: 'Клёпаный жилет ополченца',
+    typeLine: 'Нагрудник (Броня)',
+    iconGlyph: '🛡',
+    audioMaterial: 'iron',
+    flavorText: 'Грубая дерюга с приклёпанными побитыми пластинами — всё, что нашли в кузнице перед налётом нежити.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_armor',
+    slot: 'gloves',
+    visualArmorId: 't5_str',
+    baseName: 'Грубые клёпаные рукавицы',
+    typeLine: 'Перчатки (Броня)',
+    iconGlyph: '🧤',
+    audioMaterial: 'iron',
+    flavorText: 'Толстая выцветшая кожа и полоса ржавого железа на костяшках.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_armor',
+    slot: 'boots',
+    visualArmorId: 't5_str',
+    baseName: 'Подбитые сапоги лесоруба',
+    typeLine: 'Сапоги (Броня)',
+    iconGlyph: '🥾',
+    audioMaterial: 'iron',
+    flavorText: 'Тяжёлые грязно-серые сапоги с железным мыском, не боящиеся лесной грязи и костей под ногами.',
+  },
+
+  // === TIER 5: DEX (Чистый Уворот — Лесной охотник / браконьер) ===
+  {
+    tier: 5,
+    archetype: 'dex_evasion',
+    slot: 'helm',
+    visualArmorId: 't5_dex',
+    baseName: 'Потёртый кожаный чепец',
+    typeLine: 'Шлем (Уклонение)',
+    iconGlyph: '🧢',
+    audioMaterial: 'leather',
+    flavorText: 'Мягкая сшитая внахлёст шапка лесного охотника, выцветшая от дождей и дыма.',
+  },
+  {
+    tier: 5,
+    archetype: 'dex_evasion',
+    slot: 'chest',
+    visualArmorId: 't5_dex',
+    baseName: 'Латаная куртка охотника',
+    typeLine: 'Нагрудник (Уклонение)',
+    iconGlyph: '🦺',
+    audioMaterial: 'leather',
+    flavorText: 'Узкая безрукавка из дублёных шкур, стянутая пеньковым шнуром — не сковывает шаг в чаще.',
+  },
+  {
+    tier: 5,
+    archetype: 'dex_evasion',
+    slot: 'gloves',
+    visualArmorId: 't5_dex',
+    baseName: 'Охотничьи обмотки',
+    typeLine: 'Перчатки (Уклонение)',
+    iconGlyph: '🧤',
+    audioMaterial: 'leather',
+    flavorText: 'Потёртые кожаные щитки на запястьях и обмотка без пальцев для верного хвата.',
+  },
+  {
+    tier: 5,
+    archetype: 'dex_evasion',
+    slot: 'boots',
+    visualArmorId: 't5_dex',
+    baseName: 'Мягкие поршни следопыта',
+    typeLine: 'Сапоги (Уклонение)',
+    iconGlyph: '🥾',
+    audioMaterial: 'leather',
+    flavorText: 'Низкие кожаные поршни с верёвочной обмоткой голени для бесшумного бега по хвое.',
+  },
+
+  // === TIER 5: INT (Чистый ЭЩ — Беглый сельский книжник / послушник) ===
+  {
+    tier: 5,
+    archetype: 'int_es',
+    slot: 'helm',
+    visualArmorId: 't5_int',
+    baseName: 'Драный суконный капюшон',
+    typeLine: 'Шлем (Энерг. щит)',
+    iconGlyph: '🧥',
+    audioMaterial: 'cloth',
+    flavorText: 'Пыльно-серый капюшон из грубого сукна с обтрёпанным краем.',
+  },
+  {
+    tier: 5,
+    archetype: 'int_es',
+    slot: 'chest',
+    visualArmorId: 't5_int',
+    baseName: 'Поношенная ряса из дерюги',
+    typeLine: 'Нагрудник (Энерг. щит)',
+    iconGlyph: '👘',
+    audioMaterial: 'cloth',
+    flavorText: 'Простая домотканая ряса пепельного цвета, подвязанная пеньковой верёвкой.',
+  },
+  {
+    tier: 5,
+    archetype: 'int_es',
+    slot: 'gloves',
+    visualArmorId: 't5_int',
+    baseName: 'Тряпичные обмотки послушника',
+    typeLine: 'Перчатки (Энерг. щит)',
+    iconGlyph: '🧤',
+    audioMaterial: 'cloth',
+    flavorText: 'Вылинявшие льняные бинты, которыми перевязывают озябшие кисти переписчики.',
+  },
+  {
+    tier: 5,
+    archetype: 'int_es',
+    slot: 'boots',
+    visualArmorId: 't5_int',
+    baseName: 'Стоптанные башмаки странника',
+    typeLine: 'Сапоги (Энерг. щит)',
+    iconGlyph: '👞',
+    audioMaterial: 'cloth',
+    flavorText: 'Тонкие матерчатые башмаки со стёртой подошвой и серыми онучами.',
+  },
+
+  // === TIER 5: STR/DEX (Броня + Уворот — Сторож заставы / дозорный села) ===
+  {
+    tier: 5,
+    archetype: 'str_dex_hybrid',
+    slot: 'helm',
+    visualArmorId: 't5_str_dex',
+    baseName: 'Кожаная шапка с железным ободом',
+    typeLine: 'Шлем (Броня / Уклонение)',
+    iconGlyph: '🪖',
+    audioMaterial: 'iron',
+    flavorText: 'Сшитая кожаная шапка, стянутая крест-накрест тусклыми железными полосами заставы.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_dex_hybrid',
+    slot: 'chest',
+    visualArmorId: 't5_str_dex',
+    baseName: 'Стёганый камзол с чешуёй',
+    typeLine: 'Нагрудник (Броня / Уклонение)',
+    iconGlyph: '🥋',
+    audioMaterial: 'leather',
+    flavorText: 'Потёртый камзол дозорного с нашитыми рядами мелкой тусклой чешуи на груди.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_dex_hybrid',
+    slot: 'gloves',
+    visualArmorId: 't5_str_dex',
+    baseName: 'Наручи дозорного',
+    typeLine: 'Перчатки (Броня / Уклонение)',
+    iconGlyph: '🧤',
+    audioMaterial: 'leather',
+    flavorText: 'Жёсткие кожаные наручи с узкой железной шиной вдоль предплечья.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_dex_hybrid',
+    slot: 'boots',
+    visualArmorId: 't5_str_dex',
+    baseName: 'Походные сапоги сторожа',
+    typeLine: 'Сапоги (Броня / Уклонение)',
+    iconGlyph: '🥾',
+    audioMaterial: 'leather',
+    flavorText: 'Крепкие сапоги лесного дозора с простой железной накладкой на голень.',
+  },
+
+  // === TIER 5: DEX/INT (Уворот + ЭЩ — Лесной отшельник / бродячий монах) ===
+  {
+    tier: 5,
+    archetype: 'dex_int_monk',
+    slot: 'helm',
+    visualArmorId: 't5_dex_int',
+    baseName: 'Выцветший капюшон с повязкой',
+    typeLine: 'Шлем (Уклонение / ЭЩ)',
+    iconGlyph: '🧣',
+    audioMaterial: 'cloth',
+    flavorText: 'Серая налобная повязка с узким воротом-капюшоном — ничего лишнего для ясного взора.',
+  },
+  {
+    tier: 5,
+    archetype: 'dex_int_monk',
+    slot: 'chest',
+    visualArmorId: 't5_dex_int',
+    baseName: 'Латаная туника скитальца',
+    typeLine: 'Нагрудник (Уклонение / ЭЩ)',
+    iconGlyph: '🥋',
+    audioMaterial: 'cloth',
+    flavorText: 'Запашная туника из выцветшего серого льна с одной кожаной накладкой на левом плече.',
+  },
+  {
+    tier: 5,
+    archetype: 'dex_int_monk',
+    slot: 'gloves',
+    visualArmorId: 't5_dex_int',
+    baseName: 'Боевые бинты скитальца',
+    typeLine: 'Перчатки (Уклонение / ЭЩ)',
+    iconGlyph: '🧤',
+    audioMaterial: 'cloth',
+    flavorText: 'Туго намотанные серые бинты, сберегающие суставы при серии ударов.',
+  },
+  {
+    tier: 5,
+    archetype: 'dex_int_monk',
+    slot: 'boots',
+    visualArmorId: 't5_dex_int',
+    baseName: 'Обмотанные сандалии путника',
+    typeLine: 'Сапоги (Уклонение / ЭЩ)',
+    iconGlyph: '🥾',
+    audioMaterial: 'cloth',
+    flavorText: 'Плоские кожаные колодки со спиральными суконными обмотками до колена.',
+  },
+
+  // === TIER 5: STR/INT (Броня + ЭЩ — Привратник сельской часовни) ===
+  {
+    tier: 5,
+    archetype: 'str_int_hybrid',
+    slot: 'helm',
+    visualArmorId: 't5_str_int',
+    baseName: 'Суконный чепец с железным обручем',
+    typeLine: 'Шлем (Броня / ЭЩ)',
+    iconGlyph: '🪖',
+    audioMaterial: 'iron',
+    flavorText: 'Плотный тёмно-серый чепец часовни, стянутый кованым тусклым обручем.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_int_hybrid',
+    slot: 'chest',
+    visualArmorId: 't5_str_int',
+    baseName: 'Суконный кафтан с ржавой пластиной',
+    typeLine: 'Нагрудник (Броня / ЭЩ)',
+    iconGlyph: '🧥',
+    audioMaterial: 'iron',
+    flavorText: 'Пепельный шерстяной кафтан, поверх которого пристёгнут побитый железный нагрудник.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_int_hybrid',
+    slot: 'gloves',
+    visualArmorId: 't5_str_int',
+    baseName: 'Рукавицы привратника',
+    typeLine: 'Перчатки (Броня / ЭЩ)',
+    iconGlyph: '🧤',
+    audioMaterial: 'iron',
+    flavorText: 'Толстые суконные рукавицы с угловатой тусклой пластиной поверх кисти.',
+  },
+  {
+    tier: 5,
+    archetype: 'str_int_hybrid',
+    slot: 'boots',
+    visualArmorId: 't5_str_int',
+    baseName: 'Окованные полусапоги привратника',
+    typeLine: 'Сапоги (Броня / ЭЩ)',
+    iconGlyph: '🥾',
+    audioMaterial: 'iron',
+    flavorText: 'Суконные полусапоги с простым железным окладом на лодыжке и мыске.',
+  },
+
+  // === TIER 4: STR (Reserved Existing Garrison Armor Set) ===
+  {
+    tier: 4,
+    archetype: 'str_armor',
+    slot: 'helm',
+    visualArmorId: 't4_str',
+    baseName: 'Кованый стальной шлем',
+    typeLine: 'Шлем (Броня)',
+    iconGlyph: '🪖',
+    audioMaterial: 'iron',
+    flavorText: 'Добротный шлем гарнизона форта с заострённым куполом и бронзовым наносником.',
+  },
+  {
+    tier: 4,
+    archetype: 'str_armor',
+    slot: 'chest',
+    visualArmorId: 't4_str',
+    baseName: 'Гарнизонный стёганый доспех',
+    typeLine: 'Нагрудник (Броня)',
+    iconGlyph: '🥋',
+    audioMaterial: 'iron',
+    flavorText: 'Прошитая кожаная бригантина с кованым горжетом и наплечниками с бронзовой каймой.',
+  },
+  {
+    tier: 4,
+    archetype: 'str_armor',
+    slot: 'gloves',
+    visualArmorId: 't4_str',
+    baseName: 'Кованые наручи гарнизона',
+    typeLine: 'Перчатки (Броня)',
+    iconGlyph: '🧤',
+    audioMaterial: 'iron',
+    flavorText: 'Плотные кожаные рукавицы с коваными стальными манжетами.',
+  },
+  {
+    tier: 4,
+    archetype: 'str_armor',
+    slot: 'boots',
+    visualArmorId: 't4_str',
+    baseName: 'Окованные сапоги гарнизона',
+    typeLine: 'Сапоги (Броня)',
+    iconGlyph: '🥾',
+    audioMaterial: 'iron',
+    flavorText: 'Высокие гарнизонные сапоги из тёмной кожи со стальными наколенниками.',
+  },
+];
+
+export function resolveArmorBaseTemplate(
+  slot: ArmorVisualSlot,
+  archetype: ArmorBaseArchetypeId,
+  itemLevel: number
+): ArmorBaseCatalogEntry {
+  // Reserved STR Tier 4 garrison set unlocks at iLvl >= 17 (T4+); all other bases currently use Tier 5
+  const wantTier: 4 | 5 = archetype === 'str_armor' && itemLevel >= 17 ? 4 : 5;
+  const exact = ARMOR_BASE_CATALOG.find(
+    (e) => e.tier === wantTier && e.archetype === archetype && e.slot === slot
+  );
+  if (exact) return exact;
+  return (
+    ARMOR_BASE_CATALOG.find((e) => e.tier === 5 && e.archetype === archetype && e.slot === slot) ??
+    ARMOR_BASE_CATALOG[0]!
+  );
+}
 
 export type ItemAudioMaterial =
   | 'wood'
@@ -70,6 +446,8 @@ export interface ItemDefinition {
   audioMaterial: ItemAudioMaterial;
   iconGlyph: string;
   visualWeaponKind?: 'sword' | 'quarterstaff';
+  visualArmorId?: ArmorVisualId;
+  armorTier?: 1 | 2 | 3 | 4 | 5;
   reqStr?: number;
   reqDex?: number;
   reqInt?: number;
@@ -229,15 +607,17 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
 
   quilted_brigandine: {
     id: 'quilted_brigandine',
-    name: 'Поношенная стёганая куртка',
+    name: 'Латаная туника скитальца',
     typeLine: 'Нагрудник (Уклонение / Энерг. щит)',
     slot: 'chest',
     rarity: 'rare',
     itemLevel: 5,
     gridWidth: 2,
     gridHeight: 3,
-    audioMaterial: 'leather',
+    audioMaterial: 'cloth',
     iconGlyph: '🥋',
+    visualArmorId: 't5_dex_int',
+    armorTier: 5,
     reqDex: 10,
     reqInt: 8,
     defenseHeader: {
@@ -275,12 +655,12 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       b.flatHp += 14;
       b.resistances.fire += 12;
     },
-    flavorText: 'Пахнет дублёной кожей, костром и чужими ошибками.',
+    flavorText: 'Запашная туника из выцветшего серого льна с одной кожаной накладкой на левом плече.',
   },
 
   iron_nasal_helm: {
     id: 'iron_nasal_helm',
-    name: 'Кованый стальной шлем',
+    name: 'Помятый железный колпак',
     typeLine: 'Шлем (Броня)',
     slot: 'helm',
     rarity: 'magic',
@@ -289,6 +669,8 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 2,
     audioMaterial: 'iron',
     iconGlyph: '🪖',
+    visualArmorId: 't5_str',
+    armorTier: 5,
     reqStr: 6,
     defenseHeader: {
       baseArmor: 18,
@@ -314,12 +696,12 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       b.flatArmor += 30;
       b.resistances.cold += 11;
     },
-    flavorText: 'Холодное северное железо с рунической подкладкой под куполом.',
+    flavorText: 'Криво выкованная сельская мисюрка со следами ржавчины и старой вмятиной на темени.',
   },
 
   leather_vambraces: {
     id: 'leather_vambraces',
-    name: 'Кожаные наручи странника',
+    name: 'Охотничьи обмотки',
     typeLine: 'Перчатки (Уклонение)',
     slot: 'gloves',
     rarity: 'rare',
@@ -328,6 +710,8 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 2,
     audioMaterial: 'leather',
     iconGlyph: '🧤',
+    visualArmorId: 't5_dex',
+    armorTier: 5,
     reqDex: 10,
     defenseHeader: {
       baseEvasion: 16,
@@ -361,12 +745,12 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       b.incAttackSpeedPct += 8;
       b.resistances.lightning += 10;
     },
-    flavorText: 'Берегут костяшки пальцев и слегка искрят в сырую погоду.',
+    flavorText: 'Потёртые кожаные щитки на запястьях и обмотка без пальцев для верного хвата.',
   },
 
   traveler_boots: {
     id: 'traveler_boots',
-    name: 'Подкованные походные сапоги',
+    name: 'Мягкие поршни следопыта',
     typeLine: 'Сапоги (Уклонение)',
     slot: 'boots',
     rarity: 'rare',
@@ -375,6 +759,8 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 2,
     audioMaterial: 'leather',
     iconGlyph: '🥾',
+    visualArmorId: 't5_dex',
+    armorTier: 5,
     reqDex: 8,
     defenseHeader: {
       baseEvasion: 16,
@@ -409,27 +795,27 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       b.flatHp += 8;
       b.cdrPct += 6;
     },
-    flavorText: 'Прощайте, отбитые об холодную брусчатку пятки.',
+    flavorText: 'Низкие кожаные поршни с верёвочной обмоткой голени для бесшумного бега по хвое.',
   },
 
   lantern_belt: {
     id: 'lantern_belt',
-    name: 'Ремень с железным фонарём',
+    name: 'Потёртый кожаный ремень',
     typeLine: 'Пояс',
     slot: 'belt',
     rarity: 'rare',
     itemLevel: 5,
     gridWidth: 2,
     gridHeight: 1,
-    audioMaterial: 'lantern_chain',
-    iconGlyph: '🏮',
+    audioMaterial: 'leather',
+    iconGlyph: '🪢',
     affixes: [
       {
         kind: 'implicit',
         tier: 5,
-        modGroup: 'implicit_lantern',
-        label: 'Озаряет тьму и разгоняет туман вокруг владельца',
-        rangeLabel: 'Light Radius',
+        modGroup: 'implicit_belt_hp',
+        label: '+10 к максимуму Здоровья (Встроенное)',
+        rangeLabel: '8–12',
       },
       {
         kind: 'prefix',
@@ -454,12 +840,11 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       },
     ],
     applyBonuses: (b) => {
-      b.grantsLightRadius = true;
-      b.flatHp += 12;
+      b.flatHp += 22;
       b.resistances.holy += 7;
       b.hpRegenPerSec += 2.4;
     },
-    flavorText: 'Тёплый янтарный огонёк — лучший друг попаданца в густом тумане.',
+    flavorText: 'Грубый сыромятный ремень с потёртой железной пряжкой.',
   },
 
   ashlight_amulet: {

@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { ArmorVisualId } from '../../core/items/itemDefinitions';
 import { clamp, damp, wrapAngle } from '../../core/math/vec2';
 import { CharacterAppearanceId, InterpolatedPlayerView } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
+import { HeroArmorRigSet } from './heroArmorMeshes';
 import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
 import { ArticulatedRagdoll } from './ragdollPhysics';
 
@@ -65,18 +67,15 @@ export class WandererRig {
   private readonly capeMid = new THREE.Group();
   private readonly capeTip = new THREE.Group();
 
-  private readonly lanternPivot = new THREE.Group();
   public readonly heroLight: THREE.PointLight;
 
   private readonly bareTorsoGroup = new THREE.Group();
-  private readonly chestArmorGroup = new THREE.Group();
+  private readonly chestBloodAnchor = new THREE.Group();
   private readonly boxersPelvisMesh: THREE.Mesh;
   private readonly leftBoxerLegMesh: THREE.Mesh;
   private readonly rightBoxerLegMesh: THREE.Mesh;
-  private readonly tunicSkirtGroup = new THREE.Group();
-  private readonly beltStrapGroup = new THREE.Group();
 
-  private readonly helmGroup = new THREE.Group();
+  private readonly armorRigSet: HeroArmorRigSet;
   private readonly wandererFaceFeatures = new THREE.Group();
   private readonly wandererHairGroup = new THREE.Group();
   private readonly levaFaceGroup = new THREE.Group();
@@ -84,17 +83,15 @@ export class WandererRig {
 
   private readonly leftUpperArmMesh: THREE.Mesh;
   private readonly rightUpperArmMesh: THREE.Mesh;
+  private readonly leftShoulderCapMesh: THREE.Mesh;
+  private readonly rightShoulderCapMesh: THREE.Mesh;
   private readonly leftForearmMesh: THREE.Mesh;
   private readonly rightForearmMesh: THREE.Mesh;
-  private readonly leftGloveCuff: THREE.Mesh;
-  private readonly rightGloveCuff: THREE.Mesh;
 
   private readonly leftLowerThighMesh: THREE.Mesh;
   private readonly rightLowerThighMesh: THREE.Mesh;
   private readonly leftBareFootGroup = new THREE.Group();
   private readonly rightBareFootGroup = new THREE.Group();
-  private readonly leftBootGroup = new THREE.Group();
-  private readonly rightBootGroup = new THREE.Group();
 
   private readonly woodenSwordGroup = new THREE.Group();
   private readonly quarterstaffGroup = new THREE.Group();
@@ -292,45 +289,8 @@ export class WandererRig {
     this.boxersPelvisMesh.scale.set(1.06, 1, 0.86);
     this.pelvis.add(this.boxersPelvisMesh);
 
-    const tunicSkirt = this.castMesh(
-      new THREE.CylinderGeometry(0.21, 0.27, 0.28, 8),
-      mats.quiltedLeather
-    );
-    tunicSkirt.position.y = -0.04;
-    this.tunicSkirtGroup.add(tunicSkirt);
-    this.pelvis.add(this.tunicSkirtGroup);
-
-    const leatherBelt = this.castMesh(
-      new THREE.CylinderGeometry(0.226, 0.23, 0.075, 8),
-      mats.darkBootsLeather
-    );
-    leatherBelt.position.y = 0.055;
-    const beltBuckle = this.castMesh(new THREE.BoxGeometry(0.09, 0.085, 0.04), mats.agedBronze);
-    beltBuckle.position.set(0, 0.055, 0.22);
-    const pouch = this.castMesh(new THREE.BoxGeometry(0.11, 0.14, 0.09), mats.darkBootsLeather);
-    pouch.position.set(0.21, 0.0, -0.08);
-    pouch.rotation.z = -0.15;
-    this.beltStrapGroup.add(leatherBelt, beltBuckle, pouch);
-    this.pelvis.add(this.beltStrapGroup);
-
-    // Belt Lantern + Hero Light
-    this.lanternPivot.position.set(-0.235, 0.04, 0.08);
-    const lanternCap = this.castMesh(new THREE.ConeGeometry(0.075, 0.06, 6), mats.hammeredIron);
-    lanternCap.position.y = -0.06;
-    const lanternCore = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.048, 0.042, 0.11, 6),
-      mats.emberGlow
-    );
-    lanternCore.position.y = -0.13;
-    const lanternBase = this.castMesh(
-      new THREE.CylinderGeometry(0.058, 0.065, 0.035, 6),
-      mats.hammeredIron
-    );
-    lanternBase.position.y = -0.195;
-    this.lanternPivot.add(lanternCap, lanternCore, lanternBase);
-    this.pelvis.add(this.lanternPivot);
-
-    this.heroLight = new THREE.PointLight('#ffa44f', 1.4, 15.5, 1.45);
+    // Subtle soft hero ambient light (no belt/lantern visual on the character)
+    this.heroLight = new THREE.PointLight('#d8d0c4', 1.65, 15.5, 1.45);
     this.heroLight.position.set(0, 2.45, 0.42);
     if (showWorldIndicators) {
       this.root.add(this.heroLight);
@@ -354,29 +314,7 @@ export class WandererRig {
     bareChest.position.y = 0.32;
     bareChest.scale.set(1.12, 1, 0.82);
     this.bareTorsoGroup.add(bareAbdomen, bareChest);
-    this.spine.add(this.bareTorsoGroup);
-
-    const chestTorso = this.castMesh(
-      new THREE.CylinderGeometry(0.258, 0.208, 0.44, 7),
-      mats.quiltedLeather
-    );
-    chestTorso.position.y = 0.22;
-    chestTorso.scale.set(1.08, 1, 0.83);
-
-    const gorget = this.castMesh(
-      new THREE.CylinderGeometry(0.21, 0.268, 0.14, 7),
-      mats.hammeredIron
-    );
-    gorget.position.y = 0.4;
-    gorget.scale.set(1.12, 1, 0.86);
-
-    const strap = this.castMesh(new THREE.BoxGeometry(0.07, 0.46, 0.42), mats.darkBootsLeather);
-    strap.position.set(0, 0.23, 0);
-    strap.rotation.z = 0.56;
-
-    this.chestArmorGroup.add(chestTorso, gorget, strap);
-    this.chestArmorGroup.add(this.createPauldron(mats, 1), this.createPauldron(mats, -1));
-    this.spine.add(this.chestArmorGroup);
+    this.spine.add(this.bareTorsoGroup, this.chestBloodAnchor);
 
     // === 3. CLOAK ===
     this.capeRoot.position.set(0, 0.43, -0.165);
@@ -434,23 +372,11 @@ export class WandererRig {
     this.buildLevaJuniorHair(mats);
     this.headPivot.add(this.levaHairGroup);
 
-    const helmBowl = this.castMesh(
-      new THREE.CylinderGeometry(0.168, 0.184, 0.18, 7),
-      mats.hammeredIron
-    );
-    helmBowl.position.set(0, 0.22, 0);
-    const helmTop = this.castMesh(new THREE.ConeGeometry(0.168, 0.11, 7), mats.hammeredIron);
-    helmTop.position.set(0, 0.36, 0);
-    const nasalGuard = this.castMesh(new THREE.BoxGeometry(0.028, 0.13, 0.04), mats.agedBronze);
-    nasalGuard.position.set(0, 0.185, 0.18);
-    this.helmGroup.add(helmBowl, helmTop, nasalGuard);
-    this.headPivot.add(this.helmGroup);
-
     // === 5. ARMS, SHIELD, SWORD & MONK QUARTERSTAFF ===
     const leftArmParts = this.buildArm(mats, this.leftShoulder, this.leftElbow, 1);
     this.leftUpperArmMesh = leftArmParts.upperArm;
+    this.leftShoulderCapMesh = leftArmParts.shoulderCap;
     this.leftForearmMesh = leftArmParts.forearm;
-    this.leftGloveCuff = leftArmParts.cuff;
 
     this.buildOakBucklerMesh(mats);
     this.oakBucklerGroup.position.set(0.085, -0.14, 0.03);
@@ -459,8 +385,8 @@ export class WandererRig {
 
     const rightArmParts = this.buildArm(mats, this.rightShoulder, this.rightElbow, -1);
     this.rightUpperArmMesh = rightArmParts.upperArm;
+    this.rightShoulderCapMesh = rightArmParts.shoulderCap;
     this.rightForearmMesh = rightArmParts.forearm;
-    this.rightGloveCuff = rightArmParts.cuff;
 
     this.rightHandSocket.position.set(0, -0.26, 0.03);
     this.rightElbow.add(this.rightHandSocket);
@@ -495,7 +421,6 @@ export class WandererRig {
       this.leftHip,
       this.leftKnee,
       this.leftBareFootGroup,
-      this.leftBootGroup,
       1
     );
     this.leftLowerThighMesh = leftLegParts.lowerThigh;
@@ -506,11 +431,21 @@ export class WandererRig {
       this.rightHip,
       this.rightKnee,
       this.rightBareFootGroup,
-      this.rightBootGroup,
       -1
     );
     this.rightLowerThighMesh = rightLegParts.lowerThigh;
     this.rightBoxerLegMesh = rightLegParts.boxerLeg;
+
+    // === 7. MODULAR 4-SLOT 3D ARMOR SYSTEM (T5 6-ARCHETYPES + RESERVED STR T4) ===
+    this.armorRigSet = new HeroArmorRigSet(mats, {
+      headPivot: this.headPivot,
+      spine: this.spine,
+      pelvis: this.pelvis,
+      leftElbow: this.leftElbow,
+      rightElbow: this.rightElbow,
+      leftKnee: this.leftKnee,
+      rightKnee: this.rightKnee,
+    });
 
     // Extremity markers for zero-clipping Death Ragdoll floor clamp
     const pelvisMarker = new THREE.Object3D();
@@ -635,10 +570,10 @@ export class WandererRig {
     addWeaponStain(this.rightElbow, 0.038, 0.042, 0, -0.255, 0.058, 0, 0.025, 6.1);
     addWeaponStain(this.leftElbow, 0.036, 0.04, 0, -0.255, 0.058, 0, 0.025, 6.9);
 
-    // 4. Chest Armor splatters (flush on front quilted breastplate)
-    addBodyStain(this.chestArmorGroup, 0.072, 0.095, -0.05, 0.3, 0.218, -0.18, 0.068, 7.4);
-    addBodyStain(this.chestArmorGroup, 0.052, 0.075, 0.08, 0.22, 0.214, 0.22, 0.058, 8.2);
-    addBodyStain(this.chestArmorGroup, 0.04, 0.055, -0.01, 0.14, 0.205, 0, 0.045, 9.1);
+    // 4. Chest Armor splatters (flush on front torso across all T5 & T4 chest armor sets)
+    addBodyStain(this.chestBloodAnchor, 0.072, 0.095, -0.05, 0.3, 0.218, -0.18, 0.068, 7.4);
+    addBodyStain(this.chestBloodAnchor, 0.052, 0.075, 0.08, 0.22, 0.214, 0.22, 0.058, 8.2);
+    addBodyStain(this.chestBloodAnchor, 0.04, 0.055, -0.01, 0.14, 0.205, 0, 0.045, 9.1);
 
     // 5. Bare Torso splatters (Wanderer unarmored & Лёва младший!)
     addBodyStain(this.bareTorsoGroup, 0.068, 0.088, -0.045, 0.31, 0.202, -0.16, 0.065, 10.3);
@@ -817,28 +752,18 @@ export class WandererRig {
     );
   }
 
-  private createPauldron(mats: PixelMaterialSet, side: 1 | -1): THREE.Group {
-    const pGroup = new THREE.Group();
-    pGroup.position.set(side * 0.31, 0.41, 0);
-    pGroup.rotation.z = -side * 0.28;
-    const plate = this.castMesh(
-      new THREE.CylinderGeometry(0.115, 0.155, 0.13, 6),
-      mats.hammeredIron
-    );
-    const rim = this.castMesh(new THREE.BoxGeometry(0.18, 0.028, 0.2), mats.agedBronze);
-    rim.position.y = -0.055;
-    pGroup.add(plate, rim);
-    return pGroup;
-  }
-
   private buildArm(
     mats: PixelMaterialSet,
     shoulder: THREE.Group,
     elbow: THREE.Group,
     side: 1 | -1
   ) {
-    shoulder.position.set(side * 0.295, 0.39, 0);
+    shoulder.position.set(side * 0.275, 0.39, 0);
     this.spine.add(shoulder);
+
+    const shoulderCap = this.castMesh(new THREE.DodecahedronGeometry(0.072, 0), mats.skinTone);
+    shoulderCap.position.set(0, -0.005, 0);
+    shoulder.add(shoulderCap);
 
     const upperArm = this.castMesh(
       new THREE.CylinderGeometry(0.068, 0.058, 0.27, 6),
@@ -857,18 +782,11 @@ export class WandererRig {
     forearm.position.y = -0.12;
     elbow.add(forearm);
 
-    const cuff = this.castMesh(
-      new THREE.CylinderGeometry(0.072, 0.068, 0.05, 6),
-      mats.hammeredIron
-    );
-    cuff.position.y = -0.04;
-    elbow.add(cuff);
-
     const fist = this.castMesh(new THREE.BoxGeometry(0.08, 0.088, 0.092), mats.skinTone);
     fist.position.set(0, -0.26, 0.01);
     elbow.add(fist);
 
-    return { upperArm, forearm, cuff };
+    return { upperArm, shoulderCap, forearm };
   }
 
   private buildOakBucklerMesh(mats: PixelMaterialSet): void {
@@ -937,7 +855,6 @@ export class WandererRig {
     hip: THREE.Group,
     knee: THREE.Group,
     bareFootGroup: THREE.Group,
-    bootGroup: THREE.Group,
     side: 1 | -1
   ) {
     hip.position.set(side * 0.122, -0.06, 0);
@@ -969,21 +886,6 @@ export class WandererRig {
     bareFoot.position.set(0, -0.4, 0.045);
     bareFootGroup.add(bareCalf, bareFoot);
     knee.add(bareFootGroup);
-
-    const kneeCop = this.castMesh(new THREE.OctahedronGeometry(0.068, 0), mats.hammeredIron);
-    kneeCop.position.set(0, 0.01, 0.055);
-    const shinBoot = this.castMesh(
-      new THREE.CylinderGeometry(0.082, 0.07, 0.36, 6),
-      mats.darkBootsLeather
-    );
-    shinBoot.position.y = -0.18;
-    const bootFoot = this.castMesh(
-      new THREE.BoxGeometry(0.126, 0.096, 0.24),
-      mats.darkBootsLeather
-    );
-    bootFoot.position.set(0, -0.395, 0.048);
-    bootGroup.add(kneeCop, shinBoot, bootFoot);
-    knee.add(bootGroup);
 
     const heelMarker = new THREE.Object3D();
     heelMarker.position.set(0, -0.444, -0.07);
@@ -1023,7 +925,12 @@ export class WandererRig {
   /**
    * Textbook studio T-Pose for the Bright LookDev Inspection Studio.
    */
-  public setTPose(appearanceId: CharacterAppearanceId = 'wanderer', withGear = false): void {
+  public setTPose(
+    appearanceId: CharacterAppearanceId = 'wanderer',
+    withGear = false,
+    armorSet: ArmorVisualId = 't4_str'
+  ): void {
+    const activeArmor: ArmorVisualId = withGear ? armorSet : 'none';
     this.ragdoll.reset();
     this.root.position.set(0, 0, 0);
     this.root.rotation.set(0, 0, 0);
@@ -1036,7 +943,7 @@ export class WandererRig {
       strideBlend: 0,
       gaitPhase: 0,
       stepCount: 0,
-      isBarefoot: !withGear,
+      isBarefoot: activeArmor === 'none',
       stamina: 100,
       maxStamina: 100,
       isSprinting: false,
@@ -1060,14 +967,18 @@ export class WandererRig {
       comboIndex: 0,
       isUnarmedSwing: !withGear,
       activeSkillPattern: 'basic_combo',
-      hasHelm: withGear,
-      hasChest: withGear,
-      hasGloves: withGear,
-      hasBoots: withGear,
-      hasCloak: withGear,
-      hasBeltLantern: withGear,
-      hasShield: withGear,
-      mainHandVisual: withGear ? 'sword' : 'none',
+      hasHelm: activeArmor !== 'none',
+      hasChest: activeArmor !== 'none',
+      hasGloves: activeArmor !== 'none',
+      hasBoots: activeArmor !== 'none',
+      helmVisual: activeArmor,
+      chestVisual: activeArmor,
+      glovesVisual: activeArmor,
+      bootsVisual: activeArmor,
+      hasCloak: false,
+      hasBeltLantern: false,
+      hasShield: withGear && activeArmor === 't4_str',
+      mainHandVisual: withGear && activeArmor === 't4_str' ? 'sword' : 'none',
     });
 
     this.tumblePivot.position.set(0, 0.905, 0);
@@ -1125,46 +1036,57 @@ export class WandererRig {
       }
     }
 
+    const helmVis = view.helmVisual ?? (view.hasHelm ? 't4_str' : 'none');
+    const chestVis = view.chestVisual ?? (view.hasChest ? 't4_str' : 'none');
+    const glovesVis = view.glovesVisual ?? (view.hasGloves ? 't4_str' : 'none');
+    const bootsVis = view.bootsVisual ?? (view.hasBoots ? 't4_str' : 'none');
+    const hasHelm = helmVis !== 'none';
+    const hasChest = chestVis !== 'none';
+    const hasBoots = bootsVis !== 'none';
+
     this.wandererFaceFeatures.visible = !isLeva;
     this.levaFaceGroup.visible = isLeva;
-    this.helmGroup.visible = view.hasHelm;
-    this.wandererHairGroup.visible = !isLeva && !view.hasHelm;
-    this.levaHairGroup.visible = isLeva && !view.hasHelm;
+    this.wandererHairGroup.visible = !isLeva && !hasHelm;
+    this.levaHairGroup.visible = isLeva && !hasHelm;
 
-    // Leva Jr wears his iconic bright-lime pixel Shrek boxer-briefs with bare thighs below!
+    // Leva Jr wears his iconic bright-lime pixel Shrek boxer-briefs with bare thighs below when unarmored;
+    // When wearing chest armor, upper thighs stay visible with matching trouser material (zero hip-thigh gap!)
     const shortsMat = isLeva ? this.mats.monkDarkShorts : this.mats.linenUnderwear;
+    const thighMat = this.armorRigSet.getThighMaterial(chestVis);
     this.boxersPelvisMesh.material = shortsMat;
-    this.leftBoxerLegMesh.material = shortsMat;
-    this.rightBoxerLegMesh.material = shortsMat;
+    this.boxersPelvisMesh.visible = !hasChest;
 
-    this.bareTorsoGroup.visible = !view.hasChest;
-    this.chestArmorGroup.visible = view.hasChest;
-    this.boxersPelvisMesh.visible = !view.hasChest;
-    this.leftBoxerLegMesh.visible = !view.hasChest;
-    this.rightBoxerLegMesh.visible = !view.hasChest;
-    this.tunicSkirtGroup.visible = view.hasChest;
-    this.beltStrapGroup.visible = view.hasChest || view.hasBeltLantern;
-    this.lanternPivot.visible = view.hasBeltLantern;
+    this.leftBoxerLegMesh.visible = true;
+    this.rightBoxerLegMesh.visible = true;
+    this.leftBoxerLegMesh.material = hasChest ? thighMat : shortsMat;
+    this.rightBoxerLegMesh.material = hasChest ? thighMat : shortsMat;
 
-    const upperMat = view.hasChest ? this.mats.quiltedLeather : this.mats.skinTone;
+    this.bareTorsoGroup.visible = !hasChest;
+    this.chestBloodAnchor.visible = hasChest;
+
+    // Sync all 4 modular armor slots (Belt is strictly invisible!)
+    this.armorRigSet.sync({
+      helm: helmVis,
+      chest: chestVis,
+      gloves: glovesVis,
+      boots: bootsVis,
+    });
+
+    const upperMat = this.armorRigSet.getUpperArmMaterial(chestVis);
     this.leftUpperArmMesh.material = upperMat;
     this.rightUpperArmMesh.material = upperMat;
+    this.leftShoulderCapMesh.material = upperMat;
+    this.rightShoulderCapMesh.material = upperMat;
 
-    const foreMat = view.hasGloves ? this.mats.darkBootsLeather : this.mats.skinTone;
+    const foreMat = this.armorRigSet.getForearmMaterial(glovesVis);
     this.leftForearmMesh.material = foreMat;
     this.rightForearmMesh.material = foreMat;
-    this.leftGloveCuff.visible = view.hasGloves;
-    this.rightGloveCuff.visible = view.hasGloves;
 
-    // Bare skin thighs below the Shrek boxer-briefs when unarmored!
-    const thighMat = view.hasChest ? this.mats.quiltedLeather : this.mats.skinTone;
     this.leftLowerThighMesh.material = thighMat;
     this.rightLowerThighMesh.material = thighMat;
 
-    this.leftBareFootGroup.visible = !view.hasBoots;
-    this.rightBareFootGroup.visible = !view.hasBoots;
-    this.leftBootGroup.visible = view.hasBoots;
-    this.rightBootGroup.visible = view.hasBoots;
+    this.leftBareFootGroup.visible = !hasBoots;
+    this.rightBareFootGroup.visible = !hasBoots;
 
     this.capeRoot.visible = view.hasCloak;
     this.woodenSwordGroup.visible = view.mainHandVisual === 'sword';
@@ -1242,8 +1164,8 @@ export class WandererRig {
     const rawTurnRate = dt > 1e-4 ? clamp(angularDelta / dt, -8, 8) : 0;
     this.smoothedTurnRate = damp(this.smoothedTurnRate, rawTurnRate, 10, dt);
 
-    this.heroLight.intensity = (view.hasBeltLantern ? 3.85 : 1.35) * torchMultiplier;
-    this.heroLight.color.set(view.hasBeltLantern ? '#ffa44f' : '#8ea8cc');
+    this.heroLight.intensity = 1.65 * torchMultiplier;
+    this.heroLight.color.set('#d8d0c4');
 
     this.tumblePivot.rotation.set(0, 0, 0);
     this.pelvis.position.set(0, 0, 0);
@@ -1509,7 +1431,7 @@ export class WandererRig {
       this.applyUniversalAttackPose(view, runClamped);
     }
 
-    // === CLOAK & LANTERN ===
+    // === CLOAK ===
     this.smoothedCapeLift = damp(this.smoothedCapeLift, runClamped * 0.58, 7.5, dt);
     const capeWave =
       Math.sin(phase * 2 - 0.6) * 0.09 * runClamped + Math.sin(this.idleClock * 1.7) * 0.025;
@@ -1518,9 +1440,6 @@ export class WandererRig {
     this.capeMid.rotation.x =
       0.05 + this.smoothedCapeLift * 0.38 + Math.sin(phase * 2 - 1.3) * 0.12 * runClamped;
     this.capeTip.rotation.x = 0.04 + Math.sin(phase * 2 - 2.0) * 0.15 * runClamped;
-
-    this.lanternPivot.rotation.x = runClamped * 0.18 + Math.sin(phase * 2) * 0.12 * runClamped;
-    this.lanternPivot.rotation.z = -0.08 - clamp(this.smoothedTurnRate * 0.05, -0.25, 0.25);
 
     this.contactShadow.scale.setScalar((isLevaMonkUnarmed ? 0.9 : 1) - Math.abs(runBounce) * 1.4);
     this.clampFeetToGround();

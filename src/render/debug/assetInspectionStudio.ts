@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ArmorVisualId } from '../../core/items/itemDefinitions';
 import {
   CharacterAppearanceId,
   EnemySimState,
@@ -25,8 +26,9 @@ export interface StudioApi {
     asset: StudioAssetId,
     pose: StudioPoseId,
     withGear?: boolean,
-    bloody?: boolean
-  ) => { asset: StudioAssetId; pose: StudioPoseId; minExtremityY: number };
+    bloody?: boolean,
+    armorSet?: ArmorVisualId
+  ) => { asset: StudioAssetId; pose: StudioPoseId; armorSet: ArmorVisualId; minExtremityY: number };
   setTextures: () => { mode: 'textures'; count: number };
 }
 
@@ -39,8 +41,10 @@ declare global {
 function makeStudioPlayerView(
   appearanceId: CharacterAppearanceId,
   pose: StudioPoseId,
-  withGear: boolean
+  withGear: boolean,
+  armorSet: ArmorVisualId = 't4_str'
 ): InterpolatedPlayerView {
+  const activeArmor: ArmorVisualId = withGear ? armorSet : 'none';
   return {
     appearanceId,
     position: { x: 0, z: 0 },
@@ -50,7 +54,7 @@ function makeStudioPlayerView(
     strideBlend: pose === 'run' ? 1 : 0,
     gaitPhase: pose === 'run' ? 1.1 : 0,
     stepCount: 0,
-    isBarefoot: !withGear,
+    isBarefoot: activeArmor === 'none',
     stamina: 100,
     maxStamina: 100,
     isSprinting: pose === 'run',
@@ -74,14 +78,18 @@ function makeStudioPlayerView(
     comboIndex: pose === 'attack1' ? 1 : pose === 'attack2' ? 2 : 0,
     isUnarmedSwing: !withGear,
     activeSkillPattern: 'basic_combo',
-    hasHelm: withGear,
-    hasChest: withGear,
-    hasGloves: withGear,
-    hasBoots: withGear,
-    hasCloak: withGear,
-    hasBeltLantern: withGear,
-    hasShield: withGear,
-    mainHandVisual: withGear ? 'sword' : 'none',
+    hasHelm: activeArmor !== 'none',
+    hasChest: activeArmor !== 'none',
+    hasGloves: activeArmor !== 'none',
+    hasBoots: activeArmor !== 'none',
+    helmVisual: activeArmor,
+    chestVisual: activeArmor,
+    glovesVisual: activeArmor,
+    bootsVisual: activeArmor,
+    hasCloak: false,
+    hasBeltLantern: false,
+    hasShield: withGear && activeArmor === 't4_str',
+    mainHandVisual: withGear && activeArmor === 't4_str' ? 'sword' : 'none',
   };
 }
 
@@ -234,8 +242,18 @@ export function mountAssetInspectionStudio(
       <button data-st-pose="knockdown" class="st-btn">Knockdown</button>
       <button data-st-pose="ragdoll" class="st-btn">Death Ragdoll</button>
       <span style="opacity:0.4;">|</span>
-      <button id="st-btn-bloody" class="st-btn" style="background:#7f1d1d;border-color:#dc2626;">Кровь на герое</button>
-      <button id="st-btn-textures" class="st-btn" style="background:#0f766e;border-color:#14b8a6;">Текстуры (1:1)</button>
+      <select id="st-armor-select" class="st-btn" style="background:#0f172a;color:#e2e8f0;">
+        <option value="none">Без брони</option>
+        <option value="t5_str">T5 STR (Броня)</option>
+        <option value="t5_dex">T5 DEX (Уворот)</option>
+        <option value="t5_int">T5 INT (ЭЩ)</option>
+        <option value="t5_str_dex">T5 STR/DEX</option>
+        <option value="t5_dex_int">T5 DEX/INT</option>
+        <option value="t5_str_int">T5 STR/INT</option>
+        <option value="t4_str" selected>T4 STR (Резерв)</option>
+      </select>
+      <button id="st-btn-bloody" class="st-btn" style="background:#7f1d1d;border-color:#dc2626;">Кровь</button>
+      <button id="st-btn-textures" class="st-btn" style="background:#0f766e;border-color:#14b8a6;">Текстуры</button>
       <span id="studio-telemetry" style="margin-left:auto;font-family:monospace;color:#93c5fd;"></span>
     </div>
     <div id="studio-quad-labels" style="position:fixed;inset:42px 0 0 0;pointer-events:none;z-index:10;font-family:monospace;font-weight:700;font-size:11px;color:#0f172a;">
@@ -264,6 +282,7 @@ export function mountAssetInspectionStudio(
   let curPose: StudioPoseId = 'tpose';
   let curWithGear = true;
   let curBloody = false;
+  let curArmorSet: ArmorVisualId = 't4_str';
   let mode: 'model' | 'textures' = 'model';
 
   const renderQuadScene = () => {
@@ -325,13 +344,17 @@ export function mountAssetInspectionStudio(
     asset: StudioAssetId,
     pose: StudioPoseId,
     withGear = asset === 'wanderer',
-    bloody = curBloody
+    bloody = curBloody,
+    armorSet: ArmorVisualId = curArmorSet
   ) => {
     mode = 'model';
     curAsset = asset;
     curPose = pose;
     curWithGear = withGear;
     curBloody = bloody;
+    curArmorSet = armorSet;
+    const selEl = uiContainer.querySelector('#st-armor-select') as HTMLSelectElement | null;
+    if (selEl) selEl.value = withGear ? armorSet : 'none';
     texSheetEl.style.display = 'none';
     quadLabelsEl.style.display = 'block';
 
@@ -348,11 +371,11 @@ export function mountAssetInspectionStudio(
         heroRig.addBloodSplatter(true);
       }
       if (pose === 'tpose') {
-        heroRig.setTPose(asset, withGear);
+        heroRig.setTPose(asset, withGear, armorSet);
       } else {
-        const view = makeStudioPlayerView(asset, pose, withGear);
+        const view = makeStudioPlayerView(asset, pose, withGear, armorSet);
         if (pose === 'ragdoll') {
-          heroRig.setTPose(asset, withGear);
+          heroRig.setTPose(asset, withGear, armorSet);
           for (let i = 0; i < 96; i++) {
             heroRig.update(view, 1 / 60, 1);
           }
@@ -394,8 +417,9 @@ export function mountAssetInspectionStudio(
     }
 
     renderQuadScene();
-    telemetryEl.textContent = `${asset.toUpperCase()} • ${pose.toUpperCase()} • minY=${minY.toFixed(3)}m`;
-    return { asset, pose, minExtremityY: Number(minY.toFixed(4)) };
+    const activeArmorLabel = withGear ? armorSet : 'none';
+    telemetryEl.textContent = `${asset.toUpperCase()} • ${pose.toUpperCase()} • ${activeArmorLabel.toUpperCase()} • minY=${minY.toFixed(3)}m`;
+    return { asset, pose, armorSet: activeArmorLabel, minExtremityY: Number(minY.toFixed(4)) };
   };
 
   const showTextureSheet = () => {
@@ -464,9 +488,15 @@ export function mountAssetInspectionStudio(
       applyModelPose(curAsset, p, curWithGear);
     });
   });
+  uiContainer.querySelector('#st-armor-select')?.addEventListener('change', (e) => {
+    const val = (e.target as HTMLSelectElement).value as ArmorVisualId;
+    curArmorSet = val;
+    curWithGear = val !== 'none';
+    applyModelPose(curAsset, curPose, curWithGear, curBloody, val);
+  });
   uiContainer.querySelector('#st-btn-bloody')?.addEventListener('click', () => {
     curBloody = !curBloody;
-    applyModelPose(curAsset, curPose, curWithGear, curBloody);
+    applyModelPose(curAsset, curPose, curWithGear, curBloody, curArmorSet);
   });
   uiContainer.querySelector('#st-btn-textures')?.addEventListener('click', () => {
     showTextureSheet();

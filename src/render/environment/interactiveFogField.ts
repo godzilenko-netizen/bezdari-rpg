@@ -198,15 +198,15 @@ export class InteractiveFogField {
   public update(
     dt: number,
     heroPos: Vec2,
-    hasLantern: boolean,
+    _hasLantern: boolean,
     fogDensitySetting: number,
     torchWarmth: number
   ): void {
     this.clock += dt;
 
-    // Lantern expands clear radius to ~5.1m; without lantern only body displaces ~1.45m
-    const targetRadius = hasLantern ? 5.1 * Math.max(0.8, torchWarmth * 0.92) : 1.45;
-    const targetLantern = hasLantern ? 1.0 : 0.0;
+    // Steady comfortable fog dispersion around the hero (no belt lantern required)
+    const targetRadius = 3.2 * Math.max(0.8, torchWarmth * 0.92);
+    const targetLantern = 0.25;
 
     this.smoothedClearRadius = damp(this.smoothedClearRadius, targetRadius, 4.5, dt);
     this.smoothedLanternStrength = damp(this.smoothedLanternStrength, targetLantern, 4.5, dt);

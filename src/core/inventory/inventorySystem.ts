@@ -13,6 +13,7 @@ import {
 } from '../crafting/craftingAndGenerator';
 import {
   ArmorBaseArchetypeId,
+  ArmorVisualId,
   EquipmentSlotId,
   ITEM_DEFINITIONS,
   ItemAudioMaterial,
@@ -57,6 +58,10 @@ export interface CharacterVisualEquipment {
   hasChest: boolean;
   hasGloves: boolean;
   hasBoots: boolean;
+  helmVisual: ArmorVisualId;
+  chestVisual: ArmorVisualId;
+  glovesVisual: ArmorVisualId;
+  bootsVisual: ArmorVisualId;
   hasCloak: boolean;
   hasBeltLantern: boolean;
   hasShield: boolean;
@@ -1084,19 +1089,32 @@ export class InventorySystem {
   public getVisualEquipment(): CharacterVisualEquipment {
     const mainWeapon = this.equipped.get('mainHand');
     const offHand = this.equipped.get('offHand');
-    const sheet = this.computeManualSheet();
+    const helm = this.equipped.get('helm');
+    const chest = this.equipped.get('chest');
+    const gloves = this.equipped.get('gloves');
+    const boots = this.equipped.get('boots');
+    const resolveVis = (item: ItemInstance | undefined): ArmorVisualId =>
+      item ? (item.def.visualArmorId ?? 't5_str') : 'none';
+    const helmVisual = resolveVis(helm);
+    const chestVisual = resolveVis(chest);
+    const glovesVisual = resolveVis(gloves);
+    const bootsVisual = resolveVis(boots);
     const mainHandVisual = mainWeapon
       ? mainWeapon.def.visualWeaponKind === 'quarterstaff'
         ? 'quarterstaff'
         : 'sword'
       : 'none';
     return {
-      hasHelm: this.equipped.has('helm'),
-      hasChest: this.equipped.has('chest'),
-      hasGloves: this.equipped.has('gloves'),
-      hasBoots: this.equipped.has('boots'),
+      hasHelm: helmVisual !== 'none',
+      hasChest: chestVisual !== 'none',
+      hasGloves: glovesVisual !== 'none',
+      hasBoots: bootsVisual !== 'none',
+      helmVisual,
+      chestVisual,
+      glovesVisual,
+      bootsVisual,
       hasCloak: this.equipped.has('cosmeticCloak'),
-      hasBeltLantern: sheet.grantsLightRadius,
+      hasBeltLantern: false,
       hasShield: offHand !== undefined,
       mainHandVisual,
     };

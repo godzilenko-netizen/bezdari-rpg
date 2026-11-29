@@ -7,7 +7,7 @@ import {
   stepEvasionEntropy,
 } from '../combat/arpgManualStats';
 import { InventorySystem, SpatialItemGrid } from '../inventory/inventorySystem';
-import { ItemAudioMaterial } from '../items/itemDefinitions';
+import { ArmorVisualId, ItemAudioMaterial } from '../items/itemDefinitions';
 import { DiagnosticLogger } from '../logging/logger';
 import { SeededRandom } from '../math/random';
 import {
@@ -407,6 +407,10 @@ export interface InterpolatedPlayerView {
   hasChest: boolean;
   hasGloves: boolean;
   hasBoots: boolean;
+  helmVisual: ArmorVisualId;
+  chestVisual: ArmorVisualId;
+  glovesVisual: ArmorVisualId;
+  bootsVisual: ArmorVisualId;
   hasCloak: boolean;
   hasBeltLantern: boolean;
   hasShield: boolean;
@@ -2467,6 +2471,10 @@ export class PolygonWorld {
       hasChest: vis.hasChest,
       hasGloves: vis.hasGloves,
       hasBoots: vis.hasBoots,
+      helmVisual: vis.helmVisual,
+      chestVisual: vis.chestVisual,
+      glovesVisual: vis.glovesVisual,
+      bootsVisual: vis.bootsVisual,
       hasCloak: vis.hasCloak,
       hasBeltLantern: vis.hasBeltLantern,
       hasShield: vis.hasShield,

@@ -36,6 +36,14 @@ export interface PixelMaterialSet {
   agedBone: THREE.MeshStandardMaterial;
   skeletonCloak: THREE.MeshStandardMaterial;
   quiverLeather: THREE.MeshStandardMaterial;
+  // Tier 5 Muted Act 1 (Forest / Undead Village / Border Fort) Materials
+  t5RustyIron: THREE.MeshStandardMaterial;
+  t5WornBurlap: THREE.MeshStandardMaterial;
+  t5PatchedHide: THREE.MeshStandardMaterial;
+  t5AshCloth: THREE.MeshStandardMaterial;
+  t5DullScale: THREE.MeshStandardMaterial;
+  t5ChapelWool: THREE.MeshStandardMaterial;
+  t5HempRope: THREE.MeshStandardMaterial;
   getInspectableTextures: () => Array<{
     key: string;
     label: string;
@@ -736,15 +744,198 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         flatShading: true,
       })
     ),
+    // === TIER 5 MUTED ACT 1 (FOREST / UNDEAD VILLAGE / FORT) MATERIALS ===
+    t5RustyIron: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          2,
+          2,
+          (x, y, rng) => {
+            const n = rng.range(-10, 10);
+            const rivet = x % 12 === 2 && y % 12 === 2;
+            if (rivet) return { r: 108, g: 106, b: 104, h: 225 };
+            const rust = ((x * 7 + y * 13) % 19) < 4;
+            if (rust) {
+              return { r: 88 + n * 0.7, g: 68 + n * 0.5, b: 58 + n * 0.4, h: 120 + n };
+            }
+            const v = 80 + n;
+            return { r: v * 0.96, g: v * 0.97, b: v * 1.0, h: 155 + n * 2 };
+          },
+          0xa01
+        ).albedo,
+        roughness: 0.78,
+        metalness: 0.45,
+        flatShading: true,
+      })
+    ),
+    t5WornBurlap: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          2,
+          2,
+          (x, y, rng) => {
+            const weave = (x + y) % 2 === 0 ? 5 : -5;
+            const coarse = x % 4 === 0 || y % 4 === 0 ? -7 : 0;
+            const n = rng.range(-6, 6);
+            return {
+              r: 108 + weave + coarse + n,
+              g: 103 + weave + coarse + n,
+              b: 94 + weave + coarse + n,
+              h: 145 + weave * 4 + coarse * 3,
+            };
+          },
+          0xa02
+        ).albedo,
+        roughness: 0.96,
+        metalness: 0.0,
+        flatShading: true,
+      })
+    ),
+    t5PatchedHide: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          2,
+          2,
+          (x, y, rng) => {
+            const patchEdge = x === 15 || y === 15;
+            const stitch = (patchEdge && (x + y) % 3 === 0);
+            const n = rng.range(-7, 7);
+            if (stitch) return { r: 122, g: 115, b: 100, h: 210 };
+            if (patchEdge) return { r: 48 + n * 0.5, g: 43 + n * 0.5, b: 39 + n * 0.5, h: 70 };
+            const patchTint = (x < 15) !== (y < 15) ? -8 : 5;
+            return {
+              r: 86 + patchTint + n,
+              g: 74 + patchTint * 0.9 + n * 0.85,
+              b: 64 + patchTint * 0.8 + n * 0.75,
+              h: 165 + n * 2,
+            };
+          },
+          0xa03
+        ).albedo,
+        roughness: 0.88,
+        metalness: 0.04,
+        flatShading: true,
+      })
+    ),
+    t5AshCloth: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          2,
+          2,
+          (x, y, rng) => {
+            const warp = x % 3 === 0 ? -5 : 3;
+            const fray = y > 28 ? -12 : 0;
+            const n = rng.range(-6, 6);
+            return {
+              r: 92 + warp + fray + n,
+              g: 94 + warp + fray + n,
+              b: 98 + warp + fray + n,
+              h: 140 + warp * 3,
+            };
+          },
+          0xa04
+        ).albedo,
+        roughness: 0.95,
+        metalness: 0.0,
+        flatShading: true,
+      })
+    ),
+    t5DullScale: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          2,
+          2,
+          (x, y, rng) => {
+            const row = Math.floor(y / 6);
+            const sx = (x + (row % 2) * 4) % 8;
+            const sy = y % 6;
+            const n = rng.range(-7, 7);
+            if (sy === 5 || sx === 0) {
+              return { r: 50 + n * 0.5, g: 47 + n * 0.5, b: 44 + n * 0.5, h: 65 };
+            }
+            const sheen = sy === 1 ? 10 : 0;
+            return {
+              r: 84 + sheen + n,
+              g: 81 + sheen + n,
+              b: 78 + sheen + n,
+              h: 175 + sheen * 3,
+            };
+          },
+          0xa05
+        ).albedo,
+        roughness: 0.76,
+        metalness: 0.34,
+        flatShading: true,
+      })
+    ),
+    t5ChapelWool: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          2,
+          2,
+          (x, y, rng) => {
+            const cross = (x % 8 === 0 && y % 8 < 3) || (y % 8 === 0 && x % 8 < 3) ? -9 : 0;
+            const weave = (x + y) % 2 === 0 ? 3 : -3;
+            const n = rng.range(-6, 6);
+            return {
+              r: 68 + weave + cross + n,
+              g: 71 + weave + cross + n,
+              b: 76 + weave + cross + n,
+              h: 145 + weave * 3,
+            };
+          },
+          0xa06
+        ).albedo,
+        roughness: 0.92,
+        metalness: 0.06,
+        flatShading: true,
+      })
+    ),
+    t5HempRope: trackMat(
+      new THREE.MeshStandardMaterial({
+        map: registerMaps(
+          32,
+          2,
+          2,
+          (x, y, rng) => {
+            const twist = (x + y) % 4 === 0 ? -16 : 6;
+            const n = rng.range(-6, 6);
+            return {
+              r: 120 + twist + n,
+              g: 110 + twist * 0.9 + n,
+              b: 92 + twist * 0.7 + n,
+              h: 160 + twist * 3,
+            };
+          },
+          0xa07
+        ).albedo,
+        roughness: 0.95,
+        metalness: 0.0,
+        flatShading: true,
+      })
+    ),
     getInspectableTextures() {
       const entries: Array<[string, string, THREE.MeshStandardMaterial]> = [
         ['stoneFloor', 'Каменные плиты', this.stoneFloor],
         ['carvedStone', 'Резной камень', this.carvedStone],
-        ['hammeredIron', 'Кованое железо', this.hammeredIron],
-        ['agedBronze', 'Старая бронза', this.agedBronze],
+        ['hammeredIron', 'Кованое железо (T4)', this.hammeredIron],
+        ['agedBronze', 'Старая бронза (T4)', this.agedBronze],
         ['roughTimber', 'Дерево / Лук', this.roughTimber],
-        ['quiltedLeather', 'Стёганая броня', this.quiltedLeather],
-        ['darkBootsLeather', 'Тёмная кожа', this.darkBootsLeather],
+        ['quiltedLeather', 'Стёганая броня (T4)', this.quiltedLeather],
+        ['darkBootsLeather', 'Тёмная кожа (T4)', this.darkBootsLeather],
+        ['t5RustyIron', 'T5 Ржавое железо (STR)', this.t5RustyIron],
+        ['t5WornBurlap', 'T5 Грубая дерюга', this.t5WornBurlap],
+        ['t5PatchedHide', 'T5 Латаная кожа (DEX)', this.t5PatchedHide],
+        ['t5AshCloth', 'T5 Пепельное сукно (INT)', this.t5AshCloth],
+        ['t5DullScale', 'T5 Тусклая чешуя (STR/DEX)', this.t5DullScale],
+        ['t5ChapelWool', 'T5 Сукно часовни (STR/INT)', this.t5ChapelWool],
+        ['t5HempRope', 'T5 Пеньковый шнур', this.t5HempRope],
         ['cloakFabric', 'Плащ героя', this.cloakFabric],
         ['skinTone', 'Кожа героя', this.skinTone],
         ['levaFace', 'Лицо Лёвы (48×48)', this.levaFace],
