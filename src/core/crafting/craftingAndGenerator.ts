@@ -12,6 +12,7 @@ import {
   ItemDefinition,
   ItemRarity,
   resolveArmorBaseTemplate,
+  resolveFlaskBaseForIlvl,
 } from '../items/itemDefinitions';
 import { SeededRandom } from '../math/random';
 import { clamp } from '../math/vec2';
@@ -1075,9 +1076,9 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
   {
     id: 'flaskLife',
     slot: 'flaskLife',
-    buttonLabel: '🧪 Жижка HP',
-    baseName: 'Жижка Жизни',
-    typeLine: 'Жижка Здоровья [1]',
+    buttonLabel: '🧪 Флакон HP',
+    baseName: 'Малый флакон жизни',
+    typeLine: 'Флакон жизни',
     iconGlyph: '🧪',
     gridWidth: 1,
     gridHeight: 2,
@@ -1086,9 +1087,9 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
   {
     id: 'flaskMana',
     slot: 'flaskMana',
-    buttonLabel: '⚗ Жижка MP',
-    baseName: 'Жижка Маны',
-    typeLine: 'Жижка Маны [2]',
+    buttonLabel: '⚗ Флакон MP',
+    baseName: 'Малый флакон маны',
+    typeLine: 'Флакон маны',
     iconGlyph: '⚗',
     gridWidth: 1,
     gridHeight: 2,
@@ -1447,46 +1448,84 @@ export function generateProceduralItem(
   }
 
   if (slot === 'flaskLife' || slot === 'flaskMana') {
-    const isLife = slot === 'flaskLife';
-    const recoverAmount = isLife
-      ? Math.round(58 + ilvl * 5.5)
-      : Math.round(38 + ilvl * 3.2);
-    const maxCharges = ilvl >= 25 ? 4 : 3;
-    const durationSec = 2.5;
+    const kind = slot === 'flaskLife' ? 'life' : 'mana';
+    const base = resolveFlaskBaseForIlvl(kind, ilvl);
+    // PoE 2 flasks drop Normal (White, 0 mods) or Magic (Blue, 1-2 local flask mods)
+    const finalRarity: ItemRarity = rarity === 'normal' ? 'normal' : 'magic';
+
+    let recoverAmount = base.recoverAmount;
+    let durationSec = base.durationSec;
+    let maxCharges = base.maxCharges;
+    let namePrefix = '';
+    let nameSuffix = '';
+    const extraNotes: string[] = [];
+
+    if (finalRarity === 'magic') {
+      // Prefix: Increased Recovery (+15..35%) OR Faster Recovery (-15..25% duration)
+      if (rng.chance(0.75)) {
+        if (rng.chance(0.55)) {
+          const pct = Math.floor(rng.range(15, 36));
+          recoverAmount = Math.round(recoverAmount * (1 + pct / 100));
+          namePrefix = 'Насыщенный ';
+          extraNotes.push(`+${pct}% к объёму восстановления`);
+        } else {
+          const spd = Math.floor(rng.range(15, 28));
+          durationSec = Math.max(1.5, Math.round((durationSec / (1 + spd / 100)) * 10) / 10);
+          namePrefix = 'Скорый ';
+          extraNotes.push(`+${spd}% к скорости восстановления`);
+        }
+      }
+      // Suffix: Extra Max Charges (+1..2)
+      if (rng.chance(0.65) || extraNotes.length === 0) {
+        const bonusCharges = ilvl >= 40 && rng.chance(0.45) ? 2 : 1;
+        maxCharges += bonusCharges;
+        nameSuffix = ' запаса';
+        extraNotes.push(`+${bonusCharges} к максимуму зарядов`);
+      }
+    }
+
+    const displayName = `${namePrefix}${base.baseName}${nameSuffix}`.trim();
     const flaskMeta: CraftableItemMeta = {
       presetId: preset.id,
       baseSlot: slot,
-      baseTypeLine: preset.typeLine,
-      baseName: isLife
-        ? ilvl >= 25
-          ? 'Крепкая Жижка Жизни'
-          : 'Мутная Жижка Жизни'
-        : ilvl >= 25
-          ? 'Чистая Жижка Маны'
-          : 'Холодная Жижка Маны',
+      baseTypeLine: base.typeLine,
+      baseName: displayName,
+      customFlavorText: base.flavorText,
       iconGlyph: preset.iconGlyph,
       gridWidth: 1,
       gridHeight: 2,
       audioMaterial: 'jewelry',
       itemLevel: ilvl,
       flask: {
-        kind: isLife ? 'life' : 'mana',
+        kind,
+        tier: base.tier,
+        sizeLabel: base.sizeLabel,
         recoverAmount,
         durationSec,
         maxCharges,
-        chargeCost: 1,
+        chargeCost: base.chargeCost,
       },
       implicitAffix: {
-        modGroup: isLife ? 'implicit_life_flask' : 'implicit_mana_flask',
-        label: `Восстанавливает ${recoverAmount} ${isLife ? 'Здоровья' : 'Маны'} за ${durationSec} сек. (${maxCharges} зар.)`,
-        rangeLabel: `${recoverAmount}`,
+        modGroup: kind === 'life' ? 'implicit_life_flask' : 'implicit_mana_flask',
+        label: '+1 заряд при убийстве врага',
+        rangeLabel: '1 заряд',
         apply: () => {},
       },
       rolledAffixes: [],
     };
-    const finalRarity: ItemRarity = rarity === 'unique' ? 'magic' : rarity;
+    const built = buildDefinitionFromCraftMeta(uniqueDefId, finalRarity, flaskMeta, rng);
+    // Append rolled magic flask mod lines so tooltip reflects exact local bonuses
+    for (const note of extraNotes) {
+      built.affixes.push({
+        kind: note.includes('заряд') ? 'suffix' : 'prefix',
+        tier: base.tier,
+        modGroup: note.includes('заряд') ? 'flask_max_charges' : 'flask_recovery',
+        label: note,
+        rangeLabel: `T${base.tier}`,
+      });
+    }
     return {
-      def: buildDefinitionFromCraftMeta(uniqueDefId, finalRarity, flaskMeta, rng),
+      def: built,
       craftMeta: flaskMeta,
     };
   }

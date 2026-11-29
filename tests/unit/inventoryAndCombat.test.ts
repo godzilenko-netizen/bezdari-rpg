@@ -670,19 +670,22 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(vis.bootsVisual).toBe('t4_str');
   });
 
-  it('auto-equips 2 starter Flasks («Жижки»), supports unequip/re-equip, HoT/MoT drinking, kill-charge refills, respawn refill & generator flasks', () => {
+  it('auto-equips 2 starter Small Flasks (T5), supports 5 size tiers by iLvl, unequip/re-equip, HoT/MoT drinking, kill-charge refills & generator flasks', () => {
     const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
     const inv = world.inventory;
 
-    // 1. Starter flasks auto-equipped at full charges (3/3)
+    // 1. Starter Small T5 flasks auto-equipped at full charges (4/4)
     const lifeFlask = inv.getEquipped('flaskLife');
     const manaFlask = inv.getEquipped('flaskMana');
     expect(lifeFlask?.defId).toBe('starter_life_flask');
     expect(manaFlask?.defId).toBe('starter_mana_flask');
+    expect(lifeFlask?.def.name).toBe('Малый флакон жизни');
+    expect(manaFlask?.def.name).toBe('Малый флакон маны');
     const hud0 = world.getFlaskHudState();
     expect(hud0.life.equipped).toBe(true);
-    expect(hud0.life.charges).toBe(3);
-    expect(hud0.mana.charges).toBe(3);
+    expect(hud0.life.tier).toBe(5);
+    expect(hud0.life.charges).toBe(4);
+    expect(hud0.mana.charges).toBe(4);
 
     // 2. Drinking life & mana flasks consumes 1 charge and smoothly restores HP & MP over world.step()
     world.player.hp = 40;
@@ -690,14 +693,14 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(world.useFlask('flaskLife').ok).toBe(true);
     expect(world.useFlask('flaskMana').ok).toBe(true);
     const hudAfterDrink = world.getFlaskHudState();
-    expect(hudAfterDrink.life.charges).toBe(2);
-    expect(hudAfterDrink.mana.charges).toBe(2);
+    expect(hudAfterDrink.life.charges).toBe(3);
+    expect(hudAfterDrink.mana.charges).toBe(3);
     expect(hudAfterDrink.life.activeRatio).toBeGreaterThan(0.5);
 
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 190; i++) {
       world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
     }
-    expect(world.player.hp).toBeGreaterThan(100);
+    expect(world.player.hp).toBeGreaterThan(110);
     expect(world.player.mana).toBeGreaterThan(50);
 
     // 3. Killing an enemy refills +1 charge to both flasks
@@ -716,8 +719,8 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
       if (g.aiState === 'dead') break;
     }
     expect(g.aiState).toBe('dead');
-    expect(world.getFlaskHudState().life.charges).toBe(3);
-    expect(world.getFlaskHudState().mana.charges).toBe(3);
+    expect(world.getFlaskHudState().life.charges).toBe(4);
+    expect(world.getFlaskHudState().mana.charges).toBe(4);
 
     // 4. Unequip flask -> useFlask returns ok:false; re-equip from bag restores slot
     expect(inv.unequipSlotToBag('flaskLife').ok).toBe(true);
@@ -726,13 +729,19 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(inv.equipFromBag(lifeFlask!.instanceId).ok).toBe(true);
     expect(inv.getEquipped('flaskLife')?.instanceId).toBe(lifeFlask!.instanceId);
 
-    // 5. Generator creates valid procedural flaskLife & flaskMana items
+    // 5. Generator scales all 5 flask sizes by zone iLvl (T5 Small -> T1 Sacred)
     inv.clearBackpack();
-    const genLife = inv.generateTestItem('flaskLife', 20, 'magic', false);
-    const genMana = inv.generateTestItem('flaskMana', 20, 'rare', false);
-    expect(genLife.ok).toBe(true);
-    expect(genMana.ok).toBe(true);
-    expect(genLife.item?.def.flask?.kind).toBe('life');
-    expect(genMana.item?.def.flask?.kind).toBe('mana');
+    const t5 = inv.generateTestItem('flaskLife', 5, 'normal', false).item!;
+    const t4 = inv.generateTestItem('flaskLife', 22, 'normal', false).item!;
+    const t3 = inv.generateTestItem('flaskLife', 38, 'normal', false).item!;
+    const t2 = inv.generateTestItem('flaskMana', 54, 'magic', false).item!;
+    const t1 = inv.generateTestItem('flaskLife', 75, 'magic', false).item!;
+    expect(t5.def.flask?.tier).toBe(5);
+    expect(t4.def.flask?.tier).toBe(4);
+    expect(t3.def.flask?.tier).toBe(3);
+    expect(t2.def.flask?.tier).toBe(2);
+    expect(t1.def.flask?.tier).toBe(1);
+    expect(t1.def.flask!.recoverAmount).toBeGreaterThan(t3.def.flask!.recoverAmount);
+    expect(t3.def.flask!.recoverAmount).toBeGreaterThan(t5.def.flask!.recoverAmount);
   });
 });

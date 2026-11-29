@@ -420,6 +420,8 @@ export interface InterpolatedPlayerView {
 export interface FlaskHudSlotState {
   equipped: boolean;
   name: string;
+  tier: 5 | 4 | 3 | 2 | 1;
+  sizeLabel: string;
   charges: number;
   maxCharges: number;
   recoverAmount: number;
@@ -469,14 +471,14 @@ export class PolygonWorld {
   private hitstopTimer = 0;
   private pendingStationApproach: InteractiveStationKind | null = null;
 
-  // Live Flask («Жижки») runtime state for slots [1] (flaskLife) and [2] (flaskMana)
-  private lifeFlaskCharges = 3;
-  private manaFlaskCharges = 3;
+  // Live Flask runtime state for slots [1] (flaskLife) and [2] (flaskMana)
+  private lifeFlaskCharges = 4;
+  private manaFlaskCharges = 4;
   private lifeFlaskActiveTimer = 0;
-  private lifeFlaskDuration = 2.5;
+  private lifeFlaskDuration = 3.0;
   private lifeFlaskRatePerSec = 0;
   private manaFlaskActiveTimer = 0;
-  private manaFlaskDuration = 2.5;
+  private manaFlaskDuration = 3.0;
   private manaFlaskRatePerSec = 0;
 
   constructor(seed: number, private readonly logger: DiagnosticLogger) {
@@ -2506,15 +2508,17 @@ export class PolygonWorld {
     const manaItem = this.inventory.getEquipped('flaskMana');
     const lSpec = lifeItem?.def.flask;
     const mSpec = manaItem?.def.flask;
-    const lMax = lSpec?.maxCharges ?? 3;
-    const mMax = mSpec?.maxCharges ?? 3;
+    const lMax = lSpec?.maxCharges ?? 4;
+    const mMax = mSpec?.maxCharges ?? 4;
     this.lifeFlaskCharges = Math.min(this.lifeFlaskCharges, lMax);
     this.manaFlaskCharges = Math.min(this.manaFlaskCharges, mMax);
 
     return {
       life: {
         equipped: Boolean(lifeItem && lSpec),
-        name: lifeItem?.def.name ?? 'Пустой слот жижки [1]',
+        name: lifeItem?.def.name ?? 'Флакон жизни [1]',
+        tier: lSpec?.tier ?? 5,
+        sizeLabel: lSpec?.sizeLabel ?? 'Малый',
         charges: lSpec ? this.lifeFlaskCharges : 0,
         maxCharges: lMax,
         recoverAmount: lSpec?.recoverAmount ?? 0,
@@ -2526,7 +2530,9 @@ export class PolygonWorld {
       },
       mana: {
         equipped: Boolean(manaItem && mSpec),
-        name: manaItem?.def.name ?? 'Пустой слот жижки [2]',
+        name: manaItem?.def.name ?? 'Флакон маны [2]',
+        tier: mSpec?.tier ?? 5,
+        sizeLabel: mSpec?.sizeLabel ?? 'Малый',
         charges: mSpec ? this.manaFlaskCharges : 0,
         maxCharges: mMax,
         recoverAmount: mSpec?.recoverAmount ?? 0,

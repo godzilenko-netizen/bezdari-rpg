@@ -685,6 +685,38 @@ select {
   height: 55.6%;
 }
 
+/* PATH OF EXILE 2 SEGMENTED GLOWING AZURE ENERGY SHIELD RING AROUND HP ORB */
+.orb-es-ring-svg {
+  position: absolute;
+  left: 37.2%;
+  top: 16.8%;
+  width: 52.8%;
+  height: 67.2%;
+  z-index: 7;
+  pointer-events: none;
+  overflow: visible;
+  filter: drop-shadow(0 0 6px rgba(72, 186, 255, 0.78));
+}
+
+.orb-es-ring-svg.es-depleted {
+  filter: none;
+}
+
+.es-seg-track {
+  fill: none;
+  stroke: rgba(8, 22, 46, 0.86);
+  stroke-width: 8.2;
+  stroke-linecap: butt;
+}
+
+.es-seg-fill {
+  fill: none;
+  stroke: url(#es_arc_grad);
+  stroke-width: 5.4;
+  stroke-linecap: butt;
+  transition: stroke-dashoffset 0.14s ease-out, opacity 0.14s ease-out;
+}
+
 .vital-orb.has-es {
   box-shadow:
     inset 0 0 22px rgba(105, 190, 255, 0.55),
@@ -795,6 +827,10 @@ select {
   left: 50%;
   top: 52%;
   transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.16;
   font-family: Georgia, 'Times New Roman', serif;
   font-size: 14.5px;
   font-weight: 700;
@@ -808,6 +844,20 @@ select {
   white-space: nowrap;
   pointer-events: none;
   z-index: 4;
+}
+
+.orb-hp-main {
+  font-size: 14.5px;
+}
+
+.orb-es-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #8ee0ff;
+  text-shadow:
+    0 0 7px rgba(56, 178, 255, 0.85),
+    0 1px 3px #000;
 }
 
 /* CARVED DARK BASALT STONE & FORGED BRONZE SIDE-WING CONSOLES */
@@ -879,7 +929,7 @@ select {
   box-shadow: 1px 0 0 rgba(0, 0, 0, 0.8);
 }
 
-/* LIVE INTERACTIVE ALCHEMICAL FLASK ("ЖИЖКИ") BOTTLES [1] & [2] */
+/* LIVE INTERACTIVE ALCHEMICAL FLASK BOTTLES [1] & [2] */
 .d2-flask-rack {
   display: flex;
   gap: 7px;
@@ -1608,108 +1658,63 @@ select {
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85);
 }
 
-/* Enlarged Stone Paperdoll Stage (648px wide x 390px tall) */
+/* Enlarged Stone Paperdoll Stage (648px wide x 436px tall — includes 2 Flask Slots right below Belt!) */
 .paperdoll-stage {
   position: relative;
   width: 648px;
-  height: 390px;
+  height: 436px;
   margin-bottom: 12px;
   background: radial-gradient(circle at 50% 48%, rgba(56, 42, 27, 0.44) 0%, rgba(8, 10, 14, 0.9) 78%);
   border: 1px solid rgba(168, 131, 77, 0.56);
   box-shadow: inset 0 0 26px rgba(0, 0, 0, 0.88);
 }
 
-/* Bottom Dedicated 2-Slot Flask ("Жижки") Shelf inside Inventory [I] */
-.inv-flask-belt-section {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(168, 131, 77, 0.45);
+/* PoE 2 Paperdoll Flask Slots positioned directly beneath the Belt */
+.eq-slot.paperdoll-flask-slot {
+  background: radial-gradient(circle at 50% 45%, rgba(28, 24, 20, 0.92) 0%, rgba(9, 10, 14, 0.98) 100%);
+  border: 1px solid #7c603a;
+  box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.92);
 }
 
-.inv-flask-shelf {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  width: 648px;
+.eq-slot.paperdoll-flask-slot.life.filled {
+  border-color: #b5584b;
+  background: radial-gradient(circle at 50% 55%, rgba(72, 18, 18, 0.58) 0%, rgba(12, 14, 20, 0.96) 80%);
 }
 
-.eq-slot.inv-flask-slot {
-  position: relative;
-  height: 78px;
-  padding: 8px 12px 8px 10px;
-  flex-direction: row;
-  justify-content: flex-start;
-  align-items: center;
-  gap: 12px;
-  background: linear-gradient(180deg, rgba(22, 25, 34, 0.92) 0%, rgba(11, 13, 19, 0.96) 100%);
-  border: 2px solid #785d38;
-  box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.88);
+.eq-slot.paperdoll-flask-slot.mana.filled {
+  border-color: #4c82c7;
+  background: radial-gradient(circle at 50% 55%, rgba(18, 42, 78, 0.58) 0%, rgba(12, 14, 20, 0.96) 80%);
 }
 
-.eq-slot.inv-flask-slot.life.filled {
-  border-color: #b85c4e;
-  background: linear-gradient(90deg, rgba(64, 20, 20, 0.56) 0%, rgba(16, 18, 25, 0.95) 68%);
+.eq-slot.paperdoll-flask-slot .flask-bottle-svg {
+  width: 40px;
+  height: 70px;
+  margin-top: 4px;
 }
 
-.eq-slot.inv-flask-slot.mana.filled {
-  border-color: #4f81c4;
-  background: linear-gradient(90deg, rgba(20, 42, 74, 0.56) 0%, rgba(16, 18, 25, 0.95) 68%);
-}
-
-.inv-flask-bind {
+.pd-flask-charges {
   position: absolute;
-  top: 5px;
-  right: 8px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #e6c690;
-  padding: 1px 5px;
-  background: rgba(10, 12, 16, 0.85);
-  border: 1px solid rgba(168, 131, 77, 0.5);
+  top: 2px;
+  left: 3px;
+  padding: 0 3px;
+  background: rgba(8, 10, 14, 0.9);
+  border: 1px solid rgba(168, 131, 77, 0.52);
   border-radius: 2px;
-}
-
-.inv-flask-bottle-wrap {
-  width: 38px;
-  height: 62px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.inv-flask-bottle-wrap .flask-bottle-svg {
-  width: 36px;
-  height: 62px;
-  margin-top: 0;
-}
-
-.inv-flask-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
-  gap: 3px;
-  min-width: 0;
-}
-
-.inv-flask-name {
-  font-family: Georgia, 'Times New Roman', serif;
-  font-size: 13.5px;
+  font-size: 9px;
   font-weight: 700;
-  color: #f6e9d2;
-  padding-right: 30px;
+  color: #ebd8b7;
+  z-index: 4;
 }
 
-.inv-flask-empty-title {
-  font-family: Georgia, 'Times New Roman', serif;
-  font-size: 13px;
-  color: rgba(210, 194, 168, 0.62);
-}
-
-.inv-flask-sub {
-  font-size: 11.5px;
-  color: #b7aa96;
+.pd-flask-bind {
+  position: absolute;
+  bottom: 2px;
+  right: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #dfcba5;
+  text-shadow: 0 1px 3px #000;
+  z-index: 4;
 }
 
 .weapon-set-tabs {

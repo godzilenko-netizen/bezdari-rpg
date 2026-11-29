@@ -23,12 +23,180 @@ export type EquipmentSlotId =
   | 'flaskLife'
   | 'flaskMana';
 
+export type FlaskTier = 5 | 4 | 3 | 2 | 1;
+
 export interface FlaskSpec {
   kind: 'life' | 'mana';
+  tier: FlaskTier;
+  sizeLabel: string;
   recoverAmount: number;
   durationSec: number;
   maxCharges: number;
   chargeCost: number;
+}
+
+export interface FlaskBaseCatalogEntry {
+  kind: 'life' | 'mana';
+  tier: FlaskTier;
+  minIlvl: number;
+  sizeLabel: string;
+  baseName: string;
+  typeLine: string;
+  recoverAmount: number;
+  durationSec: number;
+  maxCharges: number;
+  chargeCost: number;
+  flavorText: string;
+}
+
+/**
+ * 5 Canonical Flask Sizes (T5 Small -> T1 Sacred) scaled to match the ARPG Manual HP/MP curve by zone iLvl.
+ */
+export const FLASK_BASE_CATALOG: readonly FlaskBaseCatalogEntry[] = [
+  // === LIFE FLASKS ===
+  {
+    kind: 'life',
+    tier: 5,
+    minIlvl: 1,
+    sizeLabel: 'Малый',
+    baseName: 'Малый флакон жизни',
+    typeLine: 'Флакон жизни • Малый (T5)',
+    recoverAmount: 75,
+    durationSec: 3.0,
+    maxCharges: 4,
+    chargeCost: 1,
+    flavorText: 'Узкая дорожная склянка с горьким багровым отваром лесных трав.',
+  },
+  {
+    kind: 'life',
+    tier: 4,
+    minIlvl: 17,
+    sizeLabel: 'Средний',
+    baseName: 'Средний флакон жизни',
+    typeLine: 'Флакон жизни • Средний (T4)',
+    recoverAmount: 165,
+    durationSec: 3.0,
+    maxCharges: 5,
+    chargeCost: 1,
+    flavorText: 'Пузатая гарнизонная фляга — проверенное средство для затяжных стычек.',
+  },
+  {
+    kind: 'life',
+    tier: 3,
+    minIlvl: 33,
+    sizeLabel: 'Большой',
+    baseName: 'Большой флакон жизни',
+    typeLine: 'Флакон жизни • Большой (T3)',
+    recoverAmount: 310,
+    durationSec: 3.0,
+    maxCharges: 6,
+    chargeCost: 1,
+    flavorText: 'Гранёный алхимический сосуд с густым эликсиром, затягивающим глубокие раны.',
+  },
+  {
+    kind: 'life',
+    tier: 2,
+    minIlvl: 49,
+    sizeLabel: 'Огромный',
+    baseName: 'Огромный флакон жизни',
+    typeLine: 'Флакон жизни • Огромный (T2)',
+    recoverAmount: 520,
+    durationSec: 3.0,
+    maxCharges: 7,
+    chargeCost: 1,
+    flavorText: 'Тяжёлый графин окованного стекла, способный вернуть бойца с самого края.',
+  },
+  {
+    kind: 'life',
+    tier: 1,
+    minIlvl: 65,
+    sizeLabel: 'Священный',
+    baseName: 'Священный флакон жизни',
+    typeLine: 'Флакон жизни • Священный (T1)',
+    recoverAmount: 820,
+    durationSec: 3.0,
+    maxCharges: 8,
+    chargeCost: 1,
+    flavorText: 'Храмовый реликварий в золочёной оплётке, хранящий чистый жизненный жар.',
+  },
+  // === MANA FLASKS ===
+  {
+    kind: 'mana',
+    tier: 5,
+    minIlvl: 1,
+    sizeLabel: 'Малый',
+    baseName: 'Малый флакон маны',
+    typeLine: 'Флакон маны • Малый (T5)',
+    recoverAmount: 45,
+    durationSec: 3.0,
+    maxCharges: 4,
+    chargeCost: 1,
+    flavorText: 'Прохладная лазурная настойка в скромной склянке, проясняющая разум.',
+  },
+  {
+    kind: 'mana',
+    tier: 4,
+    minIlvl: 17,
+    sizeLabel: 'Средний',
+    baseName: 'Средний флакон маны',
+    typeLine: 'Флакон маны • Средний (T4)',
+    recoverAmount: 85,
+    durationSec: 3.0,
+    maxCharges: 5,
+    chargeCost: 1,
+    flavorText: 'Родниковая эссенция, настоянная на толчёном кварце и полыни.',
+  },
+  {
+    kind: 'mana',
+    tier: 3,
+    minIlvl: 33,
+    sizeLabel: 'Большой',
+    baseName: 'Большой флакон маны',
+    typeLine: 'Флакон маны • Большой (T3)',
+    recoverAmount: 145,
+    durationSec: 3.0,
+    maxCharges: 6,
+    chargeCost: 1,
+    flavorText: 'Гранёный флакон с мерцающим настоем, питающим поток умений.',
+  },
+  {
+    kind: 'mana',
+    tier: 2,
+    minIlvl: 49,
+    sizeLabel: 'Огромный',
+    baseName: 'Огромный флакон маны',
+    typeLine: 'Флакон маны • Огромный (T2)',
+    recoverAmount: 225,
+    durationSec: 3.0,
+    maxCharges: 7,
+    chargeCost: 1,
+    flavorText: 'Вместительный сосуд из дымчатого хрусталя, полный ледяного эфира.',
+  },
+  {
+    kind: 'mana',
+    tier: 1,
+    minIlvl: 65,
+    sizeLabel: 'Священный',
+    baseName: 'Священный флакон маны',
+    typeLine: 'Флакон маны • Священный (T1)',
+    recoverAmount: 340,
+    durationSec: 3.0,
+    maxCharges: 8,
+    chargeCost: 1,
+    flavorText: 'Освящённый фиал высшей очистки, дарующий неиссякаемую ясность духа.',
+  },
+];
+
+export function resolveFlaskBaseForIlvl(
+  kind: 'life' | 'mana',
+  itemLevel: number
+): FlaskBaseCatalogEntry {
+  const candidates = FLASK_BASE_CATALOG.filter((e) => e.kind === kind && itemLevel >= e.minIlvl);
+  if (candidates.length === 0) {
+    return FLASK_BASE_CATALOG.find((e) => e.kind === kind && e.tier === 5)!;
+  }
+  candidates.sort((a, b) => b.minIlvl - a.minIlvl);
+  return candidates[0]!;
 }
 
 export type ItemRarity = 'normal' | 'magic' | 'rare' | 'unique';
@@ -937,10 +1105,10 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
 
   starter_life_flask: {
     id: 'starter_life_flask',
-    name: 'Мутная Жижка Жизни',
-    typeLine: 'Жижка Здоровья [1]',
+    name: 'Малый флакон жизни',
+    typeLine: 'Флакон жизни • Малый (T5)',
     slot: 'flaskLife',
-    rarity: 'magic',
+    rarity: 'normal',
     itemLevel: 1,
     gridWidth: 1,
     gridHeight: 2,
@@ -948,9 +1116,11 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     iconGlyph: '🧪',
     flask: {
       kind: 'life',
-      recoverAmount: 65,
-      durationSec: 2.5,
-      maxCharges: 3,
+      tier: 5,
+      sizeLabel: 'Малый',
+      recoverAmount: 75,
+      durationSec: 3.0,
+      maxCharges: 4,
       chargeCost: 1,
     },
     affixes: [
@@ -958,26 +1128,19 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
         kind: 'implicit',
         tier: 5,
         modGroup: 'implicit_life_flask',
-        label: 'Восстанавливает 65 Здоровья за 2.5 сек. (3 заряда)',
-        rangeLabel: '55–75',
-      },
-      {
-        kind: 'suffix',
-        tier: 5,
-        modGroup: 'flask_charge_kill',
         label: '+1 заряд при убийстве врага',
         rangeLabel: '1 заряд',
       },
     ],
-    flavorText: 'Терпкий багровый отвар из лесных кореньев — горчит, но быстро ставит на ноги.',
+    flavorText: 'Узкая дорожная склянка с горьким багровым отваром лесных трав.',
   },
 
   starter_mana_flask: {
     id: 'starter_mana_flask',
-    name: 'Холодная Жижка Маны',
-    typeLine: 'Жижка Маны [2]',
+    name: 'Малый флакон маны',
+    typeLine: 'Флакон маны • Малый (T5)',
     slot: 'flaskMana',
-    rarity: 'magic',
+    rarity: 'normal',
     itemLevel: 1,
     gridWidth: 1,
     gridHeight: 2,
@@ -985,9 +1148,11 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     iconGlyph: '⚗',
     flask: {
       kind: 'mana',
-      recoverAmount: 42,
-      durationSec: 2.5,
-      maxCharges: 3,
+      tier: 5,
+      sizeLabel: 'Малый',
+      recoverAmount: 45,
+      durationSec: 3.0,
+      maxCharges: 4,
       chargeCost: 1,
     },
     affixes: [
@@ -995,18 +1160,11 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
         kind: 'implicit',
         tier: 5,
         modGroup: 'implicit_mana_flask',
-        label: 'Восстанавливает 42 Маны за 2.5 сек. (3 заряда)',
-        rangeLabel: '35–50',
-      },
-      {
-        kind: 'suffix',
-        tier: 5,
-        modGroup: 'flask_charge_kill',
         label: '+1 заряд при убийстве врага',
         rangeLabel: '1 заряд',
       },
     ],
-    flavorText: 'Ледяная лазурная настойка, проясняющая разум и питающая поток Ци.',
+    flavorText: 'Прохладная лазурная настойка в скромной склянке, проясняющая разум.',
   },
 };
 
