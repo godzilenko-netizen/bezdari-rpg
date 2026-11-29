@@ -12,6 +12,7 @@
   --rarity-rare: #e6c155;
   --rarity-unique: #dd6b20;
   --cell-px: 48px;
+  --hud-scale: 1;
 }
 
 * {
@@ -578,6 +579,8 @@ select {
   align-items: flex-end;
   pointer-events: auto;
   z-index: 22;
+  transform: scale(var(--hud-scale));
+  transform-origin: bottom left;
 }
 
 .poe-corner-right {
@@ -588,6 +591,8 @@ select {
   align-items: flex-end;
   pointer-events: auto;
   z-index: 22;
+  transform: scale(var(--hud-scale));
+  transform-origin: bottom right;
 }
 
 .corner-orb-shell {
@@ -962,9 +967,9 @@ select {
 .poe-edge-xp {
   position: absolute;
   bottom: 0;
-  left: 462px;
-  right: 526px;
-  height: 11px;
+  left: calc(462px * var(--hud-scale));
+  right: calc(526px * var(--hud-scale));
+  height: calc(11px * var(--hud-scale));
   background: #0b0d12;
   border-top: 1px solid #7d613b;
   z-index: 21;
@@ -973,9 +978,10 @@ select {
 
 .poe-level-plaque {
   position: absolute;
-  bottom: 12px;
+  bottom: calc(12px * var(--hud-scale));
   left: 50%;
-  transform: translateX(-50%);
+  transform: translateX(-50%) scale(var(--hud-scale));
+  transform-origin: bottom center;
   padding: 5px 22px 6px;
   background: linear-gradient(180deg, #2b2219 0%, #120f0c 100%);
   border: 1px solid #bd9357;
@@ -2152,4 +2158,212 @@ select {
   border: 2px solid #ffd57e;
   background: linear-gradient(180deg, #33271a 0%, #181410 100%);
   box-shadow: 0 0 14px rgba(255, 213, 126, 0.3);
+}
+
+
+/* ==========================================================================
+   LARGE PAN/ZOOM PASSIVE CONSTELLATION BOARD [P] + ASCENDANCY SPHERE
+   ========================================================================== */
+.passive-pan-viewport {
+  position: relative;
+  overflow: hidden;
+  cursor: grab;
+  border: 1px solid rgba(145, 110, 63, 0.48);
+  background: radial-gradient(circle at 50% 50%, rgba(36, 28, 20, 0.5) 0%, rgba(7, 9, 13, 0.99) 85%);
+  min-height: 0;
+}
+
+.passive-pan-viewport.panning {
+  cursor: grabbing;
+}
+
+.passive-world-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2000px;
+  height: 1400px;
+  transform-origin: 0 0;
+  background:
+    radial-gradient(circle at 50% 30%, rgba(99, 179, 237, 0.1) 0%, transparent 28%),
+    radial-gradient(circle at 50% 36%, rgba(212, 164, 90, 0.08) 0%, transparent 48%),
+    repeating-radial-gradient(circle at 50% 36%, transparent 0, transparent 118px, rgba(120, 95, 60, 0.12) 119px, transparent 120px);
+}
+
+.passive-world-stage .tree-links-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.ascendancy-sphere-medallion {
+  position: absolute;
+  width: 174px;
+  height: 174px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  text-align: center;
+  cursor: pointer;
+  z-index: 3;
+  background: radial-gradient(circle at 50% 38%, #2a2438 0%, #0e0c15 70%);
+  border: 4px double #8a6d43;
+  box-shadow:
+    0 0 36px rgba(159, 122, 234, 0.32),
+    inset 0 0 28px rgba(0, 0, 0, 0.9);
+  color: #cbb898;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ascendancy-sphere-medallion.selected {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 4px;
+}
+
+.ascendancy-sphere-medallion .asc-socket {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px dashed #6d5a3c;
+  background: #0b0d12;
+}
+
+.ascendancy-sphere-medallion .asc-title {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #f0dcb4;
+  margin-top: 4px;
+}
+
+.passive-zoom-controls {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  gap: 5px;
+  z-index: 6;
+}
+
+/* ==========================================================================
+   NON-BLOCKING FLOATING SKILLS & SOCKETS PANEL [G] + DRAG & DROP
+   ========================================================================== */
+.skills-floating-panel {
+  position: absolute;
+  top: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(1040px, 92vw);
+  max-height: calc(100vh - 265px);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 20px 16px;
+  background: linear-gradient(180deg, rgba(16, 19, 27, 0.99) 0%, rgba(9, 11, 16, 0.99) 100%);
+  border: 2px solid #a8824c;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.95);
+  pointer-events: auto;
+  z-index: 36;
+}
+
+.skills-floating-panel .support-gems-grid {
+  grid-template-columns: repeat(6, 1fr);
+}
+
+.skill-drag-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.held-skill-ghost {
+  position: fixed;
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  background: rgba(24, 28, 40, 0.92);
+  border: 2px solid #ffd57e;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  z-index: 99;
+  transform: translate(-50%, -50%);
+}
+
+.poe-skill-slot.skill-drop-target {
+  border-color: #68d391;
+  box-shadow: 0 0 14px rgba(104, 211, 145, 0.75), inset 0 0 12px rgba(104, 211, 145, 0.4);
+}
+
+/* ==========================================================================
+   HOTBAR SKILL TOOLTIP & SLOT POPOVER (assign / remove skills)
+   ========================================================================== */
+.skill-hud-tooltip {
+  position: fixed;
+  width: 320px;
+  background: rgba(10, 11, 15, 0.98);
+  border: 1px solid #a8824c;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.94);
+  pointer-events: none;
+  z-index: 97;
+  padding: 11px 14px 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.hotbar-slot-popover {
+  position: fixed;
+  min-width: 235px;
+  max-width: 300px;
+  background: linear-gradient(180deg, #1c2030 0%, #0d0f16 100%);
+  border: 1px solid #c9a15f;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.94);
+  z-index: 96;
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: auto;
+}
+
+.popover-title {
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #cbb898;
+  padding: 2px 4px 4px;
+}
+
+.popover-item-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  background: #151822;
+  border: 1px solid #4f4230;
+  color: #f1e5cf;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.popover-item-btn:hover {
+  border-color: #ffd57e;
+  background: #272014;
+}
+
+.popover-item-btn.danger {
+  border-color: #b54238;
+  color: #ffb4ab;
+  background: #2a1214;
+}
+
+.popover-item-btn.current {
+  border-color: #68d391;
 }

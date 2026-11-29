@@ -141,6 +141,23 @@ export class GameUiController {
   private selectedPassiveNodeId: string | null = null;
   private selectedActiveSkillId: string | null = null;
   private selectedSupportGemId: SupportGemId = 'sup_heavy_impact';
+
+  // Passive tree pan/zoom state (large constellation board 2000x1400)
+  private passivePanX = 0;
+  private passivePanY = 0;
+  private passiveZoom = 0.92;
+  private passiveViewInitialized = false;
+  private passiveDragging = false;
+  private passiveDragMoved = false;
+  private passiveDragStart = { x: 0, y: 0, panX: 0, panY: 0 };
+
+  // Skill drag & drop from [G] onto the hotbar
+  private skillDrag: { skillId: string; icon: string } | null = null;
+  private popoverSlot: HotbarSlotId | null = null;
+  private passiveViewportEl!: HTMLElement;
+  private skillGhostEl!: HTMLElement;
+  private skillTooltipEl!: HTMLElement;
+  private hotbarPopoverEl!: HTMLElement;
   private codexModalOpen = false;
   private altInspectHeld = false;
   private hoveredTooltipItem: { item: ItemInstance; hint: string; x: number; y: number } | null =
@@ -238,8 +255,10 @@ export class GameUiController {
   ) {
     this.root = container;
     this.settings = structuredClone(initialSettings);
+    this.applyHudScale();
     this.buildDom();
     this.bindGlobalPointerDrag();
+    this.bindSkillDragAndPopoverGlobals();
     this.bindStateEvents();
     this.syncVisibility();
   }
@@ -262,12 +281,18 @@ export class GameUiController {
 
   public openBuildWindow(kind: ActiveBuildWindowId): void {
     this.activeBuildWindow = kind;
+    this.cancelSkillDrag();
+    this.closeHotbarPopover();
+    this.hideSkillTooltip();
     if (kind !== 'none') {
       this.cancelHeldItem();
       this.hideTooltip();
       this.renderBuildWindowsDom();
     }
     this.syncVisibility();
+    if (kind === 'passives' && !this.passiveViewInitialized) {
+      this.resetPassiveView();
+    }
   }
 
   public toggleBuildWindow(kind: Exclude<ActiveBuildWindowId, 'none'>): void {
@@ -381,8 +406,13 @@ export class GameUiController {
 
   public syncExternalSettings(next: GameSettings): void {
     this.settings = structuredClone(next);
+    this.applyHudScale();
     this.refreshSettingsControls();
     this.refreshInspectorState();
+  }
+
+  private applyHudScale(): void {
+    document.documentElement.style.setProperty('--hud-scale', String(this.settings.display.hudScale));
   }
 
   public spawnFloatingDamage(
@@ -536,6 +566,14 @@ export class GameUiController {
             <div class="setting-control">
               <input id="insp-dither" type="range" min="0" max="1" step="0.05" />
               <span id="insp-dither-val" class="setting-val"></span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <label>Размер нижнего HUD</label>
+            <div class="setting-control">
+              <input id="insp-hud-scale" type="range" min="0.65" max="1.35" step="0.05" />
+              <span id="insp-hud-scale-val" class="setting-val"></span>
             </div>
           </div>
 
@@ -782,7 +820,14 @@ export class GameUiController {
             </div>
 
             <div class="build-tree-split">
-              <div id="passive-tree-board" class="tree-canvas-board"></div>
+              <div id="passive-pan-viewport" class="passive-pan-viewport">
+                <div id="passive-tree-board" class="passive-world-stage"></div>
+                <div class="passive-zoom-controls">
+                  <button type="button" id="btn-ptree-zoom-out" class="small-btn">−</button>
+                  <button type="button" id="btn-ptree-zoom-in" class="small-btn">+</button>
+                  <button type="button" id="btn-ptree-center" class="small-btn">🎯 Центр</button>
+                </div>
+              </div>
               <div id="passive-node-inspector" class="tree-inspector-card"></div>
             </div>
           </div>
@@ -812,9 +857,8 @@ export class GameUiController {
           </div>
         </section>
 
-        <!-- WINDOW 3 [G]: PATH OF EXILE 2 SKILLS & SUPPORT GEM SOCKETS -->
-        <section id="window-skill-sockets" class="build-window-backdrop hidden">
-          <div class="build-window-panel">
+        <!-- WINDOW 3 [G]: POE 2 SKILLS & SUPPORT GEM SOCKETS (NON-BLOCKING, DRAG SKILLS TO HOTBAR) -->
+        <section id="window-skill-sockets" class="skills-floating-panel hidden">
             <div class="build-win-topbar">
               <div class="build-win-switcher">
                 <button type="button" data-open-bwin="passives" class="build-switch-pill">🌿 Древо Пассивок [P]</button>
@@ -822,7 +866,7 @@ export class GameUiController {
                 <button type="button" data-open-bwin="sockets" class="build-switch-pill active">💎 Скиллы и Сокеты [G]</button>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
-                <span style="font-size:12px;color:#cbb898;">Выберите камень поддержки снизу и кликните по гнезду (ПКМ — вынуть)</span>
+                <span style="font-size:12px;color:#cbb898;">Перетащите иконку скилла на ячейку внизу справа • камень снизу → клик по гнезду (ПКМ — вынуть)</span>
                 <button data-close-bwin="1" type="button" class="small-btn primary">Закрыть [Esc]</button>
               </div>
             </div>
@@ -838,7 +882,6 @@ export class GameUiController {
               </div>
               <div id="support-gems-palette" class="support-gems-grid"></div>
             </div>
-          </div>
         </section>
 
         <!-- MONUMENTAL SPLIT CORNER HUD (POE 2 STYLE, SCALED UP) -->
@@ -950,7 +993,10 @@ export class GameUiController {
 
       <!-- FLOATING CURSOR ITEM GHOST & POE TOOLTIP -->
       <div id="held-item-ghost" class="held-item-ghost hidden"></div>
+      <div id="held-skill-ghost" class="held-skill-ghost hidden"></div>
       <div id="poe-tooltip" class="poe-tooltip hidden"></div>
+      <div id="skill-hud-tooltip" class="skill-hud-tooltip hidden"></div>
+      <div id="hotbar-slot-popover" class="hotbar-slot-popover hidden"></div>
 
       <!-- PAUSE MODAL -->
       <section id="modal-pause" class="modal-backdrop hidden">
@@ -1009,6 +1055,14 @@ export class GameUiController {
             <div class="setting-control">
               <input id="set-dither" type="range" min="0" max="1" step="0.05" />
               <span id="set-dither-val" class="setting-val"></span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <label for="set-hud-scale">Размер нижнего интерфейса (HUD)</label>
+            <div class="setting-control">
+              <input id="set-hud-scale" type="range" min="0.65" max="1.35" step="0.05" />
+              <span id="set-hud-scale-val" class="setting-val"></span>
             </div>
           </div>
 
@@ -1085,6 +1139,10 @@ export class GameUiController {
     this.debugLogsEl = this.q('#debug-logs');
 
     this.passiveTreeWinEl = this.q('#window-passive-tree');
+    this.passiveViewportEl = this.q('#passive-pan-viewport');
+    this.skillGhostEl = this.q('#held-skill-ghost');
+    this.skillTooltipEl = this.q('#skill-hud-tooltip');
+    this.hotbarPopoverEl = this.q('#hotbar-slot-popover');
     this.passivePtsBadgeEl = this.q('#passive-pts-badge');
     this.passiveBoardEl = this.q('#passive-tree-board');
     this.passiveInspectorEl = this.q('#passive-node-inspector');
@@ -1380,16 +1438,34 @@ export class GameUiController {
 
     // Hotbar slot click triggers bound skill (or opens [G] Sockets if unbound!)
     this.root.querySelectorAll<HTMLElement>('[data-hud-slot]').forEach((slotEl) => {
+      const slot = slotEl.dataset.hudSlot as HotbarSlotId;
+      slotEl.addEventListener('contextmenu', (e) => e.preventDefault());
+      slotEl.addEventListener('mouseenter', () => {
+        if (this.skillDrag || this.popoverSlot) return;
+        this.showSkillTooltip(slot, slotEl);
+      });
+      slotEl.addEventListener('mouseleave', () => this.hideSkillTooltip());
       slotEl.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
-        const slot = slotEl.dataset.hudSlot as HotbarSlotId;
+        if (this.skillDrag) return;
+        this.callbacks.onUiSound();
         const boundId = this.world.inventory.getHotbarBindings()[slot];
-        if (boundId || slot === 'LMB') {
-          this.callbacks.onHotbarSkillClicked?.(slot);
-        } else {
-          this.callbacks.onUiSound();
-          this.openBuildWindow('sockets');
+        if (e.button === 2) {
+          e.preventDefault();
+          this.openHotbarPopover(slot, slotEl);
+          return;
         }
+        if (e.button !== 0) return;
+        if (this.popoverSlot === slot) {
+          this.closeHotbarPopover();
+          return;
+        }
+        if (!boundId && slot !== 'LMB') {
+          this.openHotbarPopover(slot, slotEl);
+          return;
+        }
+        this.closeHotbarPopover();
+        this.callbacks.onHotbarSkillClicked?.(slot);
       });
     });
 
@@ -1657,6 +1733,260 @@ export class GameUiController {
       this.world.inventory.respecActiveSkills();
       this.renderBuildWindowsDom();
     });
+
+    // Passive tree pan / zoom
+    const vp = this.passiveViewportEl;
+    vp.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if ((e.target as HTMLElement).closest('.passive-zoom-controls')) return;
+      this.passiveDragging = true;
+      this.passiveDragMoved = false;
+      this.passiveDragStart = {
+        x: e.clientX,
+        y: e.clientY,
+        panX: this.passivePanX,
+        panY: this.passivePanY,
+      };
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!this.passiveDragging) return;
+      const dx = e.clientX - this.passiveDragStart.x;
+      const dy = e.clientY - this.passiveDragStart.y;
+      if (!this.passiveDragMoved && Math.hypot(dx, dy) > 4) {
+        this.passiveDragMoved = true;
+        vp.classList.add('panning');
+      }
+      if (this.passiveDragMoved) {
+        this.passivePanX = this.passiveDragStart.panX + dx;
+        this.passivePanY = this.passiveDragStart.panY + dy;
+        this.applyPassiveTransform();
+      }
+    });
+    window.addEventListener('pointerup', () => {
+      if (!this.passiveDragging) return;
+      this.passiveDragging = false;
+      vp.classList.remove('panning');
+      // keep passiveDragMoved true until the click event that follows has been swallowed
+      window.setTimeout(() => {
+        this.passiveDragMoved = false;
+      }, 0);
+    });
+    vp.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        const rect = vp.getBoundingClientRect();
+        this.zoomPassiveAt(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX - rect.left, e.clientY - rect.top);
+      },
+      { passive: false }
+    );
+    this.q('#btn-ptree-zoom-in').addEventListener('click', () => {
+      const r = vp.getBoundingClientRect();
+      this.zoomPassiveAt(1.15, r.width / 2, r.height / 2);
+    });
+    this.q('#btn-ptree-zoom-out').addEventListener('click', () => {
+      const r = vp.getBoundingClientRect();
+      this.zoomPassiveAt(1 / 1.15, r.width / 2, r.height / 2);
+    });
+    this.q('#btn-ptree-center').addEventListener('click', () => {
+      this.resetPassiveView();
+    });
+  }
+
+  private applyPassiveTransform(): void {
+    this.passiveBoardEl.style.transform = `translate(${this.passivePanX}px, ${this.passivePanY}px) scale(${this.passiveZoom})`;
+  }
+
+  private zoomPassiveAt(factor: number, px: number, py: number): void {
+    const next = clamp(this.passiveZoom * factor, 0.55, 1.45);
+    const f = next / this.passiveZoom;
+    this.passivePanX = px - (px - this.passivePanX) * f;
+    this.passivePanY = py - (py - this.passivePanY) * f;
+    this.passiveZoom = next;
+    this.applyPassiveTransform();
+  }
+
+  private resetPassiveView(): void {
+    const r = this.passiveViewportEl.getBoundingClientRect();
+    const w = r.width || 800;
+    const h = r.height || 600;
+    this.passiveZoom = 0.78;
+    this.passivePanX = w / 2 - 1000 * this.passiveZoom;
+    this.passivePanY = h / 2 - 510 * this.passiveZoom;
+    this.passiveViewInitialized = true;
+    this.applyPassiveTransform();
+  }
+
+  // =========================================================================
+  // SKILL DRAG & DROP ([G] -> HOTBAR), HOTBAR TOOLTIP, SLOT POPOVER
+  // =========================================================================
+
+  public hasActiveSkillDrag(): boolean {
+    return this.skillDrag !== null;
+  }
+
+  public cancelSkillDrag(): void {
+    if (!this.skillDrag) return;
+    this.skillDrag = null;
+    this.skillGhostEl.classList.add('hidden');
+    this.root
+      .querySelectorAll('.skill-drop-target')
+      .forEach((n) => n.classList.remove('skill-drop-target'));
+  }
+
+  public isHotbarPopoverOpen(): boolean {
+    return this.popoverSlot !== null;
+  }
+
+  public closeHotbarPopover(): void {
+    this.popoverSlot = null;
+    this.hotbarPopoverEl.classList.add('hidden');
+  }
+
+  private startSkillDrag(skillId: string, icon: string, e: PointerEvent): void {
+    this.skillDrag = { skillId, icon };
+    this.skillGhostEl.textContent = icon;
+    this.skillGhostEl.style.left = `${e.clientX}px`;
+    this.skillGhostEl.style.top = `${e.clientY}px`;
+    this.skillGhostEl.classList.remove('hidden');
+    this.root
+      .querySelectorAll('[data-hud-slot]')
+      .forEach((n) => n.classList.add('skill-drop-target'));
+    this.hideSkillTooltip();
+    this.closeHotbarPopover();
+  }
+
+  private bindSkillDragAndPopoverGlobals(): void {
+    window.addEventListener('pointermove', (e) => {
+      if (!this.skillDrag) return;
+      this.skillGhostEl.style.left = `${e.clientX}px`;
+      this.skillGhostEl.style.top = `${e.clientY}px`;
+    });
+    window.addEventListener('pointerup', (e) => {
+      if (!this.skillDrag) return;
+      const drag = this.skillDrag;
+      const under = document.elementFromPoint(e.clientX, e.clientY);
+      const slotEl = under?.closest<HTMLElement>('[data-hud-slot]') ?? null;
+      this.cancelSkillDrag();
+      if (slotEl) {
+        const slot = slotEl.dataset.hudSlot as HotbarSlotId;
+        this.world.inventory.bindSkillToHotbar(slot, drag.skillId);
+        this.callbacks.onEquipAudio('jewelry', true);
+        this.renderBuildWindowsDom();
+      }
+    });
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (this.popoverSlot === null) return;
+        const t = e.target as Element | null;
+        if (t?.closest('#hotbar-slot-popover') || t?.closest('[data-hud-slot]')) return;
+        this.closeHotbarPopover();
+      },
+      true
+    );
+  }
+
+  private hideSkillTooltip(): void {
+    this.skillTooltipEl.classList.add('hidden');
+  }
+
+  private showSkillTooltip(slot: HotbarSlotId, slotEl: HTMLElement): void {
+    const inv = this.world.inventory;
+    const skillId = inv.getHotbarBindings()[slot];
+    const comp = skillId ? inv.getComputedActiveSkill(skillId) : null;
+    if (!comp) {
+      this.skillTooltipEl.innerHTML = `<div style="color:#cbb898;">Пустая ячейка. Нажмите, чтобы выбрать скилл, или перетащите его из окна [G].</div>`;
+    } else {
+      const sheet = inv.computeManualSheet();
+      const st = inv.getActiveSkillState(comp.def.id);
+      const gems = (st?.sockets ?? [])
+        .slice(0, st?.socketCount ?? 0)
+        .map((g) => (g ? SUPPORT_GEM_DEFINITIONS[g] : null))
+        .map((g) =>
+          g
+            ? `<div style="color:${g.colorHex};">${g.icon} ${g.shortName} — <span style="color:#b8aa95;">${g.description}</span></div>`
+            : `<div style="color:#6c7687;">◦ пустое гнездо</div>`
+        )
+        .join('');
+      this.skillTooltipEl.innerHTML = `
+        <div style="font-family:Georgia,serif;font-size:16px;font-weight:700;color:#fff3de;">${comp.def.icon} ${comp.def.name}</div>
+        <div style="font-size:11.5px;color:#ffd57e;margin-bottom:6px;">Уровень умения ${comp.rank} / ${comp.def.maxRank}</div>
+        <div style="color:#b8aa95;margin-bottom:7px;">${comp.def.summary}</div>
+        <div>Урон удара: <strong style="color:#fbd38d;">~${Math.round(sheet.averageHitDamage * comp.totalDamageMultiplier)}</strong> (${Math.round(comp.totalDamageMultiplier * 100)}%)</div>
+        <div>Мана: <strong style="color:#90cdf4;">${comp.finalManaCost}</strong> • Перезарядка: <strong>${comp.finalCooldownSec > 0 ? comp.finalCooldownSec.toFixed(1) + 'с' : '—'}</strong> • Радиус: <strong>${comp.effectiveRadius.toFixed(1)}м</strong></div>
+        ${gems ? `<div style="margin-top:7px;padding-top:6px;border-top:1px solid rgba(168,130,76,0.35);font-size:11.5px;">${gems}</div>` : ''}
+        <div style="margin-top:6px;font-size:10.5px;color:#7e8796;">ЛКМ — применить • ПКМ — сменить / убрать</div>`;
+    }
+    this.skillTooltipEl.classList.remove('hidden');
+    const r = slotEl.getBoundingClientRect();
+    const h = this.skillTooltipEl.offsetHeight || 160;
+    const left = Math.max(8, Math.min(window.innerWidth - 328, r.right - 320));
+    this.skillTooltipEl.style.left = `${left}px`;
+    this.skillTooltipEl.style.top = `${Math.max(8, r.top - h - 10)}px`;
+  }
+
+  private openHotbarPopover(slot: HotbarSlotId, slotEl: HTMLElement): void {
+    const inv = this.world.inventory;
+    const classId = inv.getActiveClassId();
+    const learned = inv
+      .getClassActiveSkillDefs(classId)
+      .filter((d) => inv.getActiveSkillRank(d.id, classId) > 0);
+    const bound = inv.getHotbarBindings(classId)[slot];
+    const label = ALL_HOTBAR_SLOTS.find((s) => s.slot === slot)?.label ?? slot;
+
+    const parts: string[] = [
+      `<div class="popover-title">Ячейка [${label}] — ${bound ? 'сменить скилл' : 'выбрать скилл'}</div>`,
+    ];
+    if (bound) {
+      parts.push(
+        `<button type="button" data-pop-clear="1" class="popover-item-btn danger">✕ Убрать скилл из ячейки</button>`
+      );
+    }
+    for (const d of learned) {
+      parts.push(
+        `<button type="button" data-pop-skill="${d.id}" class="popover-item-btn${bound === d.id ? ' current' : ''}">
+          <span style="font-size:20px;">${d.icon}</span><span>${d.name}</span>
+        </button>`
+      );
+    }
+    if (learned.length === 0) {
+      parts.push(`<div style="padding:6px;color:#9ea9ba;font-size:12px;">Нет изученных скиллов — откройте [K].</div>`);
+    }
+    parts.push(
+      `<button type="button" data-pop-sockets="1" class="popover-item-btn">💎 Скиллы и Сокеты [G]</button>`
+    );
+
+    this.hotbarPopoverEl.innerHTML = parts.join('');
+    this.hotbarPopoverEl.classList.remove('hidden');
+    this.popoverSlot = slot;
+    this.hideSkillTooltip();
+
+    const r = slotEl.getBoundingClientRect();
+    const h = this.hotbarPopoverEl.offsetHeight || 200;
+    const w = this.hotbarPopoverEl.offsetWidth || 240;
+    this.hotbarPopoverEl.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w))}px`;
+    this.hotbarPopoverEl.style.top = `${Math.max(8, r.top - h - 8)}px`;
+
+    this.hotbarPopoverEl.querySelector('[data-pop-clear]')?.addEventListener('click', () => {
+      inv.bindSkillToHotbar(slot, null, classId);
+      this.callbacks.onEquipAudio('jewelry', false);
+      this.closeHotbarPopover();
+      this.renderBuildWindowsDom();
+    });
+    this.hotbarPopoverEl.querySelectorAll<HTMLButtonElement>('[data-pop-skill]').forEach((b) => {
+      b.addEventListener('click', () => {
+        inv.bindSkillToHotbar(slot, b.dataset.popSkill!, classId);
+        this.callbacks.onEquipAudio('jewelry', true);
+        this.closeHotbarPopover();
+        this.renderBuildWindowsDom();
+      });
+    });
+    this.hotbarPopoverEl.querySelector('[data-pop-sockets]')?.addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.closeHotbarPopover();
+      this.openBuildWindow('sockets');
+    });
   }
 
   public renderBuildWindowsDom(): void {
@@ -1680,18 +2010,22 @@ export class GameUiController {
 
     if (
       !this.selectedPassiveNodeId ||
-      !tree.nodes.some((n) => n.id === this.selectedPassiveNodeId)
+      (this.selectedPassiveNodeId !== '__ascendancy' &&
+        !tree.nodes.some((n) => n.id === this.selectedPassiveNodeId))
     ) {
       this.selectedPassiveNodeId = tree.nodes[0]?.id ?? null;
     }
 
-    // Build SVG connector lines between prerequisite nodes + origin root at (50%, 4%)
-    const lines: string[] = [];
+    // SVG connectors on the 2000x1400 stage (percent coords). Class origin sits at (50%, 26%),
+    // Ascendancy Sphere tether runs from (50%, 15%) down to the origin.
+    const lines: string[] = [
+      `<line x1="50" y1="15" x2="50" y2="26" stroke="#7a5f9e" stroke-width="0.35" stroke-dasharray="1.2 0.9" />`,
+    ];
     for (const node of tree.nodes) {
       if (node.prerequisites.length === 0) {
         const lit = (ranks[node.id] ?? 0) > 0;
         lines.push(
-          `<line x1="50" y1="7" x2="${node.xPct}" y2="${node.yPct}" stroke="${lit ? '#f0c265' : '#4a3d2d'}" stroke-width="${lit ? '0.8' : '0.45'}" stroke-dasharray="${lit ? 'none' : '1.4 1.2'}" />`
+          `<line x1="50" y1="26" x2="${node.xPct}" y2="${node.yPct}" stroke="${lit ? '#f0c265' : '#4a3d2d'}" stroke-width="${lit ? '0.4' : '0.25'}" stroke-dasharray="${lit ? 'none' : '1.4 1.2'}" />`
         );
       } else {
         for (const reqId of node.prerequisites) {
@@ -1700,7 +2034,7 @@ export class GameUiController {
           const bothLit = (ranks[parent.id] ?? 0) > 0 && (ranks[node.id] ?? 0) > 0;
           const avail = (ranks[parent.id] ?? 0) > 0;
           lines.push(
-            `<line x1="${parent.xPct}" y1="${parent.yPct}" x2="${node.xPct}" y2="${node.yPct}" stroke="${bothLit ? '#ffd57e' : avail ? '#9e7c48' : '#3d352a'}" stroke-width="${bothLit ? '0.85' : '0.5'}" />`
+            `<line x1="${parent.xPct}" y1="${parent.yPct}" x2="${node.xPct}" y2="${node.yPct}" stroke="${bothLit ? '#ffd57e' : avail ? '#9e7c48' : '#3d352a'}" stroke-width="${bothLit ? '0.45' : '0.28'}" />`
           );
         }
       }
@@ -1728,18 +2062,44 @@ export class GameUiController {
       .join('');
 
     this.passiveBoardEl.innerHTML = `
-      <div class="ascendancy-locked-altar" title="Откроется на ${tree.ascendancyUnlockLevel} уровне">
-        🏛 ${tree.ascendancyPreviewTitle} &bull; Зарезервировано
-      </div>
       <svg class="tree-links-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
         ${lines.join('')}
       </svg>
+      <div
+        data-pnode-asc="1"
+        class="ascendancy-sphere-medallion${this.selectedPassiveNodeId === '__ascendancy' ? ' selected' : ''}"
+        style="left:50%;top:15%;"
+        title="${tree.ascendancyPreviewTitle}"
+      >
+        <span class="asc-socket" style="top:10px;left:77px;"></span>
+        <span class="asc-socket" style="bottom:10px;left:77px;"></span>
+        <span class="asc-socket" style="top:77px;left:10px;"></span>
+        <span class="asc-socket" style="top:77px;right:10px;"></span>
+        <span style="font-size:30px;">🏛</span>
+        <span class="asc-title">Сфера Возвышения</span>
+        <span style="font-size:10px;">ур. ${tree.ascendancyUnlockLevel}+ • заперто</span>
+      </div>
+      <div
+        style="position:absolute;left:50%;top:26%;width:34px;height:34px;transform:translate(-50%,-50%) rotate(45deg);border:3px solid #8a6d43;background:#12151f;z-index:2;"
+        title="Исток класса"
+      ></div>
       ${nodesHtml}
     `;
+    this.applyPassiveTransform();
+
+    this.passiveBoardEl
+      .querySelector<HTMLElement>('[data-pnode-asc]')
+      ?.addEventListener('click', () => {
+        if (this.passiveDragMoved) return;
+        this.selectedPassiveNodeId = '__ascendancy';
+        this.callbacks.onUiSound();
+        this.renderPassiveTreeDom();
+      });
 
     this.passiveBoardEl.querySelectorAll<HTMLButtonElement>('[data-pnode]').forEach((btn) => {
       const nid = btn.dataset.pnode!;
       btn.addEventListener('mouseenter', () => {
+        if (this.passiveDragging) return;
         if (this.selectedPassiveNodeId !== nid) {
           this.selectedPassiveNodeId = nid;
           this.renderPassiveNodeInspector();
@@ -1749,6 +2109,7 @@ export class GameUiController {
         }
       });
       btn.addEventListener('click', () => {
+        if (this.passiveDragMoved) return;
         this.selectedPassiveNodeId = nid;
         if (inv.allocateSkillNode(nid, classId)) {
           this.world.syncVitalsWithEquipment();
@@ -1769,6 +2130,22 @@ export class GameUiController {
     const inv = this.world.inventory;
     const classId = inv.getActiveClassId();
     const tree = getSkillTreeForClass(classId);
+
+    if (this.selectedPassiveNodeId === '__ascendancy') {
+      this.passiveInspectorEl.innerHTML = `
+        <div>
+          <div style="font-size:10.5px;letter-spacing:0.14em;text-transform:uppercase;color:#b794f4;margin-bottom:5px;">Возвышение (как в Path of Exile)</div>
+          <div style="font-family:Georgia,serif;font-size:18px;font-weight:700;color:#fff3de;margin-bottom:8px;">🏛 Сфера Возвышения</div>
+          <div style="font-size:12.5px;color:#b8aa95;line-height:1.5;">
+            На ${tree.ascendancyUnlockLevel} уровне игроку предложат выбрать одно из Возвышений класса. Оно раскроется внутри большого древа
+            отдельной сферой со своими пассивными узлами и ключевыми талантами и своими очками. Пока сфера заперта и зарезервирована.
+          </div>
+        </div>
+        <div style="padding:9px 12px;background:rgba(36,24,48,0.55);border:1px solid #6b4a8a;font-size:12px;color:#d6bcfa;text-align:center;">
+          Заперто до ${tree.ascendancyUnlockLevel} уровня
+        </div>`;
+      return;
+    }
     const node = tree.nodes.find((n) => n.id === this.selectedPassiveNodeId) ?? tree.nodes[0];
     if (!node) return;
 
@@ -2073,7 +2450,7 @@ export class GameUiController {
             <div class="poe2-skill-row" style="border-left-color:${def.accentHex};">
               <div>
                 <div style="display:flex;align-items:center;gap:10px;">
-                  <div class="d2-skill-icon-box" style="border-color:${def.accentHex};">${def.icon}</div>
+                  <div class="d2-skill-icon-box skill-drag-handle" data-drag-skill="${def.id}" data-drag-icon="${def.icon}" title="Перетащите на ячейку внизу справа" style="border-color:${def.accentHex};">${def.icon}</div>
                   <div>
                     <div style="font-family:Georgia,serif;font-size:16px;font-weight:700;color:#fff3de;">
                       ${def.name} <span style="font-size:12px;color:#ffd57e;">(Ур. ${comp.rank})</span>
@@ -2106,6 +2483,13 @@ export class GameUiController {
     }
 
     // Wire socket clicks, hotbar bind pills, and socket count reroll buttons
+    this.socketsListEl.querySelectorAll<HTMLElement>('[data-drag-skill]').forEach((h) => {
+      h.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        this.startSkillDrag(h.dataset.dragSkill!, h.dataset.dragIcon ?? '✦', e);
+      });
+    });
     this.socketsListEl
       .querySelectorAll<HTMLButtonElement>('[data-sock-skill]')
       .forEach((sockBtn) => {
@@ -3198,6 +3582,18 @@ export class GameUiController {
       emit();
     });
 
+    this.q<HTMLInputElement>('#set-hud-scale').addEventListener('input', (e) => {
+      this.settings.display.hudScale = Number((e.target as HTMLInputElement).value);
+      this.applyHudScale();
+      emit();
+    });
+
+    this.q<HTMLInputElement>('#insp-hud-scale').addEventListener('input', (e) => {
+      this.settings.display.hudScale = Number((e.target as HTMLInputElement).value);
+      this.applyHudScale();
+      emit();
+    });
+
     this.q<HTMLInputElement>('#set-mute').addEventListener('change', (e) => {
       this.settings.audio.muted = (e.target as HTMLInputElement).checked;
       emit();
@@ -3602,6 +3998,8 @@ export class GameUiController {
     this.q('#set-bloom-val').textContent = `${Math.round(d.bloomIntensity * 100)}%`;
     this.q<HTMLInputElement>('#set-dither').value = String(d.retroDither);
     this.q('#set-dither-val').textContent = `${Math.round(d.retroDither * 100)}%`;
+    this.q<HTMLInputElement>('#set-hud-scale').value = String(d.hudScale);
+    this.q('#set-hud-scale-val').textContent = `${Math.round(d.hudScale * 100)}%`;
 
     this.q<HTMLInputElement>('#set-mute').checked = a.muted;
     this.q<HTMLInputElement>('#set-master').value = String(a.masterVolume);
@@ -3626,6 +4024,8 @@ export class GameUiController {
     this.q('#insp-pixel-val').textContent = `${d.pixelStep.toFixed(2)}x`;
     this.q<HTMLInputElement>('#insp-dither').value = String(d.retroDither);
     this.q('#insp-dither-val').textContent = `${Math.round(d.retroDither * 100)}%`;
+    this.q<HTMLInputElement>('#insp-hud-scale').value = String(d.hudScale);
+    this.q('#insp-hud-scale-val').textContent = `${Math.round(d.hudScale * 100)}%`;
     this.q<HTMLInputElement>('#insp-azimuth').value = String(g.cameraAzimuthDeg);
     this.q('#insp-azimuth-val').textContent = `${Math.round(g.cameraAzimuthDeg)}°`;
   }

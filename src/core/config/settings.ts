@@ -17,6 +17,8 @@ export interface DisplaySettings {
   /** 0.5..1.6 Torch & Light Radius warmth/intensity */
   torchIntensity: number;
   lightingPreset: LightingPresetId;
+  /** 0.65..1.35 scale of the bottom combat HUD (orbs, hotbar, level plaque) */
+  hudScale: number;
 }
 
 export interface AudioSettings {
@@ -49,6 +51,7 @@ export function createDefaultSettings(): GameSettings {
       fogDensity: 1.0,
       torchIntensity: 1.1,
       lightingPreset: 'valheim_mist',
+      hudScale: 1.0,
     },
     audio: {
       masterVolume: 0.65,
@@ -104,6 +107,7 @@ export function sanitizeSettings(raw: unknown): GameSettings {
       fogDensity: numOr(d.fogDensity, def.display.fogDensity, 0, 2.0),
       torchIntensity: numOr(d.torchIntensity, def.display.torchIntensity, 0.4, 1.8),
       lightingPreset,
+      hudScale: numOr(d.hudScale, def.display.hudScale, 0.65, 1.35),
     },
     audio: {
       masterVolume: numOr(a.masterVolume, def.audio.masterVolume, 0, 1),

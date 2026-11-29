@@ -174,7 +174,7 @@ class BezdariGameApplication {
     if (!(target instanceof Element)) return false;
     return Boolean(
       target.closest(
-        '.poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .build-window-backdrop, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .poe-level-plaque, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
+        '.poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .build-window-backdrop, .skills-floating-panel, .hotbar-slot-popover, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .poe-level-plaque, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
       )
     );
   }
@@ -259,6 +259,14 @@ class BezdariGameApplication {
           e.preventDefault();
           if (this.ui.isCodexModalOpen()) {
             this.ui.setCodexModalOpen(false);
+            return;
+          }
+          if (this.ui.hasActiveSkillDrag()) {
+            this.ui.cancelSkillDrag();
+            return;
+          }
+          if (this.ui.isHotbarPopoverOpen()) {
+            this.ui.closeHotbarPopover();
             return;
           }
           if (this.ui.hasActiveHeldItem()) {
@@ -444,7 +452,7 @@ class BezdariGameApplication {
         if (
           e.target instanceof Element &&
           e.target.closest(
-            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .build-window-backdrop, .debug-overlay, .gothic-panel, .codex-modal-panel'
+            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .build-window-backdrop, .skills-floating-panel, .hotbar-slot-popover, .debug-overlay, .gothic-panel, .codex-modal-panel'
           )
         ) {
           return;

@@ -8,6 +8,9 @@ import {
   stepEvasionEntropy,
   UNARMED_WEAPON_TEMPLATE,
 } from '../../src/core/combat/arpgManualStats';
+import { sanitizeSettings } from '../../src/core/config/settings';
+import { ACTIVE_SKILLS_BY_CLASS } from '../../src/core/skills/activeSkillsAndSockets';
+import { LEVA_MONK_SKILL_TREE } from '../../src/core/skills/classSkillTree';
 import { InventorySystem } from '../../src/core/inventory/inventorySystem';
 import { DiagnosticLogger } from '../../src/core/logging/logger';
 import { PolygonWorld } from '../../src/core/world/polygonWorld';
@@ -150,11 +153,16 @@ describe('ARPG Combat Manual Math, Level Progression & 6 Crafting Stones', () =>
     expect(monkWithPassives.skillMods.maxQiCharges).toBe(3);
     expect(monkWithPassives.critChancePct).toBeGreaterThanOrEqual(7.5);
 
-    // Window 2 [K]: Unlock Active Skills (Thunder Fist & Resonance Wave)
-    expect(world.inventory.allocateActiveSkillRank('thunder_fist')).toBe(true);
-    expect(world.inventory.allocateActiveSkillRank('resonance_wave')).toBe(true);
-    expect(world.inventory.getHotbarBindings().KeyQ).toBe('thunder_fist');
-    expect(world.inventory.getHotbarBindings().KeyE).toBe('resonance_wave');
+    // Window 2 [K]: only the 2 starter skills remain for now; unbind / rebind on the hotbar
+    expect(ACTIVE_SKILLS_BY_CLASS.leva_junior).toHaveLength(2);
+    expect(ACTIVE_SKILLS_BY_CLASS.wanderer).toHaveLength(2);
+    expect(LEVA_MONK_SKILL_TREE.nodes).toHaveLength(5);
+    world.inventory.bindSkillToHotbar('RMB', null);
+    expect(world.inventory.getHotbarBindings().RMB).toBeNull();
+    world.inventory.bindSkillToHotbar('RMB', 'wind_palm_dash');
+    expect(world.inventory.getHotbarBindings().RMB).toBe('wind_palm_dash');
+    expect(sanitizeSettings({ display: { hudScale: 9 } }).display.hudScale).toBe(1.35);
+    expect(sanitizeSettings({}).display.hudScale).toBe(1);
 
     // Window 3 [G]: Socket PoE 2 Support Gems into Wind Palm Dash & verify mana/damage scaling!
     const beforeSup = world.inventory.getComputedActiveSkill('wind_palm_dash')!;

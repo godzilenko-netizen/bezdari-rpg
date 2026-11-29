@@ -123,8 +123,8 @@ export const LEVA_MONK_SKILL_TREE: ClassSkillTreeSpec = {
       icon: '⚡',
       nodeSize: 'small',
       branchColor: '#F6AD55',
-      xPct: 36,
-      yPct: 12,
+      xPct: 44,
+      yPct: 36,
       reqLevel: 1,
       maxRank: 3,
       prerequisites: [],
@@ -141,8 +141,8 @@ export const LEVA_MONK_SKILL_TREE: ClassSkillTreeSpec = {
       icon: '💧',
       nodeSize: 'small',
       branchColor: '#63B3ED',
-      xPct: 64,
-      yPct: 12,
+      xPct: 56,
+      yPct: 36,
       reqLevel: 1,
       maxRank: 3,
       prerequisites: [],
@@ -161,8 +161,8 @@ export const LEVA_MONK_SKILL_TREE: ClassSkillTreeSpec = {
       icon: '✋',
       nodeSize: 'notable',
       branchColor: '#F6AD55',
-      xPct: 26,
-      yPct: 28,
+      xPct: 37,
+      yPct: 50,
       reqLevel: 1,
       maxRank: 5,
       prerequisites: ['sm_nimble_hands'],
@@ -190,7 +190,7 @@ export const LEVA_MONK_SKILL_TREE: ClassSkillTreeSpec = {
       nodeSize: 'keystone',
       branchColor: '#63B3ED',
       xPct: 50,
-      yPct: 28,
+      yPct: 50,
       reqLevel: 1,
       maxRank: 1,
       prerequisites: ['sm_nimble_hands', 'sm_calm_mind'],
@@ -216,8 +216,8 @@ export const LEVA_MONK_SKILL_TREE: ClassSkillTreeSpec = {
       icon: '🧘',
       nodeSize: 'notable',
       branchColor: '#90CDF4',
-      xPct: 74,
-      yPct: 28,
+      xPct: 63,
+      yPct: 50,
       reqLevel: 2,
       maxRank: 5,
       prerequisites: ['sm_calm_mind'],
@@ -232,215 +232,6 @@ export const LEVA_MONK_SKILL_TREE: ClassSkillTreeSpec = {
       },
     },
 
-    // === TIER 2 SMALL BRIDGES ===
-    {
-      id: 'sm_crit_nerves',
-      name: 'Точки Боли',
-      icon: '🎯',
-      nodeSize: 'small',
-      branchColor: '#F6E05E',
-      xPct: 20,
-      yPct: 46,
-      reqLevel: 4,
-      maxRank: 3,
-      prerequisites: ['hollow_palm'],
-      summary: 'Малый узел: усиливает критические удары монаха.',
-      describeAtRank: (r) => [
-        `+${10 * r}% к шансу критического удара`,
-        `+${8 * r}% к множителю крит-урона`,
-      ],
-      applyEffect: (r, _a, b) => {
-        b.incCritChancePct += 10 * r;
-        b.critMultiplierBonusPct += 8 * r;
-      },
-    },
-    {
-      id: 'sm_light_step',
-      name: 'Лёгкая Стопа',
-      icon: '🍃',
-      nodeSize: 'small',
-      branchColor: '#68D391',
-      xPct: 50,
-      yPct: 46,
-      reqLevel: 4,
-      maxRank: 3,
-      prerequisites: ['qi_flow'],
-      summary: 'Малый узел: ускорение бега и отката переката.',
-      describeAtRank: (r) => [
-        `+${4 * r}% к скорости передвижения`,
-        `+${5 * r}% к CDR Переката и Спринта`,
-      ],
-      applyEffect: (r, _a, b) => {
-        b.moveSpeedPct += 4 * r;
-        b.cdrPct += 5 * r;
-      },
-    },
-    {
-      id: 'sm_spirit_ward',
-      name: 'Духовный Покров',
-      icon: '✨',
-      nodeSize: 'small',
-      branchColor: '#D69E2E',
-      xPct: 80,
-      yPct: 46,
-      reqLevel: 4,
-      maxRank: 3,
-      prerequisites: ['monk_breath'],
-      summary: 'Малый узел: сопротивления всем стихиям и энергощит.',
-      describeAtRank: (r) => [
-        `+${5 * r}% ко всем стихийным резистам`,
-        `+${6 * r} к плоскому Энергетическому щиту`,
-      ],
-      applyEffect: (r, _a, b) => {
-        b.resistances.fire += 5 * r;
-        b.resistances.cold += 5 * r;
-        b.resistances.lightning += 5 * r;
-        b.flatEnergyShield += 6 * r;
-      },
-    },
-
-    // === TIER 3 NOTABLES ===
-    {
-      id: 'staff_and_storm',
-      name: 'Громовые Меридианы',
-      icon: '⚡',
-      nodeSize: 'notable',
-      branchColor: '#F6E05E',
-      xPct: 20,
-      yPct: 66,
-      reqLevel: 8,
-      maxRank: 5,
-      prerequisites: ['sm_crit_nerves'],
-      summary:
-        'Большой узел: конвертирует часть физического урона в Молнию, усиливает посохи и кулаки и расширяет запас Сфер Ци.',
-      describeAtRank: (r) => [
-        `Конвертирует ${10 * r}% физ. урона в Молнию`,
-        `+${3 * r} плоского урона Молнией к атакам`,
-        r >= 3 ? `+1 к максимуму Сфер Резонанса (с 3-го ранга)` : `На 3-м ранге: +1 Сфера Резонанса`,
-      ],
-      applyEffect: (r, _a, b, mods) => {
-        b.physConversionPct.lightning += 10 * r;
-        b.addedFlatDamage.lightning += 3 * r;
-        if (r >= 3) mods.maxQiCharges += 1;
-      },
-    },
-    {
-      id: 'silk_armor',
-      name: 'Шёлковый Доспех и Ветер',
-      icon: '🥋',
-      nodeSize: 'notable',
-      branchColor: '#4FD1C5',
-      xPct: 50,
-      yPct: 66,
-      reqLevel: 8,
-      maxRank: 5,
-      prerequisites: ['sm_light_step'],
-      summary:
-        'Большой узел: повышает Уворот и Энергетический щит, а выход из Переката ускоряет следующую атаку.',
-      describeAtRank: (r) => [
-        `+${12 * r}% к Увороту и максимуму Энергетического щита`,
-        `После переката (1.2с): +${8 * r}% к скорости атаки`,
-      ],
-      applyEffect: (r, _a, b, mods) => {
-        b.incEvasionPct += 12 * r;
-        b.incEnergyShieldPct += 12 * r;
-        mods.windStepAttackSpeedPct += 8 * r;
-      },
-    },
-    {
-      id: 'diamond_soul',
-      name: 'Алмазная Душа',
-      icon: '💎',
-      nodeSize: 'notable',
-      branchColor: '#81E6D9',
-      xPct: 80,
-      yPct: 66,
-      reqLevel: 8,
-      maxRank: 5,
-      prerequisites: ['sm_spirit_ward'],
-      summary: 'Большой узел: укрепляет редкие сопротивления Святому и Хаосу и максимум ХП.',
-      describeAtRank: (r) => [
-        `+${4 * r}% к сопротивлениям Святому и Хаосу`,
-        `+${3 * r}% к максимуму Здоровья`,
-      ],
-      applyEffect: (r, _a, b) => {
-        b.resistances.holy += 4 * r;
-        b.resistances.chaos += 4 * r;
-        b.incHpPct += 3 * r;
-      },
-    },
-
-    // === TIER 4 CAPSTONE KEYSTONES (ОСОБЫЕ УЗЛЫ) ===
-    {
-      id: 'keystone_storm_avatar',
-      name: 'Сверхрезонанс Бури',
-      icon: '🌩',
-      nodeSize: 'keystone',
-      branchColor: '#F6E05E',
-      xPct: 20,
-      yPct: 86,
-      reqLevel: 12,
-      maxRank: 1,
-      prerequisites: ['staff_and_storm'],
-      summary:
-        'ОСОБЫЙ УЗЕЛ: даёт +1 к максимуму Сфер Резонанса, 25% шанс получить сразу 2 сферы за удар и на 25% БОЛЬШЕ урона Волны Ци.',
-      describeAtRank: () => [
-        `+1 к максимуму Сфер Резонанса`,
-        `25% шанс зажечь сразу 2 Сферы Ци при попадании`,
-        `На 25% БОЛЬШЕ урона Волны Резонанса`,
-      ],
-      applyEffect: (_r, _a, _b, mods) => {
-        mods.maxQiCharges += 1;
-        mods.qiDoubleChargeChance += 0.25;
-        mods.qiWaveDamageMultiplier += 0.25;
-      },
-    },
-    {
-      id: 'reed_dance',
-      name: 'Танец Тростника',
-      icon: '🛡',
-      nodeSize: 'keystone',
-      branchColor: '#68D391',
-      xPct: 50,
-      yPct: 86,
-      reqLevel: 12,
-      maxRank: 1,
-      prerequisites: ['silk_armor'],
-      summary:
-        'ОСОБЫЙ УЗЕЛ (в духе Ghost Dance из PoE 2): даёт плоский Энергетический щит в размере 15% от итогового Уворота, а каждый Перекат мгновенно восстанавливает 10% макс. ЭЩ!',
-      describeAtRank: () => [
-        `Максимум Энерг. щита увеличен на 15% от итогового Уворота`,
-        `Каждый Перекат мгновенно восстанавливает 10% макс. ЭЩ`,
-      ],
-      applyEffect: (_r, _a, _b, mods) => {
-        mods.evasionToEsRatio += 0.15;
-        mods.esRestoreOnDodgePct += 10;
-      },
-    },
-    {
-      id: 'void_or_light',
-      name: 'Длань Света и Бездны',
-      icon: '🌀',
-      nodeSize: 'keystone',
-      branchColor: '#9F7AEA',
-      xPct: 80,
-      yPct: 86,
-      reqLevel: 12,
-      maxRank: 1,
-      prerequisites: ['diamond_soul'],
-      summary:
-        'ОСОБЫЙ УЗЕЛ: добавляет +6 Святого урона (80% фикс.), 15% физ. урона как доп. урон Хаосом и 4% Вампиризма здоровья от ударов!',
-      describeAtRank: () => [
-        `+6 к плоскому Святому урону (нулевой разброс)`,
-        `Получить 15% физ. урона как доп. урон Хаосом`,
-        `4% прямого урона похищается в Здоровье (Leech)`,
-      ],
-      applyEffect: (_r, _a, b, mods) => {
-        b.addedFlatDamage.holy += 6;
-        mods.physGainedAsExtraChaosPct += 15;
-        mods.lifeLeechPct += 4;
-      },
-    },
   ],
 };
 
@@ -457,8 +248,8 @@ export const WANDERER_SKILL_TREE: ClassSkillTreeSpec = {
       icon: '❤',
       nodeSize: 'small',
       branchColor: '#E53E3E',
-      xPct: 38,
-      yPct: 18,
+      xPct: 44,
+      yPct: 36,
       reqLevel: 1,
       maxRank: 3,
       prerequisites: [],
@@ -475,8 +266,8 @@ export const WANDERER_SKILL_TREE: ClassSkillTreeSpec = {
       icon: '🗡',
       nodeSize: 'notable',
       branchColor: '#ECC94B',
-      xPct: 62,
-      yPct: 18,
+      xPct: 56,
+      yPct: 36,
       reqLevel: 1,
       maxRank: 5,
       prerequisites: [],
@@ -485,26 +276,6 @@ export const WANDERER_SKILL_TREE: ClassSkillTreeSpec = {
       applyEffect: (r, _a, b) => {
         b.incDamagePct.physical += 10 * r;
         b.flatAccuracy += 20 * r;
-      },
-    },
-    {
-      id: 'w_key_bastion',
-      name: 'Несокрушимый Бастион',
-      icon: '🛡',
-      nodeSize: 'keystone',
-      branchColor: '#63B3ED',
-      xPct: 50,
-      yPct: 52,
-      reqLevel: 4,
-      maxRank: 1,
-      prerequisites: ['w_sm_str', 'w_notable_arms'],
-      summary: 'ОСОБЫЙ УЗЕЛ: +10% к шансу Блока и +10% ко всем стихийным резистам.',
-      describeAtRank: () => [`+10% к шансу Блока`, `+10% ко всем стихийным резистам`],
-      applyEffect: (_r, _a, b) => {
-        b.blockChancePct += 10;
-        b.resistances.fire += 10;
-        b.resistances.cold += 10;
-        b.resistances.lightning += 10;
       },
     },
   ],
