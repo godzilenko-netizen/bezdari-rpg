@@ -38,10 +38,345 @@ function castMesh(geom: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh {
   return m;
 }
 
+// =========================================================================
+// VALHEIM-POLY SCULPTED PROCEDURAL GEOMETRY BUILDERS
+// =========================================================================
+
+/**
+ * Smooth anatomical contoured torso via LatheGeometry + oval chest/waist scaling.
+ * Replaces rigid low-segment cylinders with a natural sculpted tunic/brigandine body.
+ */
+function createContouredTorsoGeo(
+  rShoulder: number,
+  rChest: number,
+  rWaist: number,
+  rHip: number,
+  height: number,
+  scaleX = 1.08,
+  scaleZ = 0.84,
+  radialSegs = 16
+): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(rHip * 0.98, -0.028),
+    new THREE.Vector2(rHip, height * 0.08),
+    new THREE.Vector2(rWaist, height * 0.32),
+    new THREE.Vector2((rWaist + rChest) * 0.52, height * 0.56),
+    new THREE.Vector2(rChest, height * 0.78),
+    new THREE.Vector2(rShoulder, height * 0.95),
+    new THREE.Vector2(rShoulder * 0.76, height),
+  ];
+  const geo = new THREE.LatheGeometry(pts, radialSegs);
+  const pos = geo.attributes['position'] as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) * scaleX;
+    const y = pos.getY(i);
+    const z = pos.getZ(i) * scaleZ;
+    // Slight organic chest fullness on front (+Z)
+    const ny = y / Math.max(0.01, height);
+    const chestBump = z > 0 ? Math.sin(ny * Math.PI) * 0.012 : 0;
+    pos.setXYZ(i, x, y, z + chestBump);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sculpted pleated cloth/leather skirt with sinusoidal vertical drapery folds & gentle hem wave.
+ * Immediately makes mage robes, monk tunics, and wool surcoats read as soft flowing cloth!
+ */
+function createPleatedSkirtGeo(
+  rTop: number,
+  rBot: number,
+  height: number,
+  pleats = 8,
+  pleatAmp = 0.024,
+  scaleX = 1.06,
+  scaleZ = 0.88,
+  radialSegs = 24,
+  heightSegs = 8
+): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(rTop, rBot, height, radialSegs, heightSegs, true);
+  const pos = geo.attributes['position'] as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const angle = Math.atan2(x, z);
+    // t = 0 at top (waist), 1 at bottom hem
+    const t = Math.max(0, Math.min(1, (height * 0.5 - y) / Math.max(0.01, height)));
+    const flare = 1 + t * t * 0.08;
+    const fold = Math.sin(angle * pleats) * pleatAmp * Math.pow(t, 1.15);
+    const subFold = Math.cos(angle * (pleats * 2) + 0.7) * (pleatAmp * 0.35) * t;
+    const r = Math.sqrt(x * x + z * z);
+    const nr = r * flare + fold + subFold;
+    const nx = r > 1e-4 ? (x / r) * nr : x;
+    const nz = r > 1e-4 ? (z / r) * nr : z;
+    const hemWave = Math.sin(angle * pleats) * 0.012 * Math.pow(t, 2);
+    pos.setXYZ(i, nx * scaleX, y + hemWave, nz * scaleZ);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Softly contoured, undulating draped cloth shoulder mantle/shawl (replaces stiff cone!).
+ */
+function createDrapedMantleGeo(
+  rNeck: number,
+  rOuter: number,
+  drop: number,
+  waves = 7,
+  waveAmp = 0.016,
+  radialSegs = 22
+): THREE.BufferGeometry {
+  const rings = 6;
+  const pts: THREE.Vector2[] = [];
+  for (let i = 0; i <= rings; i++) {
+    const t = i / rings;
+    // Convex drape curve: gently slopes over shoulders, then hangs downward
+    const r = rNeck + (rOuter - rNeck) * Math.pow(t, 0.78);
+    const y = -drop * Math.pow(t, 1.45);
+    pts.push(new THREE.Vector2(r, y));
+  }
+  const geo = new THREE.LatheGeometry(pts, radialSegs);
+  const pos = geo.attributes['position'] as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const angle = Math.atan2(x, z);
+    const t = Math.max(0, Math.min(1, -y / Math.max(0.01, drop)));
+    const ripple = Math.sin(angle * waves) * waveAmp * t;
+    const r = Math.sqrt(x * x + z * z);
+    const nr = r + ripple;
+    const nx = r > 1e-4 ? (x / r) * nr : x;
+    const nz = r > 1e-4 ? (z / r) * nr : z;
+    // Slight oval fit to shoulders (wider X, snugger Z) + gentle scalloped hem
+    pos.setXYZ(i, nx * 1.12, y + Math.cos(angle * waves) * 0.014 * t, nz * 0.88);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Curved torso-hugging iron breastplate / backplate (replaces flat boxy slabs!).
+ * Built as a thickened curved shell segment centered on +Z (front) or -Z (back).
+ */
+function createCurvedPlateGeo(
+  radius: number,
+  height: number,
+  arcRad: number,
+  thickness: number,
+  scaleX = 1.08,
+  scaleZ = 0.84,
+  facingBack = false
+): THREE.BufferGeometry {
+  const segs = 12;
+  const hSegs = 4;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const centerAngle = facingBack ? Math.PI : 0;
+
+  const pushLayer = (rOffset: number, yScale: number) => {
+    const baseIdx = positions.length / 3;
+    for (let iy = 0; iy <= hSegs; iy++) {
+      const ty = iy / hSegs;
+      const y = (ty - 0.5) * height * yScale;
+      // Subtle anatomical taper (wider at chest top, narrower at waist bottom)
+      const taper = 0.92 + ty * 0.14;
+      for (let ix = 0; ix <= segs; ix++) {
+        const tx = ix / segs;
+        const a = centerAngle + (tx - 0.5) * arcRad;
+        const r = (radius + rOffset) * taper;
+        const x = Math.sin(a) * r * scaleX;
+        const z = Math.cos(a) * r * scaleZ;
+        positions.push(x, y, z);
+        uvs.push(tx, ty);
+      }
+    }
+    return baseIdx;
+  };
+
+  const outBase = pushLayer(thickness * 0.5, 1.0);
+  const inBase = pushLayer(-thickness * 0.5, 0.96);
+  const row = segs + 1;
+
+  // Outer surface
+  for (let iy = 0; iy < hSegs; iy++) {
+    for (let ix = 0; ix < segs; ix++) {
+      const a = outBase + iy * row + ix;
+      const b = a + 1;
+      const c = a + row;
+      const d = c + 1;
+      indices.push(a, b, d, a, d, c);
+    }
+  }
+  // Inner surface (reversed winding)
+  for (let iy = 0; iy < hSegs; iy++) {
+    for (let ix = 0; ix < segs; ix++) {
+      const a = inBase + iy * row + ix;
+      const b = a + 1;
+      const c = a + row;
+      const d = c + 1;
+      indices.push(a, d, b, a, c, d);
+    }
+  }
+  // Beveled top & bottom edges
+  for (let ix = 0; ix < segs; ix++) {
+    const oBot0 = outBase + ix;
+    const oBot1 = oBot0 + 1;
+    const iBot0 = inBase + ix;
+    const iBot1 = iBot0 + 1;
+    indices.push(oBot0, iBot1, oBot1, oBot0, iBot0, iBot1);
+
+    const oTop0 = outBase + hSegs * row + ix;
+    const oTop1 = oTop0 + 1;
+    const iTop0 = inBase + hSegs * row + ix;
+    const iTop1 = iTop0 + 1;
+    indices.push(oTop0, oTop1, iTop1, oTop0, iTop1, iTop0);
+  }
+  // Side edges
+  for (let iy = 0; iy < hSegs; iy++) {
+    const oL0 = outBase + iy * row;
+    const oL1 = oL0 + row;
+    const iL0 = inBase + iy * row;
+    const iL1 = iL0 + row;
+    indices.push(oL0, oL1, iL1, oL0, iL1, iL0);
+
+    const oR0 = outBase + iy * row + segs;
+    const oR1 = oR0 + row;
+    const iR0 = inBase + iy * row + segs;
+    const iR1 = iR0 + row;
+    indices.push(oR0, iR1, oR1, oR0, iR0, iR1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Smooth organic sculpted OPEN-FRONT cloth hood wrapping the cranium, cheeks & nape
+ * with a clean open face arch (zero ski-mask occlusion!) and soft draped rear hood tail.
+ */
+function createSculptedHoodGeo(radius = 0.195): THREE.BufferGeometry {
+  const segU = 18;
+  const segV = 12;
+  const geo = new THREE.SphereGeometry(radius, segU, segV);
+  const pos = geo.attributes['position'] as THREE.BufferAttribute;
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+
+    // Soft peaked rear hood tail draping gently behind the crown
+    if (z < -radius * 0.12 && y > -radius * 0.25) {
+      const backWeight = Math.min(1, (-z - radius * 0.12) / (radius * 0.88));
+      const topWeight = Math.max(0, 1 - Math.abs(y - radius * 0.32) / (radius * 0.78));
+      z -= backWeight * topWeight * 0.12;
+      y -= backWeight * topWeight * 0.032;
+    }
+
+    // Soft drapery pleats around lower rim
+    if (y < 0) {
+      const t = Math.min(1, -y / radius);
+      const a = Math.atan2(x, z);
+      const fold = Math.sin(a * 7) * 0.014 * t;
+      x *= 1 + t * 0.14;
+      z *= 1 + t * 0.08;
+      x += Math.sin(a) * fold;
+      z += Math.cos(a) * fold;
+    }
+
+    // Slight forward brow overhang at top-front of hood
+    if (z > radius * 0.4 && y > radius * 0.3) {
+      z += 0.025;
+    }
+
+    pos.setXYZ(i, x, y, z);
+  }
+
+  // Carve a clean arched face opening on +Z so eyes, nose & mouth are 100% clearly visible!
+  const idxAttr = geo.index;
+  if (idxAttr) {
+    const kept: number[] = [];
+    for (let i = 0; i < idxAttr.count; i += 3) {
+      const a = idxAttr.getX(i);
+      const b = idxAttr.getX(i + 1);
+      const c = idxAttr.getX(i + 2);
+      const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+      const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
+      const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+
+      // Drop triangles inside the front oval face arch (z > 0.06, |x| < 0.135, y in [-0.14, 0.075])
+      const inFaceWindow =
+        cz > radius * 0.3 &&
+        (cx / (radius * 0.72)) ** 2 + ((cy + radius * 0.16) / (radius * 0.62)) ** 2 < 1.0;
+      if (!inFaceWindow) {
+        kept.push(a, b, c);
+      }
+    }
+    geo.setIndex(kept);
+  }
+
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sculpted rounded boot/shoe foot mesh (tapered rounded toe, arched instep, flat sole at y = -height/2).
+ */
+function createSculptedBootVampGeo(
+  width: number,
+  height: number,
+  length: number
+): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(width, height, length, 4, 3, 6);
+  const pos = geo.attributes['position'] as THREE.BufferAttribute;
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  const hl = length * 0.5;
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+
+    const tz = (z + hl) / length; // 0 = heel, 1 = toe
+    const ty = (y + hh) / height; // 0 = sole bottom, 1 = top of instep
+
+    // Keep sole bottom flat (ty === 0), round top & taper toe naturally!
+    const toeTaperX = tz > 0.58 ? 1 - Math.pow((tz - 0.58) / 0.42, 1.6) * 0.34 : 1;
+    const topRoundX = 1 - Math.pow(ty, 2) * 0.18;
+    x *= toeTaperX * topRoundX;
+
+    if (ty > 0.15) {
+      // Slope down gently toward toe & round side edges
+      const toeSlope = tz > 0.45 ? Math.pow((tz - 0.45) / 0.55, 1.4) * height * 0.38 : 0;
+      const sideRound = Math.pow(Math.abs(x) / Math.max(0.01, hw), 2) * height * 0.14;
+      y = Math.max(-hh + 0.012, y - toeSlope * ty - sideRound * ty);
+    }
+
+    // Slight heel rounding at back
+    if (tz < 0.18) {
+      x *= 0.88 + (tz / 0.18) * 0.12;
+    }
+
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
  * Modular 3D Hero Armor System for the 4 visual armor slots (helm, chest, gloves, boots).
  * Belt is intentionally invisible on the 3D paperdoll.
- * Supports full mix-and-match across all 6 Tier 5 archetypes + reserved STR Tier 4 garrison set.
+ * Uses Valheim-grade sculpted geometry + 128x128 smooth painterly materials across all 6 T5 sets + T4 STR.
  */
 export class HeroArmorRigSet {
   private readonly helmGroups = new Map<EquippedArmorVisualId, THREE.Group>();
@@ -115,7 +450,7 @@ export class HeroArmorRigSet {
       case 't5_int':
         return this.mats.t5AshCloth;
       case 't5_str_dex':
-        return this.mats.t5PatchedHide;
+        return this.mats.t5DarkLeather;
       case 't5_dex_int':
         return this.mats.t5AshCloth;
       case 't5_str_int':
@@ -132,11 +467,11 @@ export class HeroArmorRigSet {
       case 't5_str':
         return this.mats.t5WornBurlap;
       case 't5_dex':
-        return this.mats.t5PatchedHide;
+        return this.mats.t5DarkLeather;
       case 't5_int':
         return this.mats.t5WornBurlap;
       case 't5_str_dex':
-        return this.mats.t5PatchedHide;
+        return this.mats.t5DarkLeather;
       case 't5_dex_int':
         return this.mats.t5AshCloth;
       case 't5_str_int':
@@ -151,15 +486,15 @@ export class HeroArmorRigSet {
       case 'none':
         return this.mats.skinTone;
       case 't5_str':
-        return this.mats.t5WornBurlap;
+        return this.mats.t5DarkLeather;
       case 't5_dex':
         return this.mats.t5PatchedHide;
       case 't5_int':
         return this.mats.t5AshCloth;
       case 't5_str_dex':
-        return this.mats.t5PatchedHide;
+        return this.mats.t5DarkLeather;
       case 't5_dex_int':
-        return this.mats.t5AshCloth;
+        return this.mats.t5LinenWrap;
       case 't5_str_int':
         return this.mats.t5ChapelWool;
       case 't4_str':
@@ -177,198 +512,236 @@ export class HeroArmorRigSet {
 
     switch (id) {
       case 't4_str': {
-        // Reserved existing forged-iron garrison nasal helm with bronze nose-guard
-        const bowl = castMesh(new THREE.CylinderGeometry(0.168, 0.184, 0.18, 7), m.hammeredIron);
-        bowl.position.set(0, 0.22, 0);
-        const top = castMesh(new THREE.ConeGeometry(0.168, 0.11, 7), m.hammeredIron);
-        top.position.set(0, 0.36, 0);
-        const nasal = castMesh(new THREE.BoxGeometry(0.028, 0.13, 0.04), m.agedBronze);
-        nasal.position.set(0, 0.185, 0.18);
-        g.add(bowl, top, nasal);
+        // Reserved STR Tier 4: Sculpted domed garrison helmet with pointed finial + bronze brow/nasal guard
+        const domePts = [
+          new THREE.Vector2(0.186, 0.145),
+          new THREE.Vector2(0.182, 0.215),
+          new THREE.Vector2(0.168, 0.285),
+          new THREE.Vector2(0.124, 0.345),
+          new THREE.Vector2(0.055, 0.392),
+          new THREE.Vector2(0.0, 0.422),
+        ];
+        const dome = castMesh(new THREE.LatheGeometry(domePts, 16), m.hammeredIron);
+        const browTrim = castMesh(
+          new THREE.TorusGeometry(0.183, 0.016, 8, 18),
+          m.agedBronze
+        );
+        browTrim.rotation.x = Math.PI * 0.5;
+        browTrim.position.y = 0.175;
+        const nasal = castMesh(new THREE.BoxGeometry(0.03, 0.135, 0.034), m.agedBronze);
+        nasal.position.set(0, 0.175, 0.178);
+        g.add(dome, browTrim, nasal);
         break;
       }
 
       case 't5_str': {
-        // Помятый железный колпак (wide shallow dented village kettle-cap + leather ear flaps, no nasal/crest)
-        const dome = castMesh(
-          new THREE.SphereGeometry(0.172, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.56),
+        // Помятый железный колпак (sculpted shallow kettle-cap + rolled iron rim + curved leather ear/nape flaps)
+        const kettlePts = [
+          new THREE.Vector2(0.192, 0.195),
+          new THREE.Vector2(0.18, 0.222),
+          new THREE.Vector2(0.172, 0.278),
+          new THREE.Vector2(0.142, 0.332),
+          new THREE.Vector2(0.085, 0.362),
+          new THREE.Vector2(0.0, 0.372),
+        ];
+        const dome = castMesh(new THREE.LatheGeometry(kettlePts, 16), m.t5RustyIron);
+        const rimTorus = castMesh(new THREE.TorusGeometry(0.182, 0.014, 8, 18), m.t5RustyIron);
+        rimTorus.rotation.x = Math.PI * 0.5;
+        rimTorus.position.y = 0.212;
+
+        // Small hammered repair patch on crown
+        const patch = castMesh(
+          new THREE.CylinderGeometry(0.052, 0.056, 0.014, 8),
           m.t5RustyIron
         );
-        dome.position.set(0, 0.215, -0.002);
-        dome.scale.set(1.02, 0.88, 1.04);
+        patch.position.set(0.048, 0.352, 0.022);
+        patch.rotation.set(0.22, 0.2, -0.32);
 
-        const browBand = castMesh(
-          new THREE.CylinderGeometry(0.178, 0.182, 0.042, 8),
-          m.t5RustyIron
-        );
-        browBand.position.set(0, 0.228, -0.002);
-
-        // Crude riveted repair patch on the crown (slightly tilted for dented village scrap look)
-        const patch = castMesh(new THREE.BoxGeometry(0.095, 0.02, 0.075), m.t5RustyIron);
-        patch.position.set(0.045, 0.348, 0.02);
-        patch.rotation.set(0.18, 0.22, -0.26);
-
-        // Rough burlap/leather ear flaps hanging from the rim
+        // Curved dark-leather ear & nape flaps
         for (const side of [-1, 1] as const) {
-          const flap = castMesh(new THREE.BoxGeometry(0.032, 0.125, 0.105), m.t5WornBurlap);
-          flap.position.set(side * 0.168, 0.155, -0.02);
-          flap.rotation.z = side * 0.12;
+          const flap = castMesh(
+            createCurvedPlateGeo(0.168, 0.115, 0.65, 0.022, 1.0, 1.0, false),
+            m.t5DarkLeather
+          );
+          flap.rotation.y = side * Math.PI * 0.52;
+          flap.position.set(0, 0.152, -0.01);
           g.add(flap);
         }
-        const napeFlap = castMesh(new THREE.BoxGeometry(0.22, 0.11, 0.032), m.t5WornBurlap);
-        napeFlap.position.set(0, 0.16, -0.162);
-        napeFlap.rotation.x = 0.16;
+        const nape = castMesh(
+          createCurvedPlateGeo(0.168, 0.105, 1.25, 0.022, 1.0, 1.0, true),
+          m.t5DarkLeather
+        );
+        nape.position.set(0, 0.155, -0.005);
 
-        g.add(dome, browBand, patch, napeFlap);
+        g.add(dome, rimTorus, patch, nape);
         break;
       }
 
       case 't5_dex': {
-        // Потёртый кожаный чепец (snug stitched hunter leather cap + upturned brow cuff + side lacing)
-        const cap = castMesh(new THREE.DodecahedronGeometry(0.172, 0), m.t5PatchedHide);
-        cap.position.set(0, 0.225, -0.018);
-        cap.scale.set(0.98, 0.88, 1.04);
+        // Потёртый кожаный чепец (sculpted fitted hunter leather cap + soft fur-trimmed brow cuff + side lacing)
+        const capPts = [
+          new THREE.Vector2(0.168, 0.175),
+          new THREE.Vector2(0.174, 0.245),
+          new THREE.Vector2(0.155, 0.312),
+          new THREE.Vector2(0.102, 0.356),
+          new THREE.Vector2(0.0, 0.372),
+        ];
+        const cap = castMesh(new THREE.LatheGeometry(capPts, 16), m.t5PatchedHide);
+        cap.scale.set(0.98, 1.0, 1.06);
+        cap.position.z = -0.008;
 
-        const browCuff = castMesh(new THREE.BoxGeometry(0.26, 0.052, 0.055), m.t5PatchedHide);
-        browCuff.position.set(0, 0.255, 0.135);
-        browCuff.rotation.x = -0.18;
+        // Soft weathered fur brow cuff curving across forehead
+        const furBrow = castMesh(
+          new THREE.TorusGeometry(0.166, 0.028, 8, 16, Math.PI * 1.15),
+          m.t5FurTrim
+        );
+        furBrow.rotation.set(Math.PI * 0.5, 0, -Math.PI * 0.075);
+        furBrow.position.set(0, 0.245, 0.012);
 
-        // Center stitched seam ridge
-        const ridge = castMesh(new THREE.BoxGeometry(0.026, 0.03, 0.24), m.t5HempRope);
-        ridge.position.set(0, 0.36, -0.01);
-        ridge.rotation.x = 0.08;
-
-        // Snug side ear covers + hanging hemp ties
+        // Curved ear-flaps & braided hemp chin ties
         for (const side of [-1, 1] as const) {
-          const earCover = castMesh(new THREE.BoxGeometry(0.03, 0.13, 0.115), m.t5PatchedHide);
-          earCover.position.set(side * 0.156, 0.155, -0.015);
-          const tie = castMesh(new THREE.CylinderGeometry(0.01, 0.01, 0.1, 4), m.t5HempRope);
-          tie.position.set(side * 0.155, 0.075, 0.01);
-          tie.rotation.z = side * 0.15;
-          g.add(earCover, tie);
-        }
-        const backWrap = castMesh(new THREE.BoxGeometry(0.22, 0.13, 0.04), m.t5PatchedHide);
-        backWrap.position.set(0, 0.145, -0.155);
+          const earFlap = castMesh(
+            createCurvedPlateGeo(0.162, 0.12, 0.62, 0.02, 0.98, 1.04, false),
+            m.t5PatchedHide
+          );
+          earFlap.rotation.y = side * Math.PI * 0.52;
+          earFlap.position.set(0, 0.145, -0.012);
 
-        g.add(cap, browCuff, ridge, backWrap);
+          const tie = castMesh(new THREE.CylinderGeometry(0.01, 0.008, 0.095, 6), m.t5HempRope);
+          tie.position.set(side * 0.154, 0.068, 0.01);
+          tie.rotation.z = side * 0.16;
+          g.add(earFlap, tie);
+        }
+        const nape = castMesh(
+          createCurvedPlateGeo(0.164, 0.125, 1.25, 0.02, 0.98, 1.04, true),
+          m.t5PatchedHide
+        );
+        nape.position.set(0, 0.145, -0.01);
+
+        g.add(cap, furBrow, nape);
         break;
       }
 
       case 't5_int': {
-        // Драный суконный капюшон (draped dusty-ash cloth cowl/hood with peaked tail down back)
-        const hoodTop = castMesh(new THREE.CylinderGeometry(0.165, 0.205, 0.22, 7), m.t5AshCloth);
-        hoodTop.position.set(0, 0.24, -0.025);
-        hoodTop.scale.set(1.04, 1.0, 1.12);
+        // Драный суконный капюшон (true sculpted draped cloth cowl wrapping head + soft neck scarf!)
+        const hood = castMesh(createSculptedHoodGeo(0.194), m.t5AshCloth);
+        hood.position.set(0, 0.205, -0.018);
 
-        const hoodPeak = castMesh(new THREE.ConeGeometry(0.15, 0.19, 6), m.t5AshCloth);
-        hoodPeak.position.set(0, 0.295, -0.13);
-        hoodPeak.rotation.x = -Math.PI * 0.44;
+        // Soft folded neck scarf ring bridging hood to shoulder mantle
+        const scarf = castMesh(new THREE.TorusGeometry(0.145, 0.044, 10, 18), m.t5WornBurlap);
+        scarf.rotation.x = Math.PI * 0.5;
+        scarf.position.set(0, 0.045, -0.006);
 
-        // Draped front brow overhang framing face (leaves eyes/nose clearly readable!)
-        const browFold = castMesh(new THREE.BoxGeometry(0.28, 0.048, 0.095), m.t5AshCloth);
-        browFold.position.set(0, 0.295, 0.118);
-        browFold.rotation.x = 0.14;
-
-        // Soft cheek drapes
-        for (const side of [-1, 1] as const) {
-          const drape = castMesh(new THREE.BoxGeometry(0.045, 0.2, 0.15), m.t5AshCloth);
-          drape.position.set(side * 0.165, 0.155, 0.02);
-          drape.rotation.z = -side * 0.1;
-          g.add(drape);
-        }
-        // Loose neck cowl ring
-        const neckCowl = castMesh(new THREE.CylinderGeometry(0.16, 0.195, 0.085, 7), m.t5WornBurlap);
-        neckCowl.position.set(0, 0.04, -0.01);
-
-        g.add(hoodTop, hoodPeak, browFold, neckCowl);
+        g.add(hood, scarf);
         break;
       }
 
       case 't5_str_dex': {
-        // Кожаная шапка с железным ободом (leather skullcap + bolted iron brow band + crossed spangenhelm straps)
-        const cap = castMesh(
-          new THREE.SphereGeometry(0.168, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.58),
-          m.t5PatchedHide
+        // Кожаная шапка с железным ободом (rounded leather skullcap + curved iron brow band + crossed iron arches + finial)
+        const capPts = [
+          new THREE.Vector2(0.174, 0.195),
+          new THREE.Vector2(0.172, 0.265),
+          new THREE.Vector2(0.148, 0.325),
+          new THREE.Vector2(0.095, 0.362),
+          new THREE.Vector2(0.0, 0.378),
+        ];
+        const cap = castMesh(new THREE.LatheGeometry(capPts, 16), m.t5DarkLeather);
+        const browBand = castMesh(
+          new THREE.CylinderGeometry(0.178, 0.182, 0.046, 16),
+          m.t5RustyIron
         );
-        cap.position.set(0, 0.215, -0.004);
-        cap.scale.set(1.01, 0.94, 1.03);
+        browBand.position.y = 0.225;
 
-        const ironRim = castMesh(new THREE.CylinderGeometry(0.178, 0.18, 0.046, 8), m.t5RustyIron);
-        ironRim.position.set(0, 0.228, -0.004);
+        // Smooth curved iron spangenhelm arches hugging the dome
+        const archFB = castMesh(
+          new THREE.TorusGeometry(0.168, 0.015, 8, 16, Math.PI),
+          m.t5RustyIron
+        );
+        archFB.rotation.y = Math.PI * 0.5;
+        archFB.position.y = 0.215;
 
-        // Crossed dull-iron reinforcement bands over the crown
-        const strapFB = castMesh(new THREE.BoxGeometry(0.036, 0.15, 0.34), m.t5RustyIron);
-        strapFB.position.set(0, 0.305, -0.004);
-        const strapLR = castMesh(new THREE.BoxGeometry(0.34, 0.15, 0.036), m.t5RustyIron);
-        strapLR.position.set(0, 0.305, -0.004);
-        const topBoss = castMesh(new THREE.CylinderGeometry(0.04, 0.048, 0.025, 6), m.t5RustyIron);
-        topBoss.position.set(0, 0.382, -0.004);
+        const archLR = castMesh(
+          new THREE.TorusGeometry(0.168, 0.015, 8, 16, Math.PI),
+          m.t5RustyIron
+        );
+        archLR.position.y = 0.215;
 
-        // Short leather cheek guards
+        const finial = castMesh(new THREE.SphereGeometry(0.032, 10, 8), m.t5RustyIron);
+        finial.position.y = 0.382;
+
+        // Curved leather cheek guards
         for (const side of [-1, 1] as const) {
-          const cheek = castMesh(new THREE.BoxGeometry(0.028, 0.11, 0.095), m.t5PatchedHide);
-          cheek.position.set(side * 0.164, 0.158, 0.01);
+          const cheek = castMesh(
+            createCurvedPlateGeo(0.168, 0.11, 0.55, 0.02, 1.0, 1.0, false),
+            m.t5DarkLeather
+          );
+          cheek.rotation.y = side * Math.PI * 0.48;
+          cheek.position.set(0, 0.155, 0);
           g.add(cheek);
         }
-        g.add(cap, ironRim, strapFB, strapLR, topBoss);
+
+        g.add(cap, browBand, archFB, archLR, finial);
         break;
       }
 
       case 't5_dex_int': {
-        // Выцветший капюшон с повязкой (snug ash skull-wrap + tight monastic brow-band + trailing back ribbons + neck cowl)
-        const skullWrap = castMesh(
-          new THREE.SphereGeometry(0.166, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.6),
-          m.t5ChapelWool
-        );
-        skullWrap.position.set(0, 0.212, -0.006);
-        skullWrap.scale.set(0.99, 0.94, 1.02);
+        // Выцветший капюшон с повязкой (snug wool skull-wrap + pleated ash brow-band + twin flowing back ribbons + draped cowl)
+        const wrapPts = [
+          new THREE.Vector2(0.164, 0.19),
+          new THREE.Vector2(0.168, 0.255),
+          new THREE.Vector2(0.148, 0.315),
+          new THREE.Vector2(0.095, 0.354),
+          new THREE.Vector2(0.0, 0.368),
+        ];
+        const skullWrap = castMesh(new THREE.LatheGeometry(wrapPts, 16), m.t5ChapelWool);
 
         const browBand = castMesh(
-          new THREE.CylinderGeometry(0.172, 0.174, 0.056, 8),
+          new THREE.TorusGeometry(0.164, 0.03, 10, 18),
           m.t5AshCloth
         );
-        browBand.position.set(0, 0.242, -0.004);
+        browBand.rotation.x = Math.PI * 0.5;
+        browBand.position.set(0, 0.246, -0.004);
+        browBand.scale.set(1.0, 1.03, 0.92);
 
-        const frontKnot = castMesh(new THREE.BoxGeometry(0.065, 0.062, 0.03), m.t5HempRope);
-        frontKnot.position.set(0, 0.244, 0.168);
+        const knot = castMesh(new THREE.SphereGeometry(0.028, 8, 6), m.t5HempRope);
+        knot.position.set(0, 0.246, -0.175);
 
-        // Twin trailing cloth tails hanging down the back of the head
+        // Twin draped ribbons flowing gently down the back
         for (const side of [-1, 1] as const) {
-          const tail = castMesh(new THREE.BoxGeometry(0.036, 0.18, 0.018), m.t5AshCloth);
-          tail.position.set(side * 0.032, 0.155, -0.178);
-          tail.rotation.set(0.18, 0, side * 0.14);
-          g.add(tail);
+          const rib = castMesh(new THREE.BoxGeometry(0.034, 0.185, 0.012), m.t5AshCloth);
+          rib.position.set(side * 0.03, 0.155, -0.176);
+          rib.rotation.set(0.16, 0, side * 0.15);
+          g.add(rib);
         }
 
-        // Folded low monastic neck cowl (flush with chest collar on both Wanderer & Leva Jr)
-        const neckCowl = castMesh(new THREE.CylinderGeometry(0.148, 0.192, 0.105, 7), m.t5AshCloth);
-        neckCowl.position.set(0, 0.022, -0.008);
+        // Sculpted soft neck cowl flush with tunic collar on both Wanderer & Leva Jr
+        const cowl = castMesh(new THREE.TorusGeometry(0.142, 0.048, 10, 18), m.t5AshCloth);
+        cowl.rotation.x = Math.PI * 0.5;
+        cowl.position.set(0, 0.032, -0.008);
+        cowl.scale.set(1.04, 1.04, 1.15);
 
-        g.add(skullWrap, browBand, frontKnot, neckCowl);
+        g.add(skullWrap, browBand, knot, cowl);
         break;
       }
 
       case 't5_str_int': {
-        // Суконный чепец с железным обручем (dark-ash wool coif + heavy iron circlet + forehead keystone tab)
-        const coif = castMesh(new THREE.DodecahedronGeometry(0.174, 0), m.t5ChapelWool);
-        coif.position.set(0, 0.215, -0.016);
-        coif.scale.set(1.0, 0.96, 1.04);
+        // Суконный чепец с железным обручем (sculpted dark wool coif + curved hammered iron circlet + forehead keystone)
+        const coif = castMesh(createSculptedHoodGeo(0.186), m.t5ChapelWool);
+        coif.position.set(0, 0.2, -0.014);
+        coif.scale.set(0.96, 0.96, 0.92);
 
-        for (const side of [-1, 1] as const) {
-          const coifSide = castMesh(new THREE.BoxGeometry(0.036, 0.16, 0.125), m.t5ChapelWool);
-          coifSide.position.set(side * 0.156, 0.135, -0.01);
-          g.add(coifSide);
-        }
-        const coifBack = castMesh(new THREE.BoxGeometry(0.24, 0.16, 0.045), m.t5ChapelWool);
-        coifBack.position.set(0, 0.135, -0.156);
+        const circlet = castMesh(new THREE.TorusGeometry(0.176, 0.018, 10, 18), m.t5RustyIron);
+        circlet.rotation.x = Math.PI * 0.5;
+        circlet.position.set(0, 0.256, -0.006);
+        circlet.scale.set(1.0, 1.04, 1.15);
 
-        // Forged dull-iron circlet + central keystone plate on forehead
-        const circlet = castMesh(new THREE.CylinderGeometry(0.182, 0.184, 0.042, 8), m.t5RustyIron);
-        circlet.position.set(0, 0.252, -0.006);
-        const keystone = castMesh(new THREE.BoxGeometry(0.048, 0.082, 0.03), m.t5RustyIron);
-        keystone.position.set(0, 0.256, 0.176);
+        const keystone = castMesh(
+          createCurvedPlateGeo(0.182, 0.075, 0.34, 0.018, 1.0, 1.04, false),
+          m.t5RustyIron
+        );
+        keystone.position.set(0, 0.258, -0.002);
 
-        g.add(coif, coifBack, circlet, keystone);
+        g.add(coif, circlet, keystone);
         break;
       }
     }
@@ -387,90 +760,113 @@ export class HeroArmorRigSet {
 
     switch (id) {
       case 't4_str': {
-        // Reserved existing forged-iron garrison brigandine + gorget + strap + bronze-trimmed pauldrons
-        const chestTorso = castMesh(
-          new THREE.CylinderGeometry(0.258, 0.208, 0.44, 7),
+        // Reserved STR Tier 4: Contoured diamond-tufted quilted gambeson + forged steel gorget + layered bronze-trimmed pauldrons
+        const torso = castMesh(
+          createContouredTorsoGeo(0.248, 0.258, 0.214, 0.222, 0.44, 1.08, 0.84, 16),
           m.quiltedLeather
         );
-        chestTorso.position.y = 0.22;
-        chestTorso.scale.set(1.08, 1, 0.83);
-
         const gorget = castMesh(
-          new THREE.CylinderGeometry(0.21, 0.268, 0.14, 7),
+          createDrapedMantleGeo(0.145, 0.255, 0.115, 1, 0, 16),
           m.hammeredIron
         );
-        gorget.position.y = 0.4;
-        gorget.scale.set(1.12, 1, 0.86);
+        gorget.position.y = 0.455;
+        const gorgetRim = castMesh(new THREE.TorusGeometry(0.245, 0.014, 8, 18), m.agedBronze);
+        gorgetRim.rotation.x = Math.PI * 0.5;
+        gorgetRim.scale.set(1.1, 0.86, 1);
+        gorgetRim.position.y = 0.352;
 
-        const strap = castMesh(new THREE.BoxGeometry(0.07, 0.46, 0.42), m.darkBootsLeather);
-        strap.position.set(0, 0.23, 0);
-        strap.rotation.z = 0.56;
+        // Diagonal leather chest bandolier (flush contoured curve)
+        const strap = castMesh(
+          createCurvedPlateGeo(0.246, 0.42, 0.22, 0.022, 1.09, 0.86, false),
+          m.darkBootsLeather
+        );
+        strap.position.set(0, 0.22, 0);
+        strap.rotation.z = 0.42;
 
-        upper.add(chestTorso, gorget, strap);
+        upper.add(torso, gorget, gorgetRim, strap);
         for (const side of [-1, 1] as const) {
           const pGroup = new THREE.Group();
-          pGroup.position.set(side * 0.31, 0.41, 0);
-          pGroup.rotation.z = -side * 0.28;
-          const plate = castMesh(
-            new THREE.CylinderGeometry(0.115, 0.155, 0.13, 6),
+          pGroup.position.set(side * 0.285, 0.405, 0);
+          pGroup.rotation.z = -side * 0.32;
+          const dome = castMesh(
+            new THREE.SphereGeometry(0.132, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
             m.hammeredIron
           );
-          const rim = castMesh(new THREE.BoxGeometry(0.18, 0.028, 0.2), m.agedBronze);
-          rim.position.y = -0.055;
-          pGroup.add(plate, rim);
+          dome.scale.set(1.05, 0.88, 1.12);
+          const rim = castMesh(new THREE.TorusGeometry(0.132, 0.016, 8, 14), m.agedBronze);
+          rim.rotation.x = Math.PI * 0.5;
+          rim.scale.set(1.05, 1.12, 1);
+          rim.position.y = -0.012;
+          pGroup.add(dome, rim);
           upper.add(pGroup);
         }
 
-        const tunicSkirt = castMesh(
-          new THREE.CylinderGeometry(0.21, 0.27, 0.28, 8),
+        const skirt = castMesh(
+          createPleatedSkirtGeo(0.214, 0.268, 0.28, 8, 0.014, 1.08, 0.86, 20, 6),
           m.quiltedLeather
         );
-        tunicSkirt.position.y = -0.04;
-        lower.add(tunicSkirt);
+        skirt.position.y = -0.05;
+        lower.add(skirt);
         break;
       }
 
       case 't5_str': {
-        // Клёпаный жилет ополченца (coarse burlap jerkin + 2 thick overlapping dull iron chest plates, NO pauldrons)
+        // Клёпаный жилет ополченца: contoured burlap jerkin + curved hammered iron front/back plates + leather straps (NO pauldrons!)
         const jerkin = castMesh(
-          new THREE.CylinderGeometry(0.255, 0.206, 0.44, 7),
+          createContouredTorsoGeo(0.242, 0.252, 0.212, 0.218, 0.44, 1.08, 0.84, 16),
           m.t5WornBurlap
         );
-        jerkin.position.y = 0.22;
-        jerkin.scale.set(1.08, 1, 0.83);
 
-        // Front & back battered iron plates strapped onto the jerkin
-        const frontUpperPlate = castMesh(new THREE.BoxGeometry(0.32, 0.17, 0.042), m.t5RustyIron);
-        frontUpperPlate.position.set(0, 0.32, 0.198);
-        const frontLowerPlate = castMesh(new THREE.BoxGeometry(0.28, 0.14, 0.038), m.t5RustyIron);
-        frontLowerPlate.position.set(0, 0.15, 0.182);
+        // Curved torso-hugging hammered rusty iron chest & belly plates
+        const upperFrontPlate = castMesh(
+          createCurvedPlateGeo(0.264, 0.165, 1.38, 0.026, 1.09, 0.86, false),
+          m.t5RustyIron
+        );
+        upperFrontPlate.position.y = 0.325;
 
-        const backPlate = castMesh(new THREE.BoxGeometry(0.3, 0.28, 0.038), m.t5RustyIron);
-        backPlate.position.set(0, 0.25, -0.192);
+        const lowerFrontPlate = castMesh(
+          createCurvedPlateGeo(0.248, 0.135, 1.24, 0.024, 1.08, 0.86, false),
+          m.t5RustyIron
+        );
+        lowerFrontPlate.position.y = 0.155;
 
-        // Shoulder straps holding the front & back plates (no pauldrons!)
+        const backPlate = castMesh(
+          createCurvedPlateGeo(0.258, 0.26, 1.3, 0.024, 1.08, 0.86, true),
+          m.t5RustyIron
+        );
+        backPlate.position.y = 0.255;
+
+        // Curved dark-leather shoulder straps holding the plates
         for (const side of [-1, 1] as const) {
-          const sStrap = castMesh(new THREE.BoxGeometry(0.068, 0.045, 0.36), m.t5PatchedHide);
-          sStrap.position.set(side * 0.145, 0.438, 0);
+          const sStrap = castMesh(
+            new THREE.TorusGeometry(0.165, 0.02, 8, 12, Math.PI),
+            m.t5DarkLeather
+          );
+          sStrap.rotation.y = Math.PI * 0.5;
+          sStrap.position.set(side * 0.14, 0.28, 0);
+          sStrap.scale.set(1.15, 0.96, 1.2);
           upper.add(sStrap);
         }
-        // Raw stitched collar ring
-        const collar = castMesh(new THREE.CylinderGeometry(0.155, 0.19, 0.065, 7), m.t5PatchedHide);
-        collar.position.set(0, 0.44, 0);
 
-        upper.add(jerkin, frontUpperPlate, frontLowerPlate, backPlate, collar);
+        const collar = castMesh(new THREE.TorusGeometry(0.152, 0.028, 8, 16), m.t5DarkLeather);
+        collar.rotation.x = Math.PI * 0.5;
+        collar.position.y = 0.435;
 
-        // Coarse burlap split skirt + front/back rusty iron tasset flaps
+        upper.add(jerkin, upperFrontPlate, lowerFrontPlate, backPlate, collar);
+
+        // Pleated burlap skirt + curved iron front tasset plates
         const skirt = castMesh(
-          new THREE.CylinderGeometry(0.212, 0.255, 0.24, 8),
+          createPleatedSkirtGeo(0.214, 0.258, 0.24, 8, 0.015, 1.07, 0.86, 20, 6),
           m.t5WornBurlap
         );
-        skirt.position.y = -0.025;
-        skirt.scale.set(1.06, 1, 0.86);
+        skirt.position.y = -0.03;
         for (const side of [-1, 1] as const) {
-          const tasset = castMesh(new THREE.BoxGeometry(0.125, 0.145, 0.028), m.t5RustyIron);
-          tasset.position.set(side * 0.105, -0.075, 0.178);
-          tasset.rotation.x = -0.08;
+          const tasset = castMesh(
+            createCurvedPlateGeo(0.256, 0.145, 0.52, 0.022, 1.07, 0.86, false),
+            m.t5RustyIron
+          );
+          tasset.rotation.y = side * 0.42;
+          tasset.position.y = -0.08;
           lower.add(tasset);
         }
         lower.add(skirt);
@@ -478,234 +874,255 @@ export class HeroArmorRigSet {
       }
 
       case 't5_dex': {
-        // Латаная куртка охотника (slim patched leather sleeveless vest + V-collar lacing + stitched patches)
+        // Латаная куртка охотника: contoured sleeveless patched leather vest + weathered fur collar + hemp chest lacing
         const vest = castMesh(
-          new THREE.CylinderGeometry(0.248, 0.198, 0.43, 7),
+          createContouredTorsoGeo(0.236, 0.246, 0.202, 0.212, 0.435, 1.06, 0.82, 16),
           m.t5PatchedHide
         );
-        vest.position.y = 0.22;
-        vest.scale.set(1.06, 1, 0.82);
 
-        // Raw leather V-collar lapels + hemp chest lacing
-        const collar = castMesh(new THREE.CylinderGeometry(0.175, 0.22, 0.075, 7), m.t5PatchedHide);
-        collar.position.set(0, 0.42, 0.01);
-        collar.scale.set(1.06, 1, 0.84);
+        // Subtle weathered fur-trimmed hunter collar
+        const furCollar = castMesh(new THREE.TorusGeometry(0.168, 0.036, 10, 18), m.t5FurTrim);
+        furCollar.rotation.x = Math.PI * 0.5;
+        furCollar.scale.set(1.08, 0.92, 1.0);
+        furCollar.position.set(0, 0.425, 0.005);
 
+        // Crossed hemp chest-lacing on front
         for (let i = 0; i < 3; i++) {
-          const lace = castMesh(new THREE.BoxGeometry(0.11, 0.018, 0.024), m.t5HempRope);
-          lace.position.set(0, 0.34 - i * 0.065, 0.205 - i * 0.008);
+          const lace = castMesh(
+            new THREE.CylinderGeometry(0.008, 0.008, 0.095, 6),
+            m.t5HempRope
+          );
+          lace.rotation.z = Math.PI * 0.5;
+          lace.position.set(0, 0.34 - i * 0.062, 0.204 - i * 0.008);
           upper.add(lace);
         }
 
-        // Visible rectangular stitched leather patches flush on ribs & back
-        const ribPatch = castMesh(new THREE.BoxGeometry(0.11, 0.12, 0.016), m.t5WornBurlap);
-        ribPatch.position.set(-0.105, 0.17, 0.168);
-        ribPatch.rotation.y = -0.35;
-        const backPatch = castMesh(new THREE.BoxGeometry(0.14, 0.13, 0.016), m.t5WornBurlap);
-        backPatch.position.set(0.065, 0.29, -0.184);
-        backPatch.rotation.y = 0.18;
+        // Braided hemp waist cord (integral to vest)
+        const waistCord = castMesh(new THREE.TorusGeometry(0.208, 0.018, 8, 18), m.t5HempRope);
+        waistCord.rotation.x = Math.PI * 0.5;
+        waistCord.scale.set(1.06, 0.85, 1);
+        waistCord.position.y = 0.04;
 
-        // Lightweight waist tie (integral to vest)
-        const waistCord = castMesh(new THREE.CylinderGeometry(0.21, 0.214, 0.042, 8), m.t5HempRope);
-        waistCord.position.set(0, 0.035, 0);
-        waistCord.scale.set(1.05, 1, 0.85);
+        upper.add(vest, furCollar, waistCord);
 
-        upper.add(vest, collar, ribPatch, backPatch, waistCord);
-
-        // Short notched hunter skirt tabs
-        const hipWrap = castMesh(
-          new THREE.CylinderGeometry(0.208, 0.238, 0.2, 8),
+        // Soft flared patched leather hunting skirt
+        const skirt = castMesh(
+          createPleatedSkirtGeo(0.21, 0.248, 0.22, 6, 0.016, 1.06, 0.85, 18, 6),
           m.t5PatchedHide
         );
-        hipWrap.position.y = -0.015;
-        hipWrap.scale.set(1.05, 1, 0.85);
-        for (const side of [-1, 1] as const) {
-          const tab = castMesh(new THREE.BoxGeometry(0.08, 0.13, 0.024), m.t5PatchedHide);
-          tab.position.set(side * 0.185, -0.065, 0.015);
-          tab.rotation.z = side * 0.1;
-          lower.add(tab);
-        }
-        lower.add(hipWrap);
+        skirt.position.y = -0.02;
+        lower.add(skirt);
         break;
       }
 
       case 't5_int': {
-        // Поношенная ряса из дерюги (draped ash-grey robe + wide soft shoulder shawl + front stole + knotted hemp cord)
+        // Поношенная ряса из дерюги: contoured cloth robe + soft rippled draped mantle + deeply pleated flowing skirt + braided hemp cord
         const robeBody = castMesh(
-          new THREE.CylinderGeometry(0.256, 0.218, 0.45, 8),
+          createContouredTorsoGeo(0.242, 0.25, 0.216, 0.224, 0.445, 1.07, 0.85, 16),
           m.t5WornBurlap
         );
-        robeBody.position.y = 0.22;
-        robeBody.scale.set(1.07, 1, 0.85);
 
-        // Soft layered shoulder shawl / mantle (pure cloth, zero armor plates)
+        // Softly contoured undulating cloth shoulder mantle/shawl (TRUE flowing cloth!)
         const mantle = castMesh(
-          new THREE.CylinderGeometry(0.21, 0.315, 0.15, 8),
+          createDrapedMantleGeo(0.145, 0.31, 0.165, 8, 0.016, 22),
           m.t5AshCloth
         );
-        mantle.position.y = 0.395;
-        mantle.scale.set(1.1, 1, 0.88);
+        mantle.position.y = 0.455;
 
-        // Frayed vertical front & back scholar stole strips
-        const frontStole = castMesh(new THREE.BoxGeometry(0.115, 0.42, 0.032), m.t5AshCloth);
-        frontStole.position.set(0, 0.21, 0.208);
-        const backStole = castMesh(new THREE.BoxGeometry(0.12, 0.38, 0.03), m.t5AshCloth);
-        backStole.position.set(0, 0.22, -0.204);
+        // Draped front & back scholar stole strips curving softly along torso
+        const frontStole = castMesh(
+          createCurvedPlateGeo(0.246, 0.41, 0.42, 0.014, 1.07, 0.86, false),
+          m.t5AshCloth
+        );
+        frontStole.position.y = 0.215;
 
-        // Integral knotted hemp robe cord at waist
-        const hempCord = castMesh(new THREE.CylinderGeometry(0.222, 0.226, 0.048, 8), m.t5HempRope);
-        hempCord.position.set(0, 0.03, 0);
-        hempCord.scale.set(1.06, 1, 0.86);
+        const backStole = castMesh(
+          createCurvedPlateGeo(0.246, 0.38, 0.46, 0.014, 1.07, 0.86, true),
+          m.t5AshCloth
+        );
+        backStole.position.y = 0.22;
+
+        // Braided hemp cord tied around waist
+        const hempCord = castMesh(new THREE.TorusGeometry(0.218, 0.02, 8, 20), m.t5HempRope);
+        hempCord.rotation.x = Math.PI * 0.5;
+        hempCord.scale.set(1.07, 0.86, 1);
+        hempCord.position.y = 0.035;
 
         upper.add(robeBody, mantle, frontStole, backStole, hempCord);
 
-        // Long draped robe lower skirt + hanging rope knot tails
+        // Deeply pleated flowing robe skirt (24 segs, 8 organic vertical cloth folds!)
         const robeSkirt = castMesh(
-          new THREE.CylinderGeometry(0.218, 0.295, 0.36, 8),
+          createPleatedSkirtGeo(0.22, 0.31, 0.38, 8, 0.028, 1.07, 0.88, 24, 8),
           m.t5WornBurlap
         );
-        robeSkirt.position.y = -0.095;
-        robeSkirt.scale.set(1.06, 1, 0.88);
+        robeSkirt.position.y = -0.1;
 
-        const lowerStole = castMesh(new THREE.BoxGeometry(0.11, 0.34, 0.032), m.t5AshCloth);
-        lowerStole.position.set(0, -0.1, 0.225);
-        lowerStole.rotation.x = -0.14;
+        const lowerStole = castMesh(
+          createCurvedPlateGeo(0.252, 0.34, 0.4, 0.014, 1.07, 0.88, false),
+          m.t5AshCloth
+        );
+        lowerStole.position.y = -0.105;
+        lowerStole.rotation.x = -0.11;
 
-        const knotTail = castMesh(new THREE.CylinderGeometry(0.016, 0.014, 0.24, 5), m.t5HempRope);
-        knotTail.position.set(0.085, -0.075, 0.215);
-        knotTail.rotation.z = -0.12;
+        const tassel = castMesh(new THREE.CylinderGeometry(0.014, 0.018, 0.24, 8), m.t5HempRope);
+        tassel.position.set(0.095, -0.08, 0.212);
+        tassel.rotation.z = -0.12;
 
-        lower.add(robeSkirt, lowerStole, knotTail);
+        lower.add(robeSkirt, lowerStole, tassel);
         break;
       }
 
       case 't5_str_dex': {
-        // Стёганый камзол с чешуёй (fitted scale-studded gambeson + 3 lamellar strips + flat shoulder leather strips)
+        // Стёганый камзол с чешуёй: contoured ROUNDED-SCALE brigandine gambeson (ZERO bricks!) + fur collar + layered leather shoulder guards
         const gambeson = castMesh(
-          new THREE.CylinderGeometry(0.255, 0.205, 0.44, 7),
+          createContouredTorsoGeo(0.245, 0.256, 0.212, 0.22, 0.44, 1.08, 0.84, 16),
           m.t5DullScale
         );
-        gambeson.position.y = 0.22;
-        gambeson.scale.set(1.07, 1, 0.83);
 
-        // 3 horizontal overlapping lamellar scale bands across front & back
-        for (let i = 0; i < 3; i++) {
-          const y = 0.34 - i * 0.1;
-          const r = 0.252 - i * 0.016;
-          const band = castMesh(new THREE.CylinderGeometry(r, r + 0.008, 0.052, 7), m.t5RustyIron);
-          band.position.y = y;
-          band.scale.set(1.08, 1, 0.84);
-          upper.add(band);
-        }
+        // Weathered fur-lined scout collar
+        const collar = castMesh(new THREE.TorusGeometry(0.166, 0.032, 10, 18), m.t5FurTrim);
+        collar.rotation.x = Math.PI * 0.5;
+        collar.scale.set(1.08, 0.9, 1);
+        collar.position.y = 0.43;
 
-        // Low-profile flat stitched leather shoulder strips (no bulky pauldrons)
+        // Low-profile contoured dark-leather shoulder caps (distinct from T4 bulky steel pauldrons)
         for (const side of [-1, 1] as const) {
-          const strip = castMesh(new THREE.BoxGeometry(0.11, 0.038, 0.22), m.t5PatchedHide);
-          strip.position.set(side * 0.22, 0.435, 0);
-          strip.rotation.z = -side * 0.22;
-          upper.add(strip);
+          const cap = castMesh(
+            new THREE.SphereGeometry(0.105, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.5),
+            m.t5DarkLeather
+          );
+          cap.position.set(side * 0.255, 0.41, 0);
+          cap.rotation.z = -side * 0.35;
+          cap.scale.set(1.05, 0.72, 1.12);
+          upper.add(cap);
         }
 
-        upper.add(gambeson);
+        // Dark leather waist cinch band
+        const cinch = castMesh(new THREE.TorusGeometry(0.214, 0.018, 8, 18), m.t5DarkLeather);
+        cinch.rotation.x = Math.PI * 0.5;
+        cinch.scale.set(1.08, 0.85, 1);
+        cinch.position.y = 0.04;
 
-        // Split scale-trimmed guard skirt
+        upper.add(gambeson, collar, cinch);
+
+        // Flared rounded-scale guard skirt
         const guardSkirt = castMesh(
-          new THREE.CylinderGeometry(0.21, 0.255, 0.24, 8),
+          createPleatedSkirtGeo(0.216, 0.264, 0.25, 8, 0.015, 1.08, 0.86, 20, 6),
           m.t5DullScale
         );
-        guardSkirt.position.y = -0.025;
-        guardSkirt.scale.set(1.06, 1, 0.86);
+        guardSkirt.position.y = -0.035;
         lower.add(guardSkirt);
         break;
       }
 
       case 't5_dex_int': {
-        // Латаная туника скитальца (asymmetric diagonal-wrap martial monk tunic + single left leather shoulder pad + rope sash + split loin-panels)
+        // Латаная туника скитальца: contoured draped cloth monk tunic + asymmetric diagonal lapel + single left curved leather shoulder guard + pleated martial loin-panels
         const tunic = castMesh(
-          new THREE.CylinderGeometry(0.248, 0.202, 0.44, 7),
+          createContouredTorsoGeo(0.238, 0.248, 0.206, 0.216, 0.44, 1.07, 0.83, 16),
           m.t5AshCloth
         );
-        tunic.position.y = 0.22;
-        tunic.scale.set(1.06, 1, 0.82);
 
-        // Bold diagonal wrap lapel fold across the chest
-        const lapel = castMesh(new THREE.BoxGeometry(0.085, 0.44, 0.028), m.t5WornBurlap);
-        lapel.position.set(0.02, 0.24, 0.198);
-        lapel.rotation.z = -0.46;
+        // Diagonal overlapping cloth wrap lapel across chest
+        const lapel = castMesh(
+          createCurvedPlateGeo(0.244, 0.42, 0.3, 0.016, 1.07, 0.84, false),
+          m.t5WornBurlap
+        );
+        lapel.position.set(0.01, 0.23, 0);
+        lapel.rotation.z = -0.4;
 
-        // Asymmetric stitched leather shoulder guard on LEFT shoulder only!
-        const leftPad = castMesh(new THREE.CylinderGeometry(0.095, 0.125, 0.09, 6), m.t5PatchedHide);
-        leftPad.position.set(0.265, 0.415, 0);
-        leftPad.rotation.z = -0.34;
+        // Asymmetric sculpted curved leather shoulder pad on LEFT shoulder only!
+        const leftPad = castMesh(
+          new THREE.SphereGeometry(0.112, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          m.t5PatchedHide
+        );
+        leftPad.position.set(0.252, 0.405, 0);
+        leftPad.rotation.z = -0.38;
+        leftPad.scale.set(1.05, 0.78, 1.14);
 
-        // Wide wrapped martial cloth/hemp waist sash (integral to tunic)
-        const sash = castMesh(new THREE.CylinderGeometry(0.215, 0.222, 0.088, 8), m.t5HempRope);
-        sash.position.set(0, 0.045, 0);
-        sash.scale.set(1.06, 1, 0.85);
+        // Wide wrapped braided cloth/hemp waist sash
+        const sash = castMesh(
+          new THREE.CylinderGeometry(0.218, 0.224, 0.092, 16),
+          m.t5HempRope
+        );
+        sash.position.y = 0.048;
+        sash.scale.set(1.07, 1, 0.86);
 
         upper.add(tunic, lapel, leftPad, sash);
 
-        // Split front & back martial loin-panels (open sides for agile legs!)
-        const hipBase = castMesh(
-          new THREE.CylinderGeometry(0.208, 0.224, 0.16, 8),
+        // Soft pleated martial front & back loin-panels (open sides for leg agility!)
+        const hipWrap = castMesh(
+          createPleatedSkirtGeo(0.212, 0.235, 0.15, 6, 0.014, 1.06, 0.85, 18, 4),
           m.t5AshCloth
         );
-        hipBase.position.y = 0.0;
-        hipBase.scale.set(1.05, 1, 0.85);
+        hipWrap.position.y = 0.005;
 
-        const frontPanel = castMesh(new THREE.BoxGeometry(0.21, 0.3, 0.028), m.t5AshCloth);
-        frontPanel.position.set(0, -0.1, 0.19);
+        const frontPanel = castMesh(
+          createCurvedPlateGeo(0.228, 0.31, 0.82, 0.016, 1.06, 0.86, false),
+          m.t5AshCloth
+        );
+        frontPanel.position.y = -0.105;
         frontPanel.rotation.x = -0.06;
-        const backPanel = castMesh(new THREE.BoxGeometry(0.22, 0.3, 0.028), m.t5AshCloth);
-        backPanel.position.set(0, -0.1, -0.188);
+
+        const backPanel = castMesh(
+          createCurvedPlateGeo(0.228, 0.31, 0.86, 0.016, 1.06, 0.86, true),
+          m.t5AshCloth
+        );
+        backPanel.position.y = -0.105;
         backPanel.rotation.x = 0.06;
 
-        lower.add(hipBase, frontPanel, backPanel);
+        lower.add(hipWrap, frontPanel, backPanel);
         break;
       }
 
       case 't5_str_int': {
-        // Суконный кафтан с ржавой пластиной (dark-ash wool chapel surcoat + riveted iron heart-plate + iron collar rim)
+        // Суконный кафтан с ржавой пластиной: contoured dark wool chapel surcoat + curved hammered iron heart-plate + pleated wool skirt
         const surcoat = castMesh(
-          new THREE.CylinderGeometry(0.256, 0.212, 0.45, 8),
+          createContouredTorsoGeo(0.244, 0.254, 0.214, 0.222, 0.445, 1.08, 0.84, 16),
           m.t5ChapelWool
         );
-        surcoat.position.y = 0.22;
-        surcoat.scale.set(1.08, 1, 0.84);
 
-        // Single riveted dull-iron breast-plate buckled right over chest
-        const heartPlate = castMesh(new THREE.BoxGeometry(0.27, 0.26, 0.044), m.t5RustyIron);
-        heartPlate.position.set(0, 0.265, 0.198);
-        const plateTrim = castMesh(new THREE.BoxGeometry(0.055, 0.26, 0.052), m.t5WornBurlap);
-        plateTrim.position.set(0, 0.265, 0.204);
-
-        // Iron collar gorget strip
-        const collarRim = castMesh(
-          new THREE.CylinderGeometry(0.18, 0.235, 0.075, 8),
+        // Curved torso-hugging riveted dull-iron heart-plate + burlap center strip
+        const heartPlate = castMesh(
+          createCurvedPlateGeo(0.254, 0.245, 1.12, 0.024, 1.08, 0.85, false),
           m.t5RustyIron
         );
-        collarRim.position.set(0, 0.425, 0);
-        collarRim.scale.set(1.08, 1, 0.86);
+        heartPlate.position.y = 0.275;
 
-        // Back iron spine strip
-        const backPlate = castMesh(new THREE.BoxGeometry(0.2, 0.24, 0.036), m.t5RustyIron);
-        backPlate.position.set(0, 0.27, -0.196);
+        const centerTrim = castMesh(
+          createCurvedPlateGeo(0.262, 0.245, 0.18, 0.012, 1.08, 0.85, false),
+          m.t5WornBurlap
+        );
+        centerTrim.position.y = 0.275;
 
-        upper.add(surcoat, heartPlate, plateTrim, collarRim, backPlate);
+        const backPlate = castMesh(
+          createCurvedPlateGeo(0.252, 0.22, 0.92, 0.022, 1.08, 0.85, true),
+          m.t5RustyIron
+        );
+        backPlate.position.y = 0.275;
 
-        // Mid-length wool surcoat skirt with dull-iron hem band
+        // Curved iron collar gorget
+        const collar = castMesh(
+          createDrapedMantleGeo(0.145, 0.23, 0.085, 1, 0, 16),
+          m.t5RustyIron
+        );
+        collar.position.y = 0.455;
+
+        upper.add(surcoat, heartPlate, centerTrim, backPlate, collar);
+
+        // Deeply pleated dark wool chapel surcoat skirt with dull-iron border
         const coatSkirt = castMesh(
-          new THREE.CylinderGeometry(0.216, 0.28, 0.31, 8),
+          createPleatedSkirtGeo(0.218, 0.292, 0.33, 8, 0.024, 1.07, 0.87, 22, 8),
           m.t5ChapelWool
         );
-        coatSkirt.position.y = -0.07;
-        coatSkirt.scale.set(1.06, 1, 0.86);
+        coatSkirt.position.y = -0.078;
+
         const hemTrim = castMesh(
-          new THREE.CylinderGeometry(0.276, 0.286, 0.042, 8),
+          new THREE.TorusGeometry(0.285, 0.014, 8, 22),
           m.t5RustyIron
         );
-        hemTrim.position.y = -0.21;
-        hemTrim.scale.set(1.06, 1, 0.86);
+        hemTrim.rotation.x = Math.PI * 0.5;
+        hemTrim.scale.set(1.07, 0.87, 1);
+        hemTrim.position.y = -0.232;
 
         lower.add(coatSkirt, hemTrim);
         break;
@@ -725,108 +1142,133 @@ export class HeroArmorRigSet {
 
     switch (id) {
       case 't4_str': {
-        // Reserved existing forged-iron cuff vambraces
-        const cuff = castMesh(new THREE.CylinderGeometry(0.072, 0.068, 0.05, 6), m.hammeredIron);
-        cuff.position.y = -0.04;
-        const handWrap = castMesh(new THREE.BoxGeometry(0.088, 0.092, 0.098), m.darkBootsLeather);
-        handWrap.position.set(0, -0.26, 0.01);
-        g.add(cuff, handWrap);
+        const cuff = castMesh(new THREE.CylinderGeometry(0.075, 0.068, 0.058, 12), m.hammeredIron);
+        cuff.position.y = -0.045;
+        const bronzeBand = castMesh(new THREE.TorusGeometry(0.072, 0.008, 6, 12), m.agedBronze);
+        bronzeBand.rotation.x = Math.PI * 0.5;
+        bronzeBand.position.y = -0.022;
+        const handWrap = castMesh(new THREE.SphereGeometry(0.058, 10, 8), m.darkBootsLeather);
+        handWrap.scale.set(0.88, 0.96, 0.98);
+        handWrap.position.set(0, -0.258, 0.01);
+        g.add(cuff, bronzeBand, handWrap);
         break;
       }
 
       case 't5_str': {
-        // Грубые клёпаные рукавицы (flared leather wrist cuff + heavy grey mitt + rusty iron knuckle bar)
-        const cuff = castMesh(new THREE.CylinderGeometry(0.078, 0.066, 0.085, 6), m.t5PatchedHide);
-        cuff.position.y = -0.065;
-        const mitt = castMesh(new THREE.BoxGeometry(0.092, 0.098, 0.104), m.t5WornBurlap);
+        const cuff = castMesh(new THREE.CylinderGeometry(0.078, 0.066, 0.088, 12), m.t5DarkLeather);
+        cuff.position.y = -0.068;
+        const mitt = castMesh(new THREE.SphereGeometry(0.06, 10, 8), m.t5WornBurlap);
+        mitt.scale.set(0.9, 1.0, 1.02);
         mitt.position.set(0, -0.258, 0.012);
-        const knuckleBar = castMesh(new THREE.BoxGeometry(0.096, 0.036, 0.032), m.t5RustyIron);
-        knuckleBar.position.set(side * 0.01, -0.255, 0.058);
-        const outerGuard = castMesh(new THREE.BoxGeometry(0.028, 0.12, 0.072), m.t5RustyIron);
-        outerGuard.position.set(side * 0.056, -0.145, 0);
+        const knuckleBar = castMesh(
+          createCurvedPlateGeo(0.056, 0.036, 1.6, 0.014, 1.0, 1.05, false),
+          m.t5RustyIron
+        );
+        knuckleBar.position.set(0, -0.255, 0.012);
+        const outerGuard = castMesh(
+          createCurvedPlateGeo(0.062, 0.125, 1.15, 0.016, 1.0, 1.0, false),
+          m.t5RustyIron
+        );
+        outerGuard.rotation.y = side * Math.PI * 0.5;
+        outerGuard.position.y = -0.145;
         g.add(cuff, mitt, knuckleBar, outerGuard);
         break;
       }
 
       case 't5_dex': {
-        // Охотничьи обмотки (archery bracer on outer forearm + crisscrossed hemp wraps + fingerless handguard)
-        const bracer = castMesh(new THREE.BoxGeometry(0.034, 0.16, 0.082), m.t5PatchedHide);
-        bracer.position.set(side * 0.052, -0.125, 0.01);
+        const bracer = castMesh(
+          createCurvedPlateGeo(0.062, 0.16, 1.45, 0.016, 1.0, 1.0, false),
+          m.t5PatchedHide
+        );
+        bracer.rotation.y = side * Math.PI * 0.5;
+        bracer.position.y = -0.125;
         for (let i = 0; i < 3; i++) {
-          const cord = castMesh(new THREE.CylinderGeometry(0.064, 0.062, 0.018, 6), m.t5HempRope);
-          cord.position.y = -0.07 - i * 0.055;
+          const cord = castMesh(new THREE.TorusGeometry(0.062, 0.008, 6, 12), m.t5HempRope);
+          cord.rotation.x = Math.PI * 0.5;
+          cord.position.y = -0.07 - i * 0.052;
           g.add(cord);
         }
-        const palmGuard = castMesh(new THREE.BoxGeometry(0.086, 0.062, 0.096), m.t5PatchedHide);
+        const palmGuard = castMesh(new THREE.SphereGeometry(0.054, 10, 8), m.t5PatchedHide);
+        palmGuard.scale.set(0.88, 0.72, 0.96);
         palmGuard.position.set(0, -0.24, 0.01);
         g.add(bracer, palmGuard);
         break;
       }
 
       case 't5_int': {
-        // Тряпичные обмотки послушника (loose draped ash-cloth cuff + layered pale bandages on wrist/hand)
+        // Soft flared ash-cloth robe sleeve cuff + pale layered linen hand bandages
         const sleeveFlare = castMesh(
-          new THREE.CylinderGeometry(0.076, 0.088, 0.11, 7),
+          new THREE.CylinderGeometry(0.072, 0.094, 0.125, 14),
           m.t5AshCloth
         );
-        sleeveFlare.position.y = -0.07;
-        for (let i = 0; i < 3; i++) {
-          const wrap = castMesh(new THREE.CylinderGeometry(0.062, 0.06, 0.026, 6), m.t5WornBurlap);
-          wrap.position.y = -0.155 - i * 0.036;
-          wrap.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.1;
-          g.add(wrap);
-        }
-        const handBandage = castMesh(new THREE.BoxGeometry(0.086, 0.075, 0.096), m.t5WornBurlap);
+        sleeveFlare.position.y = -0.072;
+        const wristBandage = castMesh(
+          new THREE.CylinderGeometry(0.06, 0.056, 0.09, 12),
+          m.t5LinenWrap
+        );
+        wristBandage.position.y = -0.185;
+        const handBandage = castMesh(new THREE.SphereGeometry(0.054, 10, 8), m.t5LinenWrap);
+        handBandage.scale.set(0.88, 0.85, 0.96);
         handBandage.position.set(0, -0.252, 0.01);
-        g.add(sleeveFlare, handBandage);
+        g.add(sleeveFlare, wristBandage, handBandage);
         break;
       }
 
       case 't5_str_dex': {
-        // Наручи дозорного (stiff leather cuff + longitudinal dull-iron forearm splint + studded wrist guard)
-        const cuff = castMesh(new THREE.CylinderGeometry(0.074, 0.068, 0.06, 6), m.t5PatchedHide);
+        const cuff = castMesh(new THREE.CylinderGeometry(0.074, 0.068, 0.06, 12), m.t5DarkLeather);
         cuff.position.y = -0.045;
-        const splint = castMesh(new THREE.BoxGeometry(0.03, 0.195, 0.066), m.t5RustyIron);
-        splint.position.set(side * 0.055, -0.145, 0.005);
-        const strapA = castMesh(new THREE.CylinderGeometry(0.068, 0.066, 0.022, 6), m.t5HempRope);
-        strapA.position.y = -0.105;
-        const strapB = castMesh(new THREE.CylinderGeometry(0.064, 0.062, 0.022, 6), m.t5HempRope);
-        strapB.position.y = -0.185;
-        const gloveHand = castMesh(new THREE.BoxGeometry(0.088, 0.088, 0.098), m.t5PatchedHide);
+        const splint = castMesh(
+          createCurvedPlateGeo(0.062, 0.19, 1.0, 0.016, 1.0, 1.0, false),
+          m.t5RustyIron
+        );
+        splint.rotation.y = side * Math.PI * 0.5;
+        splint.position.y = -0.145;
+        for (const sy of [-0.1, -0.185]) {
+          const strap = castMesh(new THREE.TorusGeometry(0.064, 0.009, 6, 12), m.t5HempRope);
+          strap.rotation.x = Math.PI * 0.5;
+          strap.position.y = sy;
+          g.add(strap);
+        }
+        const gloveHand = castMesh(new THREE.SphereGeometry(0.056, 10, 8), m.t5DarkLeather);
+        gloveHand.scale.set(0.88, 0.94, 0.98);
         gloveHand.position.set(0, -0.258, 0.01);
-        g.add(cuff, splint, strapA, strapB, gloveHand);
+        g.add(cuff, splint, gloveHand);
         break;
       }
 
       case 't5_dex_int': {
-        // Боевые бинты скитальца (tight martial forearm & fist wraps + padded wrist cuffs + hemp knuckle band)
-        const wristCuff = castMesh(new THREE.CylinderGeometry(0.072, 0.068, 0.065, 7), m.t5AshCloth);
-        wristCuff.position.y = -0.18;
-        for (let i = 0; i < 4; i++) {
-          const wrap = castMesh(new THREE.CylinderGeometry(0.066 - i * 0.002, 0.064 - i * 0.002, 0.024, 6), m.t5HempRope);
-          wrap.position.y = -0.055 - i * 0.038;
-          wrap.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.12;
-          g.add(wrap);
-        }
-        const fistWrap = castMesh(new THREE.BoxGeometry(0.09, 0.088, 0.1), m.t5AshCloth);
+        // Layered linen martial fist/wrist wraps + soft ash cloth wrist cuff
+        const wristCuff = castMesh(new THREE.CylinderGeometry(0.07, 0.066, 0.068, 12), m.t5AshCloth);
+        wristCuff.position.y = -0.175;
+        const forearmWrap = castMesh(
+          new THREE.CylinderGeometry(0.066, 0.06, 0.13, 12),
+          m.t5LinenWrap
+        );
+        forearmWrap.position.y = -0.095;
+        const fistWrap = castMesh(new THREE.SphereGeometry(0.058, 10, 8), m.t5LinenWrap);
+        fistWrap.scale.set(0.9, 0.96, 1.0);
         fistWrap.position.set(0, -0.258, 0.012);
-        const knuckleBand = castMesh(new THREE.BoxGeometry(0.094, 0.03, 0.104), m.t5HempRope);
-        knuckleBand.position.set(0, -0.256, 0.014);
-        g.add(wristCuff, fistWrap, knuckleBand);
+        const knuckleBand = castMesh(new THREE.TorusGeometry(0.055, 0.009, 6, 12), m.t5HempRope);
+        knuckleBand.rotation.x = Math.PI * 0.5;
+        knuckleBand.position.set(0, -0.256, 0.012);
+        g.add(wristCuff, forearmWrap, fistWrap, knuckleBand);
         break;
       }
 
       case 't5_str_int': {
-        // Рукавицы привратника (dark-wool mitts + iron wrist band + angled iron back-of-hand plate)
-        const woolCuff = castMesh(new THREE.CylinderGeometry(0.078, 0.072, 0.07, 7), m.t5ChapelWool);
+        const woolCuff = castMesh(new THREE.CylinderGeometry(0.076, 0.07, 0.072, 12), m.t5ChapelWool);
         woolCuff.position.y = -0.05;
-        const ironRing = castMesh(new THREE.CylinderGeometry(0.074, 0.072, 0.03, 7), m.t5RustyIron);
+        const ironRing = castMesh(new THREE.TorusGeometry(0.068, 0.011, 8, 14), m.t5RustyIron);
+        ironRing.rotation.x = Math.PI * 0.5;
         ironRing.position.y = -0.165;
-        const mitt = castMesh(new THREE.BoxGeometry(0.09, 0.094, 0.102), m.t5ChapelWool);
+        const mitt = castMesh(new THREE.SphereGeometry(0.058, 10, 8), m.t5ChapelWool);
+        mitt.scale.set(0.9, 0.98, 1.0);
         mitt.position.set(0, -0.258, 0.01);
-        const backPlate = castMesh(new THREE.BoxGeometry(0.088, 0.075, 0.028), m.t5RustyIron);
-        backPlate.position.set(0, -0.252, 0.056);
-        backPlate.rotation.x = 0.12;
+        const backPlate = castMesh(
+          createCurvedPlateGeo(0.056, 0.072, 1.4, 0.014, 1.0, 1.04, false),
+          m.t5RustyIron
+        );
+        backPlate.position.set(0, -0.252, 0.012);
         g.add(woolCuff, ironRing, mitt, backPlate);
         break;
       }
@@ -845,135 +1287,127 @@ export class HeroArmorRigSet {
 
     switch (id) {
       case 't4_str': {
-        // Reserved existing forged-iron knee-cop + dark leather garrison boots
-        const kneeCop = castMesh(new THREE.OctahedronGeometry(0.068, 0), m.hammeredIron);
-        kneeCop.position.set(0, 0.01, 0.055);
+        const kneeCop = castMesh(new THREE.SphereGeometry(0.066, 10, 8), m.hammeredIron);
+        kneeCop.scale.set(0.92, 1.05, 0.72);
+        kneeCop.position.set(0, 0.01, 0.052);
         const shinBoot = castMesh(
-          new THREE.CylinderGeometry(0.082, 0.07, 0.36, 6),
+          new THREE.CylinderGeometry(0.084, 0.07, 0.36, 12),
           m.darkBootsLeather
         );
         shinBoot.position.y = -0.18;
-        const bootFoot = castMesh(new THREE.BoxGeometry(0.126, 0.096, 0.24), m.darkBootsLeather);
+        const bootFoot = castMesh(createSculptedBootVampGeo(0.128, 0.096, 0.244), m.darkBootsLeather);
         bootFoot.position.set(0, -0.395, 0.048);
         g.add(kneeCop, shinBoot, bootFoot);
         break;
       }
 
       case 't5_str': {
-        // Подбитые сапоги лесоруба (chunky wide-shaft grey boots + riveted rusty iron toe-cap + ankle strap)
-        const shaft = castMesh(new THREE.CylinderGeometry(0.086, 0.076, 0.35, 6), m.t5PatchedHide);
+        const shaft = castMesh(new THREE.CylinderGeometry(0.086, 0.076, 0.35, 12), m.t5DarkLeather);
         shaft.position.y = -0.185;
-        const topCuff = castMesh(new THREE.CylinderGeometry(0.092, 0.088, 0.06, 6), m.t5WornBurlap);
+        const topCuff = castMesh(new THREE.CylinderGeometry(0.092, 0.088, 0.06, 12), m.t5WornBurlap);
         topCuff.position.y = -0.04;
-        const foot = castMesh(new THREE.BoxGeometry(0.132, 0.096, 0.242), m.t5PatchedHide);
+        const foot = castMesh(createSculptedBootVampGeo(0.132, 0.096, 0.244), m.t5DarkLeather);
         foot.position.set(0, -0.395, 0.046);
-        const ironToe = castMesh(new THREE.BoxGeometry(0.136, 0.074, 0.095), m.t5RustyIron);
-        ironToe.position.set(0, -0.404, 0.128);
-        const ankleStrap = castMesh(new THREE.CylinderGeometry(0.08, 0.08, 0.028, 6), m.t5RustyIron);
+        const ironToe = castMesh(createSculptedBootVampGeo(0.134, 0.072, 0.105), m.t5RustyIron);
+        ironToe.position.set(0, -0.405, 0.122);
+        const ankleStrap = castMesh(new THREE.TorusGeometry(0.078, 0.01, 6, 14), m.t5RustyIron);
+        ankleStrap.rotation.x = Math.PI * 0.5;
         ankleStrap.position.y = -0.335;
         g.add(shaft, topCuff, foot, ironToe, ankleStrap);
         break;
       }
 
       case 't5_dex': {
-        // Мягкие поршни следопыта (low turned-cuff leather moccasins + spiral hemp shin wraps)
         const shinBase = castMesh(
-          new THREE.CylinderGeometry(0.073, 0.058, 0.35, 6),
+          new THREE.CylinderGeometry(0.074, 0.06, 0.35, 12),
           m.t5WornBurlap
         );
         shinBase.position.y = -0.185;
         for (let i = 0; i < 4; i++) {
-          const rope = castMesh(new THREE.CylinderGeometry(0.074 - i * 0.003, 0.072 - i * 0.003, 0.022, 6), m.t5HempRope);
+          const rope = castMesh(
+            new THREE.TorusGeometry(0.074 - i * 0.003, 0.009, 6, 14),
+            m.t5HempRope
+          );
+          rope.rotation.x = Math.PI * 0.5;
+          rope.rotation.y = (i % 2 === 0 ? 1 : -1) * 0.14;
           rope.position.y = -0.075 - i * 0.068;
-          rope.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.14;
           g.add(rope);
         }
-        const ankleCuff = castMesh(new THREE.CylinderGeometry(0.078, 0.072, 0.055, 6), m.t5PatchedHide);
-        ankleCuff.position.y = -0.33;
-        const moccasin = castMesh(new THREE.BoxGeometry(0.116, 0.082, 0.235), m.t5PatchedHide);
+        const furAnkle = castMesh(new THREE.TorusGeometry(0.074, 0.018, 8, 14), m.t5FurTrim);
+        furAnkle.rotation.x = Math.PI * 0.5;
+        furAnkle.position.y = -0.332;
+        const moccasin = castMesh(createSculptedBootVampGeo(0.118, 0.082, 0.236), m.t5PatchedHide);
         moccasin.position.set(0, -0.402, 0.048);
-        g.add(shinBase, ankleCuff, moccasin);
+        g.add(shinBase, furAnkle, moccasin);
         break;
       }
 
       case 't5_int': {
-        // Стоптанные башмаки странника (thin low cloth slippers + rolled dusty gaiters)
-        const legWraps = castMesh(new THREE.CylinderGeometry(0.075, 0.064, 0.35, 7), m.t5AshCloth);
+        const legWraps = castMesh(new THREE.CylinderGeometry(0.076, 0.064, 0.35, 12), m.t5AshCloth);
         legWraps.position.y = -0.185;
-        const rolledGaiter = castMesh(
-          new THREE.CylinderGeometry(0.082, 0.078, 0.055, 7),
-          m.t5WornBurlap
-        );
+        const rolledGaiter = castMesh(new THREE.TorusGeometry(0.072, 0.02, 8, 14), m.t5WornBurlap);
+        rolledGaiter.rotation.x = Math.PI * 0.5;
         rolledGaiter.position.y = -0.34;
-        const slipper = castMesh(new THREE.BoxGeometry(0.112, 0.072, 0.228), m.t5PatchedHide);
-        slipper.position.set(0, -0.407, 0.045);
-        const tieCord = castMesh(new THREE.BoxGeometry(0.118, 0.018, 0.03), m.t5HempRope);
-        tieCord.position.set(0, -0.37, 0.055);
-        g.add(legWraps, rolledGaiter, slipper, tieCord);
+        const slipper = castMesh(createSculptedBootVampGeo(0.114, 0.074, 0.23), m.t5DarkLeather);
+        slipper.position.set(0, -0.406, 0.045);
+        g.add(legWraps, rolledGaiter, slipper);
         break;
       }
 
       case 't5_str_dex': {
-        // Походные сапоги сторожа (mid-calf leather boots + riveted front dull-iron shin splint + 2 straps)
-        const shaft = castMesh(new THREE.CylinderGeometry(0.082, 0.07, 0.35, 6), m.t5PatchedHide);
+        const shaft = castMesh(new THREE.CylinderGeometry(0.082, 0.07, 0.35, 12), m.t5DarkLeather);
         shaft.position.y = -0.185;
-        const shinSplint = castMesh(new THREE.BoxGeometry(0.078, 0.25, 0.03), m.t5RustyIron);
-        shinSplint.position.set(0, -0.175, 0.072);
+        const shinGreave = castMesh(
+          createCurvedPlateGeo(0.08, 0.24, 1.35, 0.016, 1.0, 1.0, false),
+          m.t5RustyIron
+        );
+        shinGreave.position.y = -0.175;
         for (const sy of [-0.1, -0.25]) {
-          const strap = castMesh(new THREE.CylinderGeometry(0.082, 0.08, 0.022, 6), m.t5HempRope);
+          const strap = castMesh(new THREE.TorusGeometry(0.08, 0.009, 6, 14), m.t5HempRope);
+          strap.rotation.x = Math.PI * 0.5;
           strap.position.y = sy;
           g.add(strap);
         }
-        const foot = castMesh(new THREE.BoxGeometry(0.124, 0.092, 0.238), m.t5PatchedHide);
+        const foot = castMesh(createSculptedBootVampGeo(0.124, 0.092, 0.24), m.t5DarkLeather);
         foot.position.set(0, -0.397, 0.048);
-        g.add(shaft, shinSplint, foot);
+        g.add(shaft, shinGreave, foot);
         break;
       }
 
       case 't5_dex_int': {
-        // Обмотанные сандалии путника (flat leather/wood sandal sole + toe straps + spiral ash-cloth shin puttees)
-        const putteeBase = castMesh(
-          new THREE.CylinderGeometry(0.074, 0.06, 0.34, 7),
-          m.t5AshCloth
-        );
-        putteeBase.position.y = -0.18;
-        for (let i = 0; i < 4; i++) {
-          const spiral = castMesh(
-            new THREE.CylinderGeometry(0.076 - i * 0.003, 0.074 - i * 0.003, 0.024, 7),
-            m.t5WornBurlap
-          );
-          spiral.position.y = -0.065 - i * 0.068;
-          spiral.rotation.z = (i % 2 === 0 ? 1 : -1) * 0.14;
-          g.add(spiral);
-        }
-        // Flat sandal sole (bottom strictly at y = -0.443) + visible bare/wrapped instep + leather toe-straps
-        const sandalSole = castMesh(new THREE.BoxGeometry(0.118, 0.036, 0.236), m.t5PatchedHide);
+        const puttees = castMesh(new THREE.CylinderGeometry(0.074, 0.06, 0.34, 12), m.t5LinenWrap);
+        puttees.position.y = -0.18;
+        const kneeTie = castMesh(new THREE.TorusGeometry(0.076, 0.009, 6, 14), m.t5HempRope);
+        kneeTie.rotation.x = Math.PI * 0.5;
+        kneeTie.position.y = -0.05;
+        // Flat sandal sole (bottom strictly at y = -0.443) + wrapped instep + leather straps
+        const sandalSole = castMesh(createSculptedBootVampGeo(0.118, 0.036, 0.236), m.t5DarkLeather);
         sandalSole.position.set(0, -0.425, 0.046);
-        const footInstep = castMesh(new THREE.BoxGeometry(0.104, 0.046, 0.19), m.t5AshCloth);
+        const footInstep = castMesh(createSculptedBootVampGeo(0.104, 0.05, 0.195), m.t5LinenWrap);
         footInstep.position.set(0, -0.392, 0.035);
-        const toeStrap = castMesh(new THREE.BoxGeometry(0.116, 0.02, 0.036), m.t5PatchedHide);
-        toeStrap.position.set(0, -0.398, 0.115);
-        const ankleStrap = castMesh(new THREE.BoxGeometry(0.114, 0.024, 0.036), m.t5HempRope);
-        ankleStrap.position.set(0, -0.365, 0.035);
-        g.add(putteeBase, sandalSole, footInstep, toeStrap, ankleStrap);
+        const toeStrap = castMesh(new THREE.BoxGeometry(0.114, 0.018, 0.034), m.t5DarkLeather);
+        toeStrap.position.set(0, -0.398, 0.112);
+        const ankleStrap = castMesh(new THREE.TorusGeometry(0.068, 0.009, 6, 14), m.t5HempRope);
+        ankleStrap.rotation.x = Math.PI * 0.5;
+        ankleStrap.position.y = -0.352;
+        g.add(puttees, kneeTie, sandalSole, footInstep, toeStrap, ankleStrap);
         break;
       }
 
       case 't5_str_int': {
-        // Окованные полусапоги привратника (dark-wool shaft + dull-iron ankle guard collar + iron-shod lower vamp)
         const woolShaft = castMesh(
-          new THREE.CylinderGeometry(0.082, 0.072, 0.35, 7),
+          new THREE.CylinderGeometry(0.082, 0.072, 0.35, 12),
           m.t5ChapelWool
         );
         woolShaft.position.y = -0.185;
         const ironCollar = castMesh(
-          new THREE.CylinderGeometry(0.086, 0.084, 0.052, 7),
+          new THREE.CylinderGeometry(0.086, 0.084, 0.05, 14),
           m.t5RustyIron
         );
         ironCollar.position.y = -0.315;
-        const foot = castMesh(new THREE.BoxGeometry(0.126, 0.09, 0.238), m.t5ChapelWool);
+        const foot = castMesh(createSculptedBootVampGeo(0.126, 0.09, 0.238), m.t5ChapelWool);
         foot.position.set(0, -0.398, 0.046);
-        const ironVamp = castMesh(new THREE.BoxGeometry(0.132, 0.058, 0.13), m.t5RustyIron);
+        const ironVamp = castMesh(createSculptedBootVampGeo(0.13, 0.058, 0.128), m.t5RustyIron);
         ironVamp.position.set(0, -0.412, 0.102);
         g.add(woolShaft, ironCollar, foot, ironVamp);
         break;

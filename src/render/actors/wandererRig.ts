@@ -761,12 +761,12 @@ export class WandererRig {
     shoulder.position.set(side * 0.275, 0.39, 0);
     this.spine.add(shoulder);
 
-    const shoulderCap = this.castMesh(new THREE.DodecahedronGeometry(0.072, 0), mats.skinTone);
+    const shoulderCap = this.castMesh(new THREE.SphereGeometry(0.072, 10, 8), mats.skinTone);
     shoulderCap.position.set(0, -0.005, 0);
     shoulder.add(shoulderCap);
 
     const upperArm = this.castMesh(
-      new THREE.CylinderGeometry(0.068, 0.058, 0.27, 6),
+      new THREE.CylinderGeometry(0.068, 0.058, 0.27, 10),
       mats.skinTone
     );
     upperArm.position.y = -0.13;
@@ -776,7 +776,7 @@ export class WandererRig {
     shoulder.add(elbow);
 
     const forearm = this.castMesh(
-      new THREE.CylinderGeometry(0.062, 0.052, 0.24, 6),
+      new THREE.CylinderGeometry(0.062, 0.052, 0.24, 10),
       mats.skinTone
     );
     forearm.position.y = -0.12;
@@ -868,7 +868,7 @@ export class WandererRig {
     hip.add(boxerLeg);
 
     const lowerThigh = this.castMesh(
-      new THREE.CylinderGeometry(0.086, 0.074, 0.21, 6),
+      new THREE.CylinderGeometry(0.086, 0.074, 0.21, 10),
       mats.skinTone
     );
     lowerThigh.position.y = -0.275;
@@ -878,7 +878,7 @@ export class WandererRig {
     hip.add(knee);
 
     const bareCalf = this.castMesh(
-      new THREE.CylinderGeometry(0.072, 0.056, 0.36, 6),
+      new THREE.CylinderGeometry(0.072, 0.056, 0.36, 10),
       mats.skinTone
     );
     bareCalf.position.y = -0.18;
