@@ -10,6 +10,7 @@ import {
 } from '../../src/core/combat/arpgManualStats';
 import { sanitizeSettings } from '../../src/core/config/settings';
 import { ACTIVE_SKILLS_BY_CLASS } from '../../src/core/skills/activeSkillsAndSockets';
+import { ArticulatedRagdoll } from '../../src/render/actors/ragdollPhysics';
 import { LEVA_MONK_SKILL_TREE } from '../../src/core/skills/classSkillTree';
 import { InventorySystem } from '../../src/core/inventory/inventorySystem';
 import { DiagnosticLogger } from '../../src/core/logging/logger';
@@ -341,18 +342,20 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(gen.item?.def.flavorText).not.toMatch(/Path of Exile|PoE|Diablo|Мануал/i);
   });
 
-  it('triggers 4.0s Sprint Knockdown on Goblin hit, lets hero die with ragdoll state, and respawns cleanly', () => {
+  it('triggers 4.0s Sprint Knockdown on ANY Goblin damage (original 9 dmg), tracks focus/variants, and ragdolls naturally without fixed pose snapping', () => {
     const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
     const goblin = world.spawnGoblin(1);
+    // Original Level 1 Goblin damage preserved (7 + 1*2 = 9)
+    expect(goblin.damage).toBe(9);
+
     // Position goblin right in melee range of player
     goblin.x = world.player.position.x + 1.1;
     goblin.z = world.player.position.z;
     goblin.attackCooldown = 0;
 
-    // Sprint in place / forward so isSprinting is true when goblin strikes
+    // Sprint forward so isSprinting is true when goblin strikes -> ANY damage > 0 procs 4.0s knockdown!
     let knockedDown = false;
     for (let i = 0; i < 120; i++) {
-      // Keep goblin close as player moves
       if (!world.player.stunRemainingSec) {
         goblin.x = world.player.position.x + 0.95;
         goblin.z = world.player.position.z;
@@ -369,6 +372,7 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
       }
     }
     expect(knockedDown).toBe(true);
+    expect(goblin.hasTargetFocus).toBe(true);
     expect(world.player.stunRemainingSec).toBeGreaterThan(3.5);
     const kdView = world.getInterpolatedPlayer(1);
     expect(kdView.isKnockedDown).toBe(true);
@@ -388,12 +392,42 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(world.player.stunRemainingSec).toBe(0);
     expect(world.getInterpolatedPlayer(1).isKnockedDown).toBe(false);
 
+    // Verify Goblin uses both attack variants (0 and 1) across repeated attacks
+    const seenVariants = new Set<number>();
+    for (let cycle = 0; cycle < 8; cycle++) {
+      goblin.x = world.player.position.x + 1.0;
+      goblin.z = world.player.position.z;
+      goblin.attackCooldown = 0;
+      goblin.aiState = 'idle';
+      world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+      if ((goblin.aiState as string) === 'windup') {
+        seenVariants.add(goblin.attackVariant);
+      }
+    }
+    expect(seenVariants.size).toBe(2);
+
+    // Verify ArticulatedRagdoll settles into distinct non-identical resting poses across different seeds
+    const rA = new ArticulatedRagdoll();
+    const rB = new ArticulatedRagdoll();
+    rA.trigger(0.4, -0.9, 4.1, 101.3, 0.72);
+    rB.trigger(-0.7, 0.6, 4.3, 987.7, 0.72);
+    for (let i = 0; i < 90; i++) {
+      rA.step(1 / 60, 0.2);
+      rB.step(1 / 60, 0.2);
+    }
+    const poseDiff =
+      Math.abs(rA.rotY - rB.rotY) +
+      Math.abs(rA.joints.armL.rx - rB.joints.armL.rx) +
+      Math.abs(rA.joints.legR.rx - rB.joints.legR.rx);
+    expect(poseDiff).toBeGreaterThan(0.5);
+
     // Now test Hero Death & Respawn: reduce player HP to 1 and let Goblin finish the hero
     world.player.hp = 1;
     world.player.energyShield = 0;
     goblin.x = world.player.position.x + 0.9;
     goblin.z = world.player.position.z;
     goblin.attackCooldown = 0;
+    goblin.aiState = 'idle';
 
     let killedPlayer = false;
     for (let i = 0; i < 120; i++) {
@@ -408,11 +442,12 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(world.player.hp).toBe(0);
     expect(world.player.killedByName).toBe('Пещерный Гоблин');
 
-    // Step a bit while dead -> deathTimer advances & enemies go idle
+    // Step a bit while dead -> deathTimer advances & HP stays at 0 (no regen while dead!)
     for (let i = 0; i < 30; i++) {
       world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
     }
     expect(world.getInterpolatedPlayer(1).isDead).toBe(true);
+    expect(world.player.hp).toBe(0);
     expect(world.getInterpolatedPlayer(1).deathTimer).toBeGreaterThan(0.3);
 
     // Respawn -> full HP, alive, at Sanctuary center, goblin pushed away
@@ -423,7 +458,7 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(world.player.position.z).toBeCloseTo(3.2, 2);
     const distAfterRespawn = Math.hypot(
       goblin.x - world.player.position.x,
-      goblin.z - world.player.position.z,
+      goblin.z - world.player.position.z
     );
     expect(distAfterRespawn).toBeGreaterThanOrEqual(5.8);
   });

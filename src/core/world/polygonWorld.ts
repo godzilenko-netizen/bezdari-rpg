@@ -219,6 +219,10 @@ export interface EnemySimState {
   deathTimer: number;
   deathImpactAngle: number;
   deathImpulse: number;
+  attackVariant: 0 | 1;
+  hasTargetFocus: boolean;
+  lookTargetX: number;
+  lookTargetZ: number;
 }
 
 export interface PlayerHitTakenFeedback {
@@ -1041,7 +1045,7 @@ export class PolygonWorld {
       hp: maxHp,
       maxHp,
       armor: Math.round(12 + lvl * 4),
-      damage: Math.round(13 + lvl * 3),
+      damage: Math.round(7 + lvl * 2),
       attackRange: 1.48,
       aggroRange: 9.5,
       moveSpeed: 3.15,
@@ -1056,6 +1060,10 @@ export class PolygonWorld {
       deathTimer: 0,
       deathImpactAngle: 0,
       deathImpulse: 3.8,
+      attackVariant: 0,
+      hasTargetFocus: false,
+      lookTargetX: this.player.position.x,
+      lookTargetZ: this.player.position.z,
     };
     this.enemies.push(goblin);
     return goblin;
@@ -1558,6 +1566,12 @@ export class PolygonWorld {
       const dz = p.position.z - e.z;
       const dist = Math.hypot(dx, dz);
       const angleToPlayer = Math.atan2(dx, dz);
+      const canSeePlayer = this.enemiesAggressive && !p.isDead && dist <= e.aggroRange;
+      e.hasTargetFocus = canSeePlayer;
+      if (canSeePlayer) {
+        e.lookTargetX = p.position.x;
+        e.lookTargetZ = p.position.z;
+      }
 
       if (!this.enemiesAggressive || p.isDead) {
         e.aiState = 'idle';
@@ -1568,7 +1582,7 @@ export class PolygonWorld {
       }
 
       if (e.aiState === 'windup') {
-        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 10, dt);
+        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 7.5, dt);
         e.vx = damp(e.vx, 0, 14, dt);
         e.vz = damp(e.vz, 0, 14, dt);
         e.stateTimer += dt;
@@ -1600,11 +1614,12 @@ export class PolygonWorld {
       if (dist <= e.attackRange && e.attackCooldown <= 0) {
         e.aiState = 'windup';
         e.stateTimer = 0;
+        e.attackVariant = this.combatRng.chance(0.7) ? (e.attackVariant === 0 ? 1 : 0) : e.attackVariant;
         e.vx = 0;
         e.vz = 0;
       } else if (dist <= e.aggroRange && dist > e.attackRange * 0.85) {
         e.aiState = 'chase';
-        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 12, dt);
+        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 7.0, dt);
         const dirX = dist > 1e-4 ? dx / dist : 0;
         const dirZ = dist > 1e-4 ? dz / dist : 0;
         e.vx = damp(e.vx, dirX * e.moveSpeed, 11, dt);
@@ -1615,6 +1630,9 @@ export class PolygonWorld {
         e.gaitPhase += Math.hypot(e.vx, e.vz) * 5.2 * dt;
       } else {
         e.aiState = 'idle';
+        if (canSeePlayer) {
+          e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 5.5, dt);
+        }
         e.vx = damp(e.vx, 0, 12, dt);
         e.vz = damp(e.vz, 0, 12, dt);
         e.gaitPhase += dt * 2.2;
@@ -1706,8 +1724,8 @@ export class PolygonWorld {
       p.isDodging = false;
       killedPlayer = true;
       this.logger.info('Combat', 'PLAYER_DIED', `Hero slain by ${e.name}`);
-    } else if (p.isSprinting && !blocked && finalDmg >= Math.max(4, p.maxHp * 0.08)) {
-      // Canonical 4.0s Sprint Knockdown with backward tumble slide & get-up!
+    } else if (p.isSprinting && finalDmg > 0) {
+      // Any damage while sprinting triggers the 4.0s Sprint Knockdown with backward tumble slide & get-up!
       p.stunRemainingSec = 4.0;
       p.knockdownDurationSec = 4.0;
       p.knockdownDirAngle = impactAngle;

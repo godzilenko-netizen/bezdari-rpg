@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clamp, damp, wrapAngle } from '../../core/math/vec2';
 import { CharacterAppearanceId, InterpolatedPlayerView } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
-import { ArticulatedRagdoll } from './ragdollPhysics';
+import { ArticulatedRagdoll, RagdollPoseSnapshot } from './ragdollPhysics';
 
 function createCurvedPortraitGeometry(): THREE.BufferGeometry {
   const geo = new THREE.PlaneGeometry(0.208, 0.236, 12, 12);
@@ -106,9 +106,13 @@ export class WandererRig {
   private readonly qiOrbitGroup = new THREE.Group();
   private readonly qiSphereMeshes: THREE.Mesh[] = [];
 
-  // 3D Knockdown Stun Halo + Hero Death Ragdoll
+  // 3D Knockdown Stun Halo + Free-Body Death & Knockdown Ragdolls + Foot Ground-Clamp
   private readonly stunHaloGroup = new THREE.Group();
   private readonly ragdoll = new ArticulatedRagdoll();
+  private readonly knockdownRagdoll = new ArticulatedRagdoll();
+  private knockdownRestPose: RagdollPoseSnapshot | null = null;
+  private readonly soleMarkers: THREE.Object3D[] = [];
+  private readonly tmpWorldPos = new THREE.Vector3();
 
   private readonly footHudGroup = new THREE.Group();
   private readonly dodgeArcMats: [THREE.MeshBasicMaterial, THREE.MeshBasicMaterial];
@@ -246,7 +250,7 @@ export class WandererRig {
 
     this.root.add(this.modelScaleGroup);
 
-    this.tumblePivot.position.set(0, 0.88, 0);
+    this.tumblePivot.position.set(0, 0.905, 0);
     this.modelScaleGroup.add(this.tumblePivot);
     this.tumblePivot.add(this.pelvis);
 
@@ -733,7 +737,29 @@ export class WandererRig {
     bootGroup.add(kneeCop, shinBoot, bootFoot);
     knee.add(bootGroup);
 
+    const heelMarker = new THREE.Object3D();
+    heelMarker.position.set(0, -0.444, -0.07);
+    const toeMarker = new THREE.Object3D();
+    toeMarker.position.set(0, -0.444, 0.165);
+    knee.add(heelMarker, toeMarker);
+    this.soleMarkers.push(heelMarker, toeMarker);
+
     return { lowerThigh, boxerLeg };
+  }
+
+  private clampFeetToGround(): void {
+    this.root.updateMatrixWorld(true);
+    let minFootY = Infinity;
+    for (const marker of this.soleMarkers) {
+      marker.getWorldPosition(this.tmpWorldPos);
+      if (this.tmpWorldPos.y < minFootY) {
+        minFootY = this.tmpWorldPos.y;
+      }
+    }
+    if (minFootY < 0.004) {
+      const sy = Math.max(0.5, this.modelScaleGroup.scale.y);
+      this.tumblePivot.position.y += (0.004 - minFootY) / sy;
+    }
   }
 
   private castMesh(geom: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh {
@@ -883,19 +909,39 @@ export class WandererRig {
     this.slashTrailMat.opacity = 0;
     this.stunHaloGroup.visible = false;
 
-    // === STATE 0: HERO DEATH ARTICULATED RAGDOLL ===
+    // === STATE 0: HERO DEATH ARTICULATED FREE-BODY RAGDOLL ("как упали, так и упали") ===
     if (view.isDead) {
+      if (this.knockdownRagdoll.active) {
+        this.knockdownRagdoll.reset();
+        this.knockdownRestPose = null;
+      }
       if (!this.ragdoll.active) {
         const relAngle = view.deathImpactAngle - view.facingAngle;
+        const uniqueSeed =
+          view.position.x * 19.3 +
+          view.position.z * 7.1 +
+          (typeof performance !== 'undefined' ? performance.now() * 0.013 : this.idleClock * 83);
         this.ragdoll.trigger(
           Math.sin(relAngle),
           Math.cos(relAngle),
           4.2,
-          view.position.x * 19.3 + view.position.z * 7.1 + 11,
-          0.88
+          uniqueSeed,
+          0.9,
+          {
+            spine: { rx: this.spine.rotation.x, rz: this.spine.rotation.z },
+            head: { rx: this.headPivot.rotation.x, rz: this.headPivot.rotation.z },
+            armL: { rx: this.leftShoulder.rotation.x, rz: this.leftShoulder.rotation.z },
+            elbowL: { rx: this.leftElbow.rotation.x, rz: this.leftElbow.rotation.z },
+            armR: { rx: this.rightShoulder.rotation.x, rz: this.rightShoulder.rotation.z },
+            elbowR: { rx: this.rightElbow.rotation.x, rz: this.rightElbow.rotation.z },
+            legL: { rx: this.leftHip.rotation.x, rz: this.leftHip.rotation.z },
+            kneeL: { rx: this.leftKnee.rotation.x, rz: this.leftKnee.rotation.z },
+            legR: { rx: this.rightHip.rotation.x, rz: this.rightHip.rotation.z },
+            kneeR: { rx: this.rightKnee.rotation.x, rz: this.rightKnee.rotation.z },
+          }
         );
       }
-      this.ragdoll.step(dt, 0.24);
+      this.ragdoll.step(dt, 0.22);
       const r = this.ragdoll;
       this.tumblePivot.position.set(r.x, r.y, r.z);
       this.tumblePivot.rotation.set(r.rotX, r.rotY, r.rotZ);
@@ -918,61 +964,133 @@ export class WandererRig {
       this.ragdoll.reset();
     }
 
-    // === STATE 0B: SPRINT KNOCKDOWN (4.0s FALL -> DAZED ON BACK -> GET UP) ===
+    // === STATE 0B: SPRINT KNOCKDOWN (4.0s DYNAMIC RAGDOLL FALL -> DAZED -> GET UP FROM LANDED POSE) ===
     if (view.isKnockedDown) {
       const p = view.knockdownProgress;
       this.stunHaloGroup.visible = p < 0.88;
       this.stunHaloGroup.rotation.y = this.idleClock * 5.2;
 
-      if (p < 0.14) {
-        // Phase 1 (0..0.56s): Whipped backward onto back with crisp floor bounce
-        const t = p / 0.14;
-        const ease = 1 - Math.pow(1 - t, 3);
-        const bounce = t > 0.7 ? Math.sin(((t - 0.7) / 0.3) * Math.PI) * 0.12 : 0;
-        this.tumblePivot.position.set(0, 0.88 - ease * 0.64 + bounce, -ease * 0.25);
-        this.tumblePivot.rotation.set(-ease * Math.PI * 0.49, 0, ease * 0.12);
-        this.spine.rotation.set(-0.25 * (1 - t), 0, 0);
-        this.headPivot.rotation.set(0.45 * ease, 0, 0.15 * ease);
-        this.leftShoulder.rotation.set(-1.35 * ease, 0, 1.15 * ease);
-        this.rightShoulder.rotation.set(-1.15 * ease, 0, -1.25 * ease);
-        this.leftElbow.rotation.x = -0.5 * ease;
-        this.rightElbow.rotation.x = -0.6 * ease;
-        this.leftHip.rotation.set(-0.65 * Math.sin(t * Math.PI), 0, 0.22 * ease);
-        this.rightHip.rotation.set(-0.45 * Math.sin(t * Math.PI), 0, -0.24 * ease);
-        this.leftKnee.rotation.x = 0.55 * ease;
-        this.rightKnee.rotation.x = 0.35 * ease;
-      } else if (p < 0.72) {
-        // Phase 2 (0.56..2.88s): Lying dazed on back, panting & groggy head roll
-        const pant = Math.sin(this.idleClock * 6.0);
-        const grog = Math.sin(this.idleClock * 2.4);
-        this.tumblePivot.position.set(0, 0.24 + pant * 0.014, -0.25);
-        this.tumblePivot.rotation.set(-Math.PI * 0.49, 0, 0.12);
-        this.spine.rotation.set(0.06 + pant * 0.04, 0, 0);
-        this.headPivot.rotation.set(0.32, grog * 0.42, 0.15);
-        this.leftShoulder.rotation.set(-0.25 + pant * 0.05, 0, 1.18);
-        this.rightShoulder.rotation.set(-0.2 - pant * 0.05, 0, -1.22);
-        this.leftElbow.rotation.x = -0.52;
-        this.rightElbow.rotation.x = -0.62;
-        this.leftHip.rotation.set(-0.18, 0, 0.24);
-        this.rightHip.rotation.set(-0.32, 0, -0.22);
-        this.leftKnee.rotation.x = 0.65;
-        this.rightKnee.rotation.x = 0.42;
+      if (!this.knockdownRagdoll.active) {
+        const relAngle = view.knockdownDirAngle - view.facingAngle;
+        const kdSeed =
+          view.position.x * 23.1 +
+          view.position.z * 11.7 +
+          (typeof performance !== 'undefined' ? performance.now() * 0.019 : this.idleClock * 71);
+        this.knockdownRagdoll.trigger(
+          Math.sin(relAngle),
+          Math.cos(relAngle),
+          3.4,
+          kdSeed,
+          0.9,
+          {
+            spine: { rx: this.spine.rotation.x, rz: this.spine.rotation.z },
+            head: { rx: this.headPivot.rotation.x, rz: this.headPivot.rotation.z },
+            armL: { rx: this.leftShoulder.rotation.x, rz: this.leftShoulder.rotation.z },
+            elbowL: { rx: this.leftElbow.rotation.x, rz: this.leftElbow.rotation.z },
+            armR: { rx: this.rightShoulder.rotation.x, rz: this.rightShoulder.rotation.z },
+            elbowR: { rx: this.rightElbow.rotation.x, rz: this.rightElbow.rotation.z },
+            legL: { rx: this.leftHip.rotation.x, rz: this.leftHip.rotation.z },
+            kneeL: { rx: this.leftKnee.rotation.x, rz: this.leftKnee.rotation.z },
+            legR: { rx: this.rightHip.rotation.x, rz: this.rightHip.rotation.z },
+            kneeR: { rx: this.rightKnee.rotation.x, rz: this.rightKnee.rotation.z },
+          }
+        );
+        this.knockdownRestPose = null;
+      }
+
+      if (p < 0.7) {
+        // Phase 1 & 2 (0..2.8s): True free-body tumble & dazed lying wherever physics dropped the hero
+        this.knockdownRagdoll.step(dt, 0.22);
+        const r = this.knockdownRagdoll;
+        const pant = r.bounces > 0 ? Math.sin(this.idleClock * 5.8) * 0.012 : 0;
+        const grog = r.bounces > 0 ? Math.sin(this.idleClock * 2.4) * 0.16 : 0;
+
+        this.tumblePivot.position.set(r.x, r.y + pant, r.z);
+        this.tumblePivot.rotation.set(r.rotX, r.rotY, r.rotZ);
+        this.spine.rotation.set(r.joints.spine.rx + pant * 2, 0, r.joints.spine.rz);
+        this.headPivot.rotation.set(r.joints.head.rx, grog, r.joints.head.rz);
+        this.leftShoulder.rotation.set(r.joints.armL.rx, 0, r.joints.armL.rz);
+        this.leftElbow.rotation.set(r.joints.elbowL.rx, 0, r.joints.elbowL.rz);
+        this.rightShoulder.rotation.set(r.joints.armR.rx, 0, r.joints.armR.rz);
+        this.rightElbow.rotation.set(r.joints.elbowR.rx, 0, r.joints.elbowR.rz);
+        this.leftHip.rotation.set(r.joints.legL.rx, 0, r.joints.legL.rz);
+        this.leftKnee.rotation.set(r.joints.kneeL.rx, 0, r.joints.kneeL.rz);
+        this.rightHip.rotation.set(r.joints.legR.rx, 0, r.joints.legR.rz);
+        this.rightKnee.rotation.set(r.joints.kneeR.rx, 0, r.joints.kneeR.rz);
       } else {
-        // Phase 3 (2.88..4.00s): Plant hand -> push to one knee -> stand upright
-        const t = (p - 0.72) / 0.28;
+        // Phase 3 (2.8..4.0s): Smoothly brace & stand up from the EXACT pose where the hero landed!
+        if (!this.knockdownRestPose) {
+          this.knockdownRestPose = this.knockdownRagdoll.snapshotPose();
+        }
+        const sp = this.knockdownRestPose;
+        const t = (p - 0.7) / 0.3;
         const smooth = t * t * (3 - 2 * t);
         const kneelArc = Math.sin(t * Math.PI);
-        this.tumblePivot.position.set(0, 0.24 + smooth * 0.64, -0.25 * (1 - smooth));
-        this.tumblePivot.rotation.set(-Math.PI * 0.49 * (1 - smooth), 0, 0.12 * (1 - smooth));
-        this.spine.rotation.set(0.45 * kneelArc, 0, 0);
-        this.headPivot.rotation.set(-0.2 * kneelArc, 0, 0);
-        this.rightShoulder.rotation.set(-1.1 * kneelArc, 0, -0.35 * (1 - smooth));
-        this.rightElbow.rotation.x = -0.45 * kneelArc;
-        this.leftShoulder.rotation.set(-0.5 * kneelArc, 0, 0.45 * (1 - smooth));
-        this.leftHip.rotation.set(-0.95 * kneelArc, 0, 0.1 * (1 - smooth));
-        this.leftKnee.rotation.x = 1.25 * kneelArc;
-        this.rightHip.rotation.set(-0.35 * kneelArc, 0, -0.1 * (1 - smooth));
-        this.rightKnee.rotation.x = 0.65 * kneelArc;
+        const lerp = (a: number, b: number) => a + (b - a) * smooth;
+
+        this.tumblePivot.position.set(
+          lerp(sp.x, 0),
+          lerp(sp.y, 0.905),
+          lerp(sp.z, 0)
+        );
+        this.tumblePivot.rotation.set(
+          wrapAngle(sp.rotX) * (1 - smooth),
+          wrapAngle(sp.rotY) * (1 - smooth),
+          wrapAngle(sp.rotZ) * (1 - smooth)
+        );
+        this.spine.rotation.set(
+          lerp(sp.joints.spine.rx, 0) + 0.42 * kneelArc,
+          0,
+          lerp(sp.joints.spine.rz, 0)
+        );
+        this.headPivot.rotation.set(
+          lerp(sp.joints.head.rx, 0) - 0.18 * kneelArc,
+          0,
+          lerp(sp.joints.head.rz, 0)
+        );
+        this.rightShoulder.rotation.set(
+          lerp(sp.joints.armR.rx, 0) - 0.95 * kneelArc,
+          0,
+          lerp(sp.joints.armR.rz, -0.11)
+        );
+        this.rightElbow.rotation.set(
+          lerp(sp.joints.elbowR.rx, -0.26) - 0.4 * kneelArc,
+          0,
+          lerp(sp.joints.elbowR.rz, 0)
+        );
+        this.leftShoulder.rotation.set(
+          lerp(sp.joints.armL.rx, 0) - 0.45 * kneelArc,
+          0,
+          lerp(sp.joints.armL.rz, 0.11)
+        );
+        this.leftElbow.rotation.set(
+          lerp(sp.joints.elbowL.rx, -0.22),
+          0,
+          lerp(sp.joints.elbowL.rz, 0)
+        );
+        this.leftHip.rotation.set(
+          lerp(sp.joints.legL.rx, 0) - 0.85 * kneelArc,
+          0,
+          lerp(sp.joints.legL.rz, 0)
+        );
+        this.leftKnee.rotation.set(
+          lerp(sp.joints.kneeL.rx, 0) + 1.15 * kneelArc,
+          0,
+          lerp(sp.joints.kneeL.rz, 0)
+        );
+        this.rightHip.rotation.set(
+          lerp(sp.joints.legR.rx, 0) - 0.35 * kneelArc,
+          0,
+          lerp(sp.joints.legR.rz, 0)
+        );
+        this.rightKnee.rotation.set(
+          lerp(sp.joints.kneeR.rx, 0) + 0.6 * kneelArc,
+          0,
+          lerp(sp.joints.kneeR.rz, 0)
+        );
+        if (t > 0.35) {
+          this.clampFeetToGround();
+        }
       }
 
       this.capeRoot.rotation.set(0.25, 0, 0);
@@ -980,11 +1098,16 @@ export class WandererRig {
       return;
     }
 
+    if (this.knockdownRagdoll.active) {
+      this.knockdownRagdoll.reset();
+      this.knockdownRestPose = null;
+    }
+
     // === STATE A: DODGE ROLL ===
     if (view.isDodging) {
       const p = view.dodgeProgress;
       const tuck = Math.sin(p * Math.PI);
-      this.tumblePivot.position.set(0, 0.56 + tuck * 0.16, 0);
+      this.tumblePivot.position.set(0, 0.62 + tuck * 0.16, 0);
       this.tumblePivot.rotation.x = p * Math.PI * 2;
 
       this.spine.rotation.set(0.55 * tuck, 0, 0);
@@ -1014,9 +1137,9 @@ export class WandererRig {
 
     // === BASE IDLE BREATHING + WASD LOCOMOTION ===
     const breathWave = Math.sin(this.idleClock * 2.25);
-    const runBounce = -Math.cos(phase * 2) * 0.052 * runClamped;
+    const runBounce = (Math.abs(Math.sin(phase)) * 0.044 - 0.01) * runClamped;
 
-    this.tumblePivot.position.set(0, 0.88 + runBounce, 0);
+    this.tumblePivot.position.set(0, 0.905 + runBounce, 0);
     this.pelvis.rotation.y = Math.sin(phase) * 0.08 * runClamped;
     this.pelvis.rotation.z = -this.smoothedTurnRate * 0.024 * runClamped;
 
@@ -1121,32 +1244,44 @@ export class WandererRig {
     this.lanternPivot.rotation.z = -0.08 - clamp(this.smoothedTurnRate * 0.05, -0.25, 0.25);
 
     this.contactShadow.scale.setScalar((isLevaMonkUnarmed ? 0.9 : 1) - Math.abs(runBounce) * 1.4);
+    this.clampFeetToGround();
   }
 
   /**
-   * Full-body 3-stage kinetic attack curves (Pelvis -> Spine -> Shoulders -> Forearms -> Trail):
-   * - Wind-up coil (0..0.34)
-   * - Explosive strike snap across Hit Frame 0.40 (0.34..0.54)
-   * - Weighted follow-through & recovery (0.54..1.0)
+   * Full-body 4-stage martial kinetic attack curves:
+   * - Chamber / Wind-up coil (0..0.30)
+   * - Explosive strike snap across Hit Frame 0.40 (0.30..0.48)
+   * - Brief heavy impact follow-through hold (0.48..0.62)
+   * - Weighted recovery to guard (0.62..1.00)
    */
   private applyUniversalAttackPose(view: InterpolatedPlayerView, runClamped: number): void {
     const t = view.attackProgress;
     const pat = view.activeSkillPattern;
 
-    // 3-phase normalized strike curve: -1 (coiled wind-up) -> +1 (full extension at ~0.46) -> 0 (recovery)
-    let snap: number;
-    if (t < 0.32) {
-      snap = -0.65 * Math.sin((t / 0.32) * Math.PI * 0.5);
-    } else if (t < 0.52) {
-      const k = (t - 0.32) / 0.2;
-      snap = -0.65 + 1.65 * (1 - Math.pow(1 - k, 2.4));
+    // Normalized strike curve: -1 (coiled chamber) -> +1 (committed strike extension) -> 0 (guard)
+    let coil = 0;
+    let ext = 0;
+    if (t < 0.3) {
+      const k = t / 0.3;
+      coil = Math.sin(k * Math.PI * 0.5);
+    } else if (t < 0.48) {
+      const k = (t - 0.3) / 0.18;
+      const ease = 1 - Math.pow(1 - k, 2.6);
+      coil = 1 - ease;
+      ext = ease;
+    } else if (t < 0.62) {
+      ext = 1;
     } else {
-      const k = (t - 0.52) / 0.48;
-      snap = 1.0 * (1 - k * k);
+      const k = (t - 0.62) / 0.38;
+      ext = 1 - k * k * (3 - 2 * k);
     }
     const env = Math.sin(t * Math.PI);
 
-    // Special Active Skill Spin / Nova poses!
+    // Reset slash trail orientation before applying hit-specific cut plane
+    this.slashTrailMesh.rotation.set(-Math.PI / 2, 0, 0);
+    this.slashTrailMesh.position.set(0, 1.04, 0.16);
+
+    // Special Active Skill Spin / Nova poses
     if (pat === 'frost_whirl' || pat === 'qi_nova' || pat === 'seven_strikes') {
       const spinAngle = t * Math.PI * 2;
       this.pelvis.rotation.y += spinAngle;
@@ -1161,114 +1296,172 @@ export class WandererRig {
       return;
     }
 
-    // Combat stance lunge on legs when standing
-    if (runClamped < 0.25) {
-      const stance = (1 - runClamped / 0.25) * env;
-      this.tumblePivot.position.y -= 0.045 * stance;
-      this.leftHip.rotation.x = -0.28 * stance;
-      this.leftKnee.rotation.x = 0.42 * stance;
-      this.rightHip.rotation.x = 0.22 * stance;
-      this.rightKnee.rotation.x = 0.18 * stance;
+    // Grounded martial stance split on legs when standing
+    if (runClamped < 0.28) {
+      const stance = (1 - runClamped / 0.28) * Math.max(coil * 0.5, ext);
+      this.leftHip.rotation.x = -0.34 * stance;
+      this.leftKnee.rotation.x = 0.46 * stance;
+      this.rightHip.rotation.x = 0.28 * stance;
+      this.rightKnee.rotation.x = 0.22 * stance;
     }
 
     if (view.isUnarmedSwing || pat === 'dash_palm') {
-      // === UNIVERSAL 3-HIT MARTIAL / FIST COMBO (Jab -> Power Cross -> Spinning Hook/Palm!) ===
+      // === UNIVERSAL 3-HIT MARTIAL / FIST COMBO (Snappy Jab -> Heavy Right Cross -> Haymaker Palm Hook) ===
       const hitIdx = pat === 'dash_palm' ? 2 : view.comboIndex;
-      const ext = Math.max(0, snap);
-      const coil = Math.max(0, -snap);
+      const active = Math.max(coil, ext);
 
       if (hitIdx === 0) {
-        // Hit 1: Snappy Left Lead Jab + Right Guard Tucked by Chin
-        this.pelvis.rotation.y = -0.28 * ext + 0.18 * coil;
-        this.spine.rotation.y = -0.48 * ext + 0.26 * coil;
-        this.spine.rotation.x += 0.18 * ext;
-        this.headPivot.rotation.y = 0.42 * ext;
+        // Hit 1: Stepping Left Lead Jab (leftShoulder is +X)
+        this.pelvis.rotation.y = 0.22 * coil - 0.34 * ext;
+        this.spine.rotation.y = 0.34 * coil - 0.58 * ext;
+        this.spine.rotation.x += 0.22 * ext - 0.06 * coil;
+        this.headPivot.rotation.y = 0.48 * ext - 0.2 * coil;
 
-        this.leftShoulder.rotation.set(-1.52 * ext - 0.35 * coil, -0.22 * ext, 0.12);
-        this.leftElbow.rotation.x = -1.15 * (1 - ext * 0.92);
+        this.leftShoulder.rotation.set(0.32 * coil - 1.68 * ext, -0.18 * ext, 0.14);
+        this.leftElbow.rotation.x = -1.65 * coil - 0.05 * ext - 0.22 * (1 - active);
 
-        this.rightShoulder.rotation.set(-0.55 * env, -0.25 * env, -0.28);
-        this.rightElbow.rotation.x = -1.35 * env;
+        // Right fist held tight by chin as boxing guard
+        this.rightShoulder.rotation.set(-0.75 * active, -0.28 * active, -0.22);
+        this.rightElbow.rotation.x = -1.55 * active;
       } else if (hitIdx === 1) {
-        // Hit 2: Heavy Right Rear Cross with full hip-to-shoulder torque!
-        this.pelvis.rotation.y = 0.34 * ext - 0.22 * coil;
-        this.spine.rotation.y = 0.58 * ext - 0.34 * coil;
-        this.spine.rotation.x += 0.22 * ext;
-        this.headPivot.rotation.y = -0.48 * ext;
+        // Hit 2: Heavy Right Cross with full hip-to-shoulder drive (rightShoulder is -X)
+        this.pelvis.rotation.y = -0.28 * coil + 0.4 * ext;
+        this.spine.rotation.y = -0.48 * coil + 0.72 * ext;
+        this.spine.rotation.x += 0.28 * ext - 0.08 * coil;
+        this.headPivot.rotation.y = -0.58 * ext + 0.26 * coil;
 
-        this.rightShoulder.rotation.set(-1.56 * ext - 0.35 * coil, 0.24 * ext, -0.12);
-        this.rightElbow.rotation.x = -1.18 * (1 - ext * 0.94);
+        this.rightShoulder.rotation.set(0.52 * coil - 1.72 * ext, 0.22 * ext, -0.14);
+        this.rightElbow.rotation.x = -1.72 * coil - 0.04 * ext - 0.26 * (1 - active);
 
-        this.leftShoulder.rotation.set(-0.58 * env, 0.25 * env, 0.28);
-        this.leftElbow.rotation.x = -1.35 * env;
+        // Left guard tucked high by jaw
+        this.leftShoulder.rotation.set(-0.78 * active, 0.28 * active, 0.24);
+        this.leftElbow.rotation.x = -1.55 * active;
       } else {
-        // Hit 3 (or Wind Palm Dash): Wide Horizontal Palm-Hook / Qi Finisher!
-        const sweep = -1.1 * coil + 1.35 * ext;
-        this.pelvis.rotation.y = sweep * 0.38;
-        this.spine.rotation.y = sweep * 0.68;
-        this.spine.rotation.x += 0.25 * env;
-        this.headPivot.rotation.y = -sweep * 0.55;
+        // Hit 3 (or Wind Palm Dash): Wide Haymaker Hook / Qi Palm Strike!
+        this.pelvis.rotation.y = -0.42 * coil + 0.48 * ext;
+        this.spine.rotation.y = -0.78 * coil + 0.88 * ext;
+        this.spine.rotation.x += 0.26 * ext - 0.08 * coil;
+        this.headPivot.rotation.y = -0.65 * ext + 0.42 * coil;
 
-        this.rightShoulder.rotation.set(-1.42 * env, sweep * 0.55, -0.52 * env);
-        this.rightElbow.rotation.x = -0.32 * (1 - ext * 0.6);
-        this.leftShoulder.rotation.set(-0.75 * env, 0.2, 0.42 * env);
-        this.leftElbow.rotation.x = -1.1 * env;
+        this.rightShoulder.rotation.set(
+          -1.15 * coil - 1.48 * ext,
+          0,
+          -0.88 * coil + 0.62 * ext
+        );
+        this.rightElbow.rotation.x = -0.65 * coil - 0.38 * ext;
+        this.leftShoulder.rotation.set(-0.72 * active, 0.25 * active, 0.36 * active);
+        this.leftElbow.rotation.x = -1.25 * active;
       }
 
-      if (t >= 0.3 && t <= 0.62) {
-        const a = Math.sin(((t - 0.3) / 0.32) * Math.PI);
+      if (t >= 0.28 && t <= 0.6) {
+        const a = Math.sin(((t - 0.28) / 0.32) * Math.PI);
         this.slashTrailMat.color.set(
           pat === 'thunder_cone' ? '#f6e05e' : pat === 'dash_palm' ? '#68d391' : '#bee3f8'
         );
-        this.slashTrailMat.opacity = a * (hitIdx === 2 ? 0.48 : 0.26);
-        this.slashTrailMesh.scale.set(hitIdx === 0 ? -0.78 : 0.78, 0.78, 0.78);
-        this.slashTrailMesh.rotation.z = (ext - 0.3) * (hitIdx === 0 ? -0.45 : 0.45);
+        this.slashTrailMat.opacity = a * (hitIdx === 2 ? 0.52 : 0.28);
+        this.slashTrailMesh.scale.set(hitIdx === 0 ? -0.78 : 0.82, 0.78, 0.78);
+        this.slashTrailMesh.rotation.z = (ext - 0.25) * (hitIdx === 0 ? -0.48 : 0.48);
       }
       return;
     }
 
-    // === UNIVERSAL 3-HIT WEAPON / QUARTERSTAFF COMBO ===
+    // === WEIGHTY 3-HIT 1H SWORD / QUARTERSTAFF MARTIAL COMBO ===
+    // NOTE: rightShoulder is at -X, so -Z = outward right, +Z = inward left across chest;
+    // spine.y -Y = wind up right shoulder back, +Y = drive right shoulder forward across left.
     const wHit = view.comboIndex;
     const isStaff = view.mainHandVisual === 'quarterstaff';
-    const dir = wHit === 1 ? -1 : 1;
+    const active = Math.max(coil, ext);
 
-    if (wHit === 2) {
-      // Hit 3: Overhead Crushing Vertical Cleave / Staff Slam!
-      const over = snap;
-      this.pelvis.rotation.x = 0.14 * Math.max(0, over);
-      this.spine.rotation.x += -0.28 * Math.max(0, -over) + 0.38 * Math.max(0, over);
-      this.spine.rotation.y = 0.18 * over;
+    if (wHit === 0) {
+      // Hit 1: Heavy Diagonal Forehand Cleave (High Right Shoulder -> Low Left Hip!)
+      this.pelvis.rotation.y = -0.34 * coil + 0.38 * ext;
+      this.spine.rotation.y = -0.68 * coil + 0.78 * ext;
+      this.spine.rotation.x += -0.1 * coil + 0.3 * ext;
+      this.headPivot.rotation.y = 0.42 * coil - 0.55 * ext;
 
-      this.rightShoulder.rotation.set(-2.35 * (1 - Math.max(0, over) * 0.58) * env, 0, -0.18);
-      this.rightElbow.rotation.x = -0.35 + 0.25 * Math.max(0, over);
-      this.rightHandSocket.rotation.x = 0.55 * Math.max(0, over);
+      this.rightShoulder.rotation.set(
+        -2.35 * coil - 0.48 * ext,
+        0,
+        -0.68 * coil + 0.62 * ext
+      );
+      this.rightElbow.rotation.x = -0.82 * coil - 0.1 * ext;
+      // Pitch wrist forward (+X) at impact so the sword blade leads diagonally through the target!
+      this.rightHandSocket.rotation.set(
+        -0.35 * coil + (isStaff ? 0.65 : 0.85) * ext,
+        0,
+        -0.25 * coil + 0.42 * ext
+      );
+
+      // Left arm/shield pulls back smoothly to counterbalance the heavy cleave
+      this.leftShoulder.rotation.set(-0.52 * coil + 0.28 * ext, 0, 0.28 * active);
+      this.leftElbow.rotation.x = -0.85 * active;
+
+      if (t >= 0.28 && t <= 0.62) {
+        const arcAlpha = Math.sin(((t - 0.28) / 0.34) * Math.PI);
+        this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffdf9e');
+        this.slashTrailMat.opacity = arcAlpha * 0.56;
+        this.slashTrailMesh.scale.set(isStaff ? 1.12 : 1.0, isStaff ? 1.12 : 1.0, 1);
+        this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.36, -0.28, (ext - 0.3) * 0.45);
+      }
+    } else if (wHit === 1) {
+      // Hit 2: Fierce Reverse Backhand Horizontal Riposte (Low Left Hip -> Wide High Right!)
+      this.pelvis.rotation.y = 0.36 * coil - 0.36 * ext;
+      this.spine.rotation.y = 0.74 * coil - 0.74 * ext;
+      this.spine.rotation.x += 0.16 * coil + 0.14 * ext;
+      this.headPivot.rotation.y = -0.45 * coil + 0.52 * ext;
+
+      this.rightShoulder.rotation.set(
+        -0.72 * coil - 1.32 * ext,
+        0,
+        0.78 * coil - 0.92 * ext
+      );
+      this.rightElbow.rotation.x = -0.65 * coil - 0.08 * ext;
+      this.rightHandSocket.rotation.set(
+        0.55 * coil + (isStaff ? 0.65 : 0.88) * ext,
+        0,
+        1.05 * coil - 0.95 * ext
+      );
+
+      this.leftShoulder.rotation.set(0.22 * coil - 0.62 * ext, 0, 0.34 * active);
+      this.leftElbow.rotation.x = -0.9 * active;
+
+      if (t >= 0.28 && t <= 0.62) {
+        const arcAlpha = Math.sin(((t - 0.28) / 0.34) * Math.PI);
+        this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffdf9e');
+        this.slashTrailMat.opacity = arcAlpha * 0.56;
+        this.slashTrailMesh.scale.set(isStaff ? -1.12 : -1.0, isStaff ? 1.12 : 1.0, 1);
+        this.slashTrailMesh.rotation.set(-Math.PI / 2 - 0.14, 0.24, -(ext - 0.3) * 0.45);
+      }
     } else {
-      // Hit 1 (Forehand Diagonal Cleave) & Hit 2 (Backhand Horizontal Slash)
-      const arc = snap * 1.25 * dir;
-      this.pelvis.rotation.y = arc * 0.28;
-      this.spine.rotation.y = arc * 0.52;
-      this.spine.rotation.x += 0.18 * env;
-      this.headPivot.rotation.y = -arc * 0.42;
+      // Hit 3: Crushing Overhead Executioner Slam (High Overhead -> Ground Cleave!)
+      this.pelvis.rotation.x = 0.16 * ext;
+      this.pelvis.rotation.y = -0.14 * coil + 0.18 * ext;
+      this.spine.rotation.x += -0.28 * coil + 0.46 * ext;
+      this.spine.rotation.y = -0.22 * coil + 0.26 * ext;
+      this.headPivot.rotation.x += -0.18 * coil + 0.12 * ext;
 
-      this.rightShoulder.rotation.x = -1.32 * env - 0.12;
-      this.rightShoulder.rotation.y = arc * 0.68;
-      this.rightShoulder.rotation.z = isStaff ? -0.35 * env : -0.48 * env;
-      this.rightElbow.rotation.x = -0.22;
-      this.rightHandSocket.rotation.z = dir * (isStaff ? 0.95 : 1.12);
-      this.rightHandSocket.rotation.x = 0.24;
+      this.rightShoulder.rotation.set(
+        -2.95 * coil - 0.32 * ext,
+        0,
+        -0.16 * coil + 0.14 * ext
+      );
+      this.rightElbow.rotation.x = -0.58 * coil - 0.08 * ext;
+      this.rightHandSocket.rotation.set(
+        -0.48 * coil + (isStaff ? 0.78 : 0.98) * ext,
+        0,
+        0
+      );
 
-      // Left arm counterbalance (or shield brace)
-      this.leftShoulder.rotation.x = -0.45 * env;
-      this.leftShoulder.rotation.y = -arc * 0.25;
-      this.leftElbow.rotation.x = -0.65 * env;
-    }
+      this.leftShoulder.rotation.set(-1.35 * coil + 0.35 * ext, 0, 0.26 * active);
+      this.leftElbow.rotation.x = -0.75 * coil - 0.4 * ext;
 
-    if (t >= 0.28 && t <= 0.64) {
-      const arcAlpha = Math.sin(((t - 0.28) / 0.36) * Math.PI);
-      this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffdf9e');
-      this.slashTrailMat.opacity = arcAlpha * 0.48;
-      this.slashTrailMesh.scale.set(dir * (isStaff ? 1.12 : 1), isStaff ? 1.12 : 1, 1);
-      this.slashTrailMesh.rotation.z = snap * 0.34 * dir;
+      if (t >= 0.28 && t <= 0.62) {
+        const arcAlpha = Math.sin(((t - 0.28) / 0.34) * Math.PI);
+        this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffd178');
+        this.slashTrailMat.opacity = arcAlpha * 0.62;
+        this.slashTrailMesh.scale.set(isStaff ? 1.15 : 1.04, isStaff ? 1.15 : 1.04, 1);
+        this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.65, -0.12, (ext - 0.25) * 0.35);
+      }
     }
   }
 }

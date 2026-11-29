@@ -1,12 +1,10 @@
-import { clamp } from '../../core/math/vec2';
+import { clamp, wrapAngle } from '../../core/math/vec2';
 
 export interface RagdollJointState {
   rx: number;
   rz: number;
   vrx: number;
   vrz: number;
-  restRx: number;
-  restRz: number;
   minRx: number;
   maxRx: number;
   minRz: number;
@@ -25,26 +23,39 @@ export type RagdollJointKey =
   | 'legR'
   | 'kneeR';
 
+export type RagdollInitialPose = Partial<Record<RagdollJointKey, { rx: number; rz: number }>>;
+
+export interface RagdollPoseSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  joints: Record<RagdollJointKey, { rx: number; rz: number }>;
+}
+
 function hash01(seed: number, salt: number): number {
   const x = Math.sin(seed * 127.1 + salt * 311.7) * 43758.5453123;
   return x - Math.floor(x);
 }
 
 function makeJoint(
-  restRx: number,
-  restRz: number,
   minRx: number,
   maxRx: number,
   minRz: number,
   maxRz: number
 ): RagdollJointState {
-  return { rx: 0, rz: 0, vrx: 0, vrz: 0, restRx, restRz, minRx, maxRx, minRz, maxRz };
+  return { rx: 0, rz: 0, vrx: 0, vrz: 0, minRx, maxRx, minRz, maxRz };
 }
 
 /**
- * Deterministic multi-joint procedural ragdoll solver for low-poly 3D characters.
- * Simulates ballistic torso launch, floor bounces with friction, and coupled
- * damped spring-pendulum limb flop with anatomical joint limits.
+ * Free-body multi-joint procedural ragdoll solver ("как упали, так и упали").
+ * - No centering springs toward a fixed template pose!
+ * - Limbs flop freely under inertia, gravity sag, floor bounce impulses, and viscous friction,
+ *   coming to a natural permanent rest wherever momentum & ground drag leave them.
+ * - Torso settles naturally onto whichever lying-down plane (back, belly, left side, right side)
+ *   is nearest at touchdown, with completely free yaw & organic twist.
  */
 export class ArticulatedRagdoll {
   public active = false;
@@ -65,25 +76,31 @@ export class ArticulatedRagdoll {
   public avy = 0;
   public avz = 0;
 
-  private targetFlatRotX = -Math.PI * 0.49;
+  private seed = 1;
+  private settledBasin: 'none' | 'back' | 'front' | 'left' | 'right' = 'none';
+  private basinJitterX = 0;
+  private basinJitterZ = 0;
 
   public readonly joints: Record<RagdollJointKey, RagdollJointState> = {
-    spine: makeJoint(0.08, 0.05, -0.45, 0.5, -0.35, 0.35),
-    head: makeJoint(-0.22, 0.18, -0.65, 0.55, -0.55, 0.55),
-    armL: makeJoint(-0.45, 0.95, -2.6, 1.2, 0.2, 2.3),
-    elbowL: makeJoint(-0.55, 0.12, -2.1, 0.05, -0.35, 0.35),
-    armR: makeJoint(-0.35, -1.05, -2.6, 1.2, -2.3, -0.2),
-    elbowR: makeJoint(-0.65, -0.12, -2.1, 0.05, -0.35, 0.35),
-    legL: makeJoint(0.18, 0.24, -1.1, 0.9, -0.1, 0.65),
-    kneeL: makeJoint(0.42, 0, 0, 1.85, -0.15, 0.15),
-    legR: makeJoint(-0.12, -0.26, -1.1, 0.9, -0.65, 0.1),
-    kneeR: makeJoint(0.28, 0, 0, 1.85, -0.15, 0.15),
+    spine: makeJoint(-0.55, 0.58, -0.42, 0.42),
+    head: makeJoint(-0.72, 0.65, -0.65, 0.65),
+    armL: makeJoint(-2.65, 1.35, -2.35, 0.65),
+    elbowL: makeJoint(-2.15, 0.08, -0.4, 0.4),
+    armR: makeJoint(-2.65, 1.35, -0.65, 2.35),
+    elbowR: makeJoint(-2.15, 0.08, -0.4, 0.4),
+    legL: makeJoint(-1.25, 0.95, -0.7, 0.55),
+    kneeL: makeJoint(0, 1.95, -0.18, 0.18),
+    legR: makeJoint(-1.25, 0.95, -0.55, 0.7),
+    kneeR: makeJoint(0, 1.95, -0.18, 0.18),
   };
 
   public reset(): void {
     this.active = false;
     this.elapsed = 0;
     this.bounces = 0;
+    this.settledBasin = 'none';
+    this.basinJitterX = 0;
+    this.basinJitterZ = 0;
     this.x = 0;
     this.y = 0;
     this.z = 0;
@@ -104,45 +121,87 @@ export class ArticulatedRagdoll {
     }
   }
 
+  public snapshotPose(): RagdollPoseSnapshot {
+    const joints = {} as Record<RagdollJointKey, { rx: number; rz: number }>;
+    for (const k of Object.keys(this.joints) as RagdollJointKey[]) {
+      joints[k] = { rx: this.joints[k].rx, rz: this.joints[k].rz };
+    }
+    return {
+      x: this.x,
+      y: this.y,
+      z: this.z,
+      rotX: this.rotX,
+      rotY: this.rotY,
+      rotZ: this.rotZ,
+      joints,
+    };
+  }
+
   public trigger(
     localDirX: number,
     localDirZ: number,
     strength: number,
     seed: number,
-    startY = 0.72
+    startY = 0.72,
+    initialPose?: RagdollInitialPose
   ): void {
     this.reset();
     this.active = true;
+    this.seed = seed;
     this.y = startY;
 
     const len = Math.hypot(localDirX, localDirZ);
-    const nx = len > 1e-4 ? localDirX / len : 0;
+    const nx = len > 1e-4 ? localDirX / len : (hash01(seed, 91) - 0.5) * 0.6;
     const nz = len > 1e-4 ? localDirZ / len : -1;
 
-    const spd = clamp(strength, 2.0, 6.5);
-    this.vx = nx * spd * 0.75;
-    this.vz = nz * spd * 0.75;
-    this.vy = 2.4 + hash01(seed, 1) * 1.35 + spd * 0.22;
+    const spd = clamp(strength, 1.8, 6.8);
+    this.vx = nx * spd * (0.62 + hash01(seed, 1) * 0.34);
+    this.vz = nz * spd * (0.62 + hash01(seed, 2) * 0.34);
+    this.vy = 1.65 + hash01(seed, 3) * 1.65 + spd * 0.18;
 
-    // Decide back-fall vs face-plant based on local Z impulse direction
-    const faceDown = nz > 0.35;
-    this.targetFlatRotX = faceDown ? Math.PI * 0.49 : -Math.PI * 0.49;
+    // Varied free-body angular tumble so characters can land on back, belly, or either side!
+    const pitchDir = nz > 0.2 ? 1 : nz < -0.2 ? -1 : hash01(seed, 4) > 0.5 ? 1 : -1;
+    const sideRollBias = (hash01(seed, 5) - 0.5) * 6.8 - nx * 4.4;
+    this.avx = pitchDir * (3.2 + hash01(seed, 6) * 5.2);
+    this.avy = (hash01(seed, 7) - 0.5) * 6.2;
+    this.avz = sideRollBias;
 
-    this.avx = (faceDown ? 1 : -1) * (5.2 + hash01(seed, 2) * 3.2);
-    this.avy = (hash01(seed, 3) - 0.5) * 4.4;
-    this.avz = (hash01(seed, 4) - 0.5) * 3.8 - nx * 2.2;
+    this.basinJitterX = (hash01(seed, 8) - 0.5) * 0.24;
+    this.basinJitterZ = (hash01(seed, 9) - 0.5) * 0.28;
 
     const keys = Object.keys(this.joints) as RagdollJointKey[];
     keys.forEach((k, idx) => {
       const j = this.joints[k];
-      j.restRx = clamp(j.restRx + (hash01(seed, 10 + idx) - 0.5) * 0.75, j.minRx, j.maxRx);
-      j.restRz = clamp(j.restRz + (hash01(seed, 30 + idx) - 0.5) * 0.55, j.minRz, j.maxRz);
-      j.vrx = (hash01(seed, 50 + idx) - 0.5) * 14.0;
-      j.vrz = (hash01(seed, 70 + idx) - 0.5) * 12.0;
+      const init = initialPose?.[k];
+      if (init) {
+        j.rx = clamp(init.rx, j.minRx, j.maxRx);
+        j.rz = clamp(init.rz, j.minRz, j.maxRz);
+      } else {
+        j.rx = clamp((hash01(seed, 15 + idx) - 0.5) * 0.7, j.minRx, j.maxRx);
+        j.rz = clamp((hash01(seed, 35 + idx) - 0.5) * 0.7, j.minRz, j.maxRz);
+      }
+      // Chaotic impact-flung joint angular velocities (no spring pulling back!)
+      j.vrx = (hash01(seed, 50 + idx) - 0.5) * (9.5 + spd * 1.4);
+      j.vrz = (hash01(seed, 70 + idx) - 0.5) * (8.5 + spd * 1.2);
     });
   }
 
-  public step(dt: number, floorY = 0.22): void {
+  private pickNearestLyingBasin(): void {
+    const rx = wrapAngle(this.rotX);
+    const rz = wrapAngle(this.rotZ);
+    const dBack = Math.abs(wrapAngle(rx + Math.PI * 0.5)) + Math.abs(rz) * 0.45;
+    const dFront = Math.abs(wrapAngle(rx - Math.PI * 0.5)) + Math.abs(rz) * 0.45;
+    const dLeft = Math.abs(wrapAngle(rz - Math.PI * 0.5)) + Math.abs(rx) * 0.45;
+    const dRight = Math.abs(wrapAngle(rz + Math.PI * 0.5)) + Math.abs(rx) * 0.45;
+
+    const minD = Math.min(dBack, dFront, dLeft, dRight);
+    if (minD === dFront) this.settledBasin = 'front';
+    else if (minD === dLeft) this.settledBasin = 'left';
+    else if (minD === dRight) this.settledBasin = 'right';
+    else this.settledBasin = 'back';
+  }
+
+  public step(dt: number, floorY = 0.2): void {
     if (!this.active) return;
     const stepDt = Math.min(dt, 0.04);
     this.elapsed += stepDt;
@@ -157,29 +216,31 @@ export class ArticulatedRagdoll {
     this.rotY += this.avy * stepDt;
     this.rotZ += this.avz * stepDt;
 
-    // Floor collision & bounce
-    if (this.y <= floorY) {
+    const onFloor = this.y <= floorY;
+    if (onFloor) {
       this.y = floorY;
-      if (this.vy < -1.15) {
-        const impact = Math.min(1, Math.abs(this.vy) / 8.0);
-        this.vy = -this.vy * 0.34;
-        this.vx *= 0.62;
-        this.vz *= 0.62;
-        this.avx *= 0.48;
-        this.avy *= 0.55;
-        this.avz *= 0.55;
+      if (this.vy < -1.05) {
+        const impact = Math.min(1, Math.abs(this.vy) / 7.5);
+        this.vy = -this.vy * 0.28;
+        this.vx *= 0.58;
+        this.vz *= 0.58;
+        this.avx *= 0.44;
+        this.avy *= 0.52;
+        this.avz *= 0.44;
         this.bounces++;
 
-        // Impart floor-slap inertial kick to limbs!
-        let salt = 0;
-        for (const j of Object.values(this.joints)) {
-          salt++;
-          j.vrx += (salt % 2 === 0 ? 1 : -1) * impact * 9.5;
-          j.vrz += (salt % 3 === 0 ? -1 : 1) * impact * 7.5;
-        }
+        // Transfer chaotic ground-slap torque into limbs (seeded uniquely per bounce)
+        const keys = Object.keys(this.joints) as RagdollJointKey[];
+        keys.forEach((k, idx) => {
+          const j = this.joints[k];
+          const sx = hash01(this.seed + this.bounces * 19.3, 100 + idx) * 2 - 1;
+          const sz = hash01(this.seed + this.bounces * 31.7, 130 + idx) * 2 - 1;
+          j.vrx += sx * impact * 7.8;
+          j.vrz += sz * impact * 6.8;
+        });
       } else {
         this.vy = 0;
-        const groundDrag = Math.exp(-9.0 * stepDt);
+        const groundDrag = Math.exp(-8.5 * stepDt);
         this.vx *= groundDrag;
         this.vz *= groundDrag;
         this.avx *= groundDrag;
@@ -187,39 +248,65 @@ export class ArticulatedRagdoll {
         this.avz *= groundDrag;
         if (this.bounces === 0) this.bounces = 1;
 
-        // Smoothly settle torso flat onto flagstones
-        const settleRate = 1 - Math.exp(-8.5 * stepDt);
-        this.rotX += (this.targetFlatRotX - this.rotX) * settleRate;
-        this.rotZ += (clamp(this.rotZ, -0.55, 0.55) - this.rotZ) * settleRate;
+        if (this.settledBasin === 'none') {
+          this.pickNearestLyingBasin();
+        }
+
+        // Gently tip torso onto its nearest natural lying plane (back / front / left side / right side)
+        // leaving rotY (floor heading) completely untouched!
+        const settle = 1 - Math.exp(-6.5 * stepDt);
+        const curRx = wrapAngle(this.rotX);
+        const curRz = wrapAngle(this.rotZ);
+        if (this.settledBasin === 'back') {
+          this.rotX = curRx + wrapAngle(-Math.PI * 0.49 + this.basinJitterX - curRx) * settle;
+          this.rotZ = curRz + wrapAngle(this.basinJitterZ - curRz) * settle;
+        } else if (this.settledBasin === 'front') {
+          this.rotX = curRx + wrapAngle(Math.PI * 0.49 + this.basinJitterX - curRx) * settle;
+          this.rotZ = curRz + wrapAngle(this.basinJitterZ - curRz) * settle;
+        } else if (this.settledBasin === 'left') {
+          this.rotZ = curRz + wrapAngle(Math.PI * 0.49 + this.basinJitterZ - curRz) * settle;
+          this.rotX = curRx + wrapAngle(this.basinJitterX - curRx) * settle;
+        } else if (this.settledBasin === 'right') {
+          this.rotZ = curRz + wrapAngle(-Math.PI * 0.49 + this.basinJitterZ - curRz) * settle;
+          this.rotX = curRx + wrapAngle(this.basinJitterX - curRx) * settle;
+        }
       }
     }
 
-    // 2. Coupled spring-pendulum limb joints with anatomical limits
-    const stiffness = this.bounces > 0 ? 22.0 : 8.5;
-    const damping = this.bounces > 0 ? 6.8 : 2.6;
+    // 2. Pure damped free-body hinge joints (NO spring pulling to any fixed pose!)
+    const jointDrag = Math.exp(-(this.bounces > 0 ? 5.8 : 1.4) * stepDt);
+    const keys = Object.keys(this.joints) as RagdollJointKey[];
+    keys.forEach((k, idx) => {
+      const j = this.joints[k];
+      // Subtle airborne gravity-sag drift before settling
+      if (this.bounces === 0) {
+        const sag = (hash01(this.seed, 160 + idx) - 0.5) * 2.2;
+        j.vrx += sag * stepDt;
+      }
 
-    for (const j of Object.values(this.joints)) {
-      const ax = (j.restRx - j.rx) * stiffness - j.vrx * damping;
-      const az = (j.restRz - j.rz) * stiffness - j.vrz * damping;
-      j.vrx += ax * stepDt;
-      j.vrz += az * stepDt;
+      j.vrx *= jointDrag;
+      j.vrz *= jointDrag;
+      if (Math.abs(j.vrx) < 0.025 && this.bounces > 0) j.vrx = 0;
+      if (Math.abs(j.vrz) < 0.025 && this.bounces > 0) j.vrz = 0;
+
       j.rx += j.vrx * stepDt;
       j.rz += j.vrz * stepDt;
 
+      // Anatomical joint stop limits with soft inelastic bounce
       if (j.rx < j.minRx) {
         j.rx = j.minRx;
-        j.vrx = Math.abs(j.vrx) * 0.25;
+        j.vrx = Math.abs(j.vrx) * 0.18;
       } else if (j.rx > j.maxRx) {
         j.rx = j.maxRx;
-        j.vrx = -Math.abs(j.vrx) * 0.25;
+        j.vrx = -Math.abs(j.vrx) * 0.18;
       }
       if (j.rz < j.minRz) {
         j.rz = j.minRz;
-        j.vrz = Math.abs(j.vrz) * 0.25;
+        j.vrz = Math.abs(j.vrz) * 0.18;
       } else if (j.rz > j.maxRz) {
         j.rz = j.maxRz;
-        j.vrz = -Math.abs(j.vrz) * 0.25;
+        j.vrz = -Math.abs(j.vrz) * 0.18;
       }
-    }
+    });
   }
 }
