@@ -217,12 +217,16 @@ export interface EnemySimState {
   gaitPhase: number;
   hitFlash: number;
   deathTimer: number;
+  deathImpactAngle: number;
+  deathImpulse: number;
 }
 
 export interface PlayerHitTakenFeedback {
   damage: number;
   blocked: boolean;
   evaded: boolean;
+  knockedDown: boolean;
+  killedPlayer: boolean;
   worldX: number;
   worldZ: number;
 }
@@ -285,12 +289,18 @@ export interface PlayerSimState {
   level: number;
   xpRatio: number;
 
-  // Sprint
+  // Sprint & Knockdown / Death
   stamina: number;
   maxStamina: number;
   staminaRegenDelay: number;
   isSprinting: boolean;
   stunRemainingSec: number;
+  knockdownDurationSec: number;
+  knockdownDirAngle: number;
+  isDead: boolean;
+  deathTimer: number;
+  killedByName: string;
+  deathImpactAngle: number;
 
   // Locomotion
   strideBlend: number;
@@ -343,6 +353,13 @@ export interface InterpolatedPlayerView {
   stamina: number;
   maxStamina: number;
   isSprinting: boolean;
+
+  isKnockedDown: boolean;
+  knockdownProgress: number;
+  knockdownDirAngle: number;
+  isDead: boolean;
+  deathTimer: number;
+  deathImpactAngle: number;
 
   qiCharges: number;
   maxQiCharges: number;
@@ -490,6 +507,12 @@ export class PolygonWorld {
       staminaRegenDelay: 0,
       isSprinting: false,
       stunRemainingSec: 0,
+      knockdownDurationSec: 4.0,
+      knockdownDirAngle: 0,
+      isDead: false,
+      deathTimer: 0,
+      killedByName: '',
+      deathImpactAngle: 0,
 
       strideBlend: 0,
       prevStrideBlend: 0,
@@ -1018,7 +1041,7 @@ export class PolygonWorld {
       hp: maxHp,
       maxHp,
       armor: Math.round(12 + lvl * 4),
-      damage: Math.round(7 + lvl * 2.1),
+      damage: Math.round(13 + lvl * 3),
       attackRange: 1.48,
       aggroRange: 9.5,
       moveSpeed: 3.15,
@@ -1031,6 +1054,8 @@ export class PolygonWorld {
       gaitPhase: this.combatRng.range(0, Math.PI * 2),
       hitFlash: 0,
       deathTimer: 0,
+      deathImpactAngle: 0,
+      deathImpulse: 3.8,
     };
     this.enemies.push(goblin);
     return goblin;
@@ -1042,6 +1067,53 @@ export class PolygonWorld {
       list.push(this.spawnGoblin(level));
     }
     return list;
+  }
+
+  public respawnPlayer(): void {
+    const p = this.player;
+    const sheet = this.computeLiveSheet();
+    p.isDead = false;
+    p.deathTimer = 0;
+    p.killedByName = '';
+    p.stunRemainingSec = 0;
+    p.maxHp = sheet.maxHp;
+    p.maxMana = sheet.maxMana;
+    p.maxEnergyShield = sheet.maxEnergyShield;
+    p.hp = sheet.maxHp;
+    p.mana = sheet.maxMana;
+    p.energyShield = sheet.maxEnergyShield;
+    p.stamina = p.maxStamina;
+    p.dodgeCharges = this.dodgeProfile.maxCharges;
+    p.dodgeRechargeProgress = 0;
+    p.isDodging = false;
+    p.isAttacking = false;
+    p.isSprinting = false;
+    p.position = { x: 0, z: 3.2 };
+    p.prevPosition = { x: 0, z: 3.2 };
+    p.velocity = { x: 0, z: 0 };
+    p.facingAngle = Math.PI;
+    p.prevFacingAngle = Math.PI;
+    p.strideBlend = 0;
+    p.prevStrideBlend = 0;
+    this.pendingStationApproach = null;
+
+    // Push nearby living goblins safely away from respawn point
+    for (const e of this.enemies) {
+      if (e.aiState === 'dead') continue;
+      const dx = e.x - p.position.x;
+      const dz = e.z - p.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 5.5) {
+        const nx = d > 1e-4 ? dx / d : 1;
+        const nz = d > 1e-4 ? dz / d : 0;
+        e.x = p.position.x + nx * 6.0;
+        e.z = p.position.z + nz * 6.0;
+        e.aiState = 'idle';
+        e.attackCooldown = 1.25;
+        this.resolveEnemyCollisions(e);
+      }
+    }
+    this.logger.info('Combat', 'PLAYER_RESPAWNED', 'Hero respawned at Sanctuary center');
   }
 
   public step(input: PlayerInputCommand, dt = PolygonWorld.FIXED_DT): WorldStepFeedback {
@@ -1084,12 +1156,17 @@ export class PolygonWorld {
     p.maxQiCharges = sheet.skillMods.maxQiCharges;
     if (p.qiCharges > p.maxQiCharges) p.qiCharges = p.maxQiCharges;
 
-    p.hp = clamp(p.hp + sheet.hpRegenPerSec * dt, 0, p.maxHp);
-    p.mana = clamp(p.mana + sheet.manaRegenPerSec * dt, 0, p.maxMana);
-    p.timeSinceLastHit += dt;
-    if (p.maxEnergyShield > 0 && p.timeSinceLastHit >= sheet.esRechargeDelaySec) {
-      p.energyShield = clamp(p.energyShield + sheet.esRechargePerSec * dt, 0, p.maxEnergyShield);
-    } else if (p.maxEnergyShield === 0) {
+    if (!p.isDead) {
+      p.hp = clamp(p.hp + sheet.hpRegenPerSec * dt, 0, p.maxHp);
+      p.mana = clamp(p.mana + sheet.manaRegenPerSec * dt, 0, p.maxMana);
+      p.timeSinceLastHit += dt;
+      if (p.maxEnergyShield > 0 && p.timeSinceLastHit >= sheet.esRechargeDelaySec) {
+        p.energyShield = clamp(p.energyShield + sheet.esRechargePerSec * dt, 0, p.maxEnergyShield);
+      } else if (p.maxEnergyShield === 0) {
+        p.energyShield = 0;
+      }
+    } else {
+      p.hp = 0;
       p.energyShield = 0;
     }
 
@@ -1134,11 +1211,29 @@ export class PolygonWorld {
       return feedback;
     }
 
+    if (p.isDead) {
+      p.deathTimer += dt;
+      p.velocity.x = damp(p.velocity.x, 0, 8, dt);
+      p.velocity.z = damp(p.velocity.z, 0, 8, dt);
+      p.isSprinting = false;
+      p.isAttacking = false;
+      p.isDodging = false;
+      this.stepEnemies(sheet, feedback, dt);
+      return feedback;
+    }
+
     if (p.stunRemainingSec > 0) {
       p.stunRemainingSec = Math.max(0, p.stunRemainingSec - dt);
-      p.velocity.x = 0;
-      p.velocity.z = 0;
+      p.velocity.x = damp(p.velocity.x, 0, 6.5, dt);
+      p.velocity.z = damp(p.velocity.z, 0, 6.5, dt);
+      p.position.x += p.velocity.x * dt;
+      p.position.z += p.velocity.z * dt;
+      this.resolveCollisions(p);
+      p.strideBlend = damp(p.strideBlend, 0, 14, dt);
       p.isSprinting = false;
+      p.isAttacking = false;
+      p.isDodging = false;
+      this.stepEnemies(sheet, feedback, dt);
       return feedback;
     }
 
@@ -1431,11 +1526,12 @@ export class PolygonWorld {
 
       if (e.aiState === 'dead') {
         e.deathTimer += dt;
-        e.vx = damp(e.vx, 0, 10, dt);
-        e.vz = damp(e.vz, 0, 10, dt);
+        e.vx = damp(e.vx, 0, 6.5, dt);
+        e.vz = damp(e.vz, 0, 6.5, dt);
         e.x += e.vx * dt;
         e.z += e.vz * dt;
-        if (e.deathTimer >= 1.7) {
+        this.resolveEnemyCollisions(e);
+        if (e.deathTimer >= 4.5) {
           if (this.lastHitEnemyId === e.id) {
             this.lastHitEnemyId = null;
             this.lastHitEnemyTimer = 0;
@@ -1463,7 +1559,7 @@ export class PolygonWorld {
       const dist = Math.hypot(dx, dz);
       const angleToPlayer = Math.atan2(dx, dz);
 
-      if (!this.enemiesAggressive) {
+      if (!this.enemiesAggressive || p.isDead) {
         e.aiState = 'idle';
         e.vx = damp(e.vx, 0, 12, dt);
         e.vz = damp(e.vz, 0, 12, dt);
@@ -1564,13 +1660,15 @@ export class PolygonWorld {
         damage: 0,
         blocked: false,
         evaded: true,
+        knockedDown: false,
+        killedPlayer: false,
         worldX: p.position.x,
         worldZ: p.position.z,
       });
       return;
     }
 
-    let dmg = e.damage * this.combatRng.range(0.85, 1.15);
+    let dmg = e.damage * this.combatRng.range(0.88, 1.14);
     let blocked = false;
     if (sheet.blockChancePct > 0 && this.combatRng.chance(sheet.blockChancePct / 100)) {
       blocked = true;
@@ -1591,22 +1689,42 @@ export class PolygonWorld {
       p.hp = Math.max(0, p.hp - rem);
     }
 
-    if (p.isSprinting && !blocked && finalDmg > p.maxHp * 0.12) {
-      p.stunRemainingSec = 1.6;
-      p.isSprinting = false;
-    }
+    const impactAngle = Math.atan2(p.position.x - e.x, p.position.z - e.z);
+    let knockedDown = false;
+    let killedPlayer = false;
 
-    // On Test Polygon, recover cleanly if player HP hits 0 so testing never deadlocks
     if (p.hp <= 0) {
-      p.hp = p.maxHp;
-      p.energyShield = p.maxEnergyShield;
-      this.logger.info('Combat', 'PLAYER_POLYGON_RECOVER', 'Hero restored after lethal goblin hit');
+      p.isDead = true;
+      p.hp = 0;
+      p.energyShield = 0;
+      p.deathTimer = 0;
+      p.killedByName = e.name;
+      p.deathImpactAngle = impactAngle;
+      p.stunRemainingSec = 0;
+      p.isSprinting = false;
+      p.isAttacking = false;
+      p.isDodging = false;
+      killedPlayer = true;
+      this.logger.info('Combat', 'PLAYER_DIED', `Hero slain by ${e.name}`);
+    } else if (p.isSprinting && !blocked && finalDmg >= Math.max(4, p.maxHp * 0.08)) {
+      // Canonical 4.0s Sprint Knockdown with backward tumble slide & get-up!
+      p.stunRemainingSec = 4.0;
+      p.knockdownDurationSec = 4.0;
+      p.knockdownDirAngle = impactAngle;
+      p.velocity.x = Math.sin(impactAngle) * 5.4;
+      p.velocity.z = Math.cos(impactAngle) * 5.4;
+      p.isSprinting = false;
+      p.isAttacking = false;
+      p.isDodging = false;
+      knockedDown = true;
     }
 
     feedback.playerHitsTaken.push({
       damage: finalDmg,
       blocked,
       evaded: false,
+      knockedDown,
+      killedPlayer,
       worldX: p.position.x,
       worldZ: p.position.z,
     });
@@ -1798,8 +1916,10 @@ export class PolygonWorld {
       if (e.hp <= 0) {
         e.aiState = 'dead';
         e.deathTimer = 0;
-        e.vx = kbDirX * 2.2;
-        e.vz = kbDirZ * 2.2;
+        e.deathImpactAngle = Math.atan2(kbDirX, kbDirZ);
+        e.deathImpulse = strike.isCrit ? 5.6 : 3.9;
+        e.vx = kbDirX * (strike.isCrit ? 3.8 : 2.5);
+        e.vz = kbDirZ * (strike.isCrit ? 3.8 : 2.5);
         p.xpRatio = (p.xpRatio + 0.12) % 1;
       } else {
         e.aiState = 'hitstun';
@@ -1891,6 +2011,8 @@ export class PolygonWorld {
               if (e.hp <= 0) {
                 e.aiState = 'dead';
                 e.deathTimer = 0;
+                e.deathImpactAngle = Math.atan2(e.x - p.position.x, e.z - p.position.z);
+                e.deathImpulse = 5.4;
                 p.xpRatio = (p.xpRatio + 0.12) % 1;
               } else {
                 e.aiState = 'hitstun';
@@ -2018,6 +2140,16 @@ export class PolygonWorld {
       stamina: p.stamina,
       maxStamina: p.maxStamina,
       isSprinting: p.isSprinting,
+
+      isKnockedDown: !p.isDead && p.stunRemainingSec > 0,
+      knockdownProgress:
+        p.knockdownDurationSec > 0 && p.stunRemainingSec > 0
+          ? clamp(1 - p.stunRemainingSec / p.knockdownDurationSec, 0, 1)
+          : 0,
+      knockdownDirAngle: p.knockdownDirAngle,
+      isDead: p.isDead,
+      deathTimer: p.deathTimer,
+      deathImpactAngle: p.deathImpactAngle,
 
       qiCharges: p.qiCharges,
       maxQiCharges: p.maxQiCharges,

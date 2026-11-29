@@ -228,6 +228,9 @@ export class GameUiController {
   private enemyBarsLayerEl!: HTMLElement;
   private topEnemyBarEl!: HTMLElement;
   private zoneSubEl!: HTMLElement;
+  private deathOverlayEl!: HTMLElement;
+  private deathKillerTextEl!: HTMLElement;
+  private respawnBtnEl!: HTMLButtonElement;
   private readonly enemyOverheadEls = new Map<string, HTMLElement>();
   private debugOverlayEl!: HTMLElement;
   private debugStatsEl!: HTMLElement;
@@ -518,6 +521,13 @@ export class GameUiController {
         <div id="world-labels" class="world-labels-layer"></div>
         <div id="enemy-bars-layer" class="enemy-bars-layer"></div>
         <div id="top-enemy-bar" class="top-enemy-bar hidden"></div>
+
+        <!-- HERO DEATH DARKENING OVERLAY -->
+        <div id="death-screen-overlay" class="death-screen-overlay hidden">
+          <h2 class="death-title">Вы погибли</h2>
+          <div id="death-killer-text" class="death-killer-sub"></div>
+          <button id="btn-respawn-hero" type="button" class="death-respawn-btn hidden">Возродиться</button>
+        </div>
 
         <div class="hud-top-bar">
           <div class="zone-plaque">
@@ -1207,6 +1217,17 @@ export class GameUiController {
     this.enemyBarsLayerEl = this.q('#enemy-bars-layer');
     this.topEnemyBarEl = this.q('#top-enemy-bar');
     this.zoneSubEl = this.q('#hud-zone-sub');
+    this.deathOverlayEl = this.q('#death-screen-overlay');
+    this.deathKillerTextEl = this.q('#death-killer-text');
+    this.respawnBtnEl = this.q<HTMLButtonElement>('#btn-respawn-hero');
+    this.respawnBtnEl.addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.respawnPlayer();
+      this.deathOverlayEl.classList.remove('visible');
+      this.deathOverlayEl.classList.add('hidden');
+      this.respawnBtnEl.classList.add('hidden');
+      this.renderInventoryChestAndStats(true);
+    });
     this.debugOverlayEl = this.q('#debug-overlay');
     this.debugStatsEl = this.q('#debug-stats');
     this.debugLogsEl = this.q('#debug-logs');
@@ -4053,6 +4074,22 @@ export class GameUiController {
 
     // 5. Enemy Top-Center Target Bar & Floating Overhead HP Bars (driven by Settings -> HUD!)
     this.updateEnemyBarsHud(hoveredEnemyId, projectFn);
+
+    // 6. Hero Death Darkening Screen & Respawn Button
+    if (playerView.isDead) {
+      if (this.deathOverlayEl.classList.contains('hidden')) {
+        this.deathOverlayEl.classList.remove('hidden');
+        this.deathKillerTextEl.textContent = p.killedByName
+          ? `Вас сразил: ${p.killedByName}`
+          : 'Вы пали в бою';
+      }
+      this.deathOverlayEl.classList.toggle('visible', playerView.deathTimer >= 0.12);
+      this.respawnBtnEl.classList.toggle('hidden', playerView.deathTimer < 0.72);
+    } else if (!this.deathOverlayEl.classList.contains('hidden')) {
+      this.deathOverlayEl.classList.remove('visible');
+      this.deathOverlayEl.classList.add('hidden');
+      this.respawnBtnEl.classList.add('hidden');
+    }
   }
 
   private updateEnemyBarsHud(

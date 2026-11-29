@@ -619,11 +619,11 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
           1,
           (x, y, rng) => {
             const n = rng.range(-12, 12);
-            const wart = ((x * 11 + y * 19) % 23) === 0 ? -16 : 0;
+            const wart = ((x * 11 + y * 19) % 23) === 0 ? -18 : 0;
             return {
-              r: 68 + n + wart,
-              g: 108 + n * 1.15 + wart,
-              b: 52 + n * 0.7 + wart,
+              r: 88 + n + wart,
+              g: 136 + n * 1.15 + wart,
+              b: 66 + n * 0.7 + wart,
               h: 150 + n * 2.5,
             };
           },

@@ -340,4 +340,91 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     const gen = world.inventory.generateTestItem('chest', 10, 'normal', false);
     expect(gen.item?.def.flavorText).not.toMatch(/Path of Exile|PoE|Diablo|Мануал/i);
   });
+
+  it('triggers 4.0s Sprint Knockdown on Goblin hit, lets hero die with ragdoll state, and respawns cleanly', () => {
+    const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
+    const goblin = world.spawnGoblin(1);
+    // Position goblin right in melee range of player
+    goblin.x = world.player.position.x + 1.1;
+    goblin.z = world.player.position.z;
+    goblin.attackCooldown = 0;
+
+    // Sprint in place / forward so isSprinting is true when goblin strikes
+    let knockedDown = false;
+    for (let i = 0; i < 120; i++) {
+      // Keep goblin close as player moves
+      if (!world.player.stunRemainingSec) {
+        goblin.x = world.player.position.x + 0.95;
+        goblin.z = world.player.position.z;
+      }
+      const res = world.step({
+        moveRight: 0,
+        moveForward: 1,
+        cameraAzimuthRad: Math.PI / 4,
+        sprint: true,
+      });
+      if (res.playerHitsTaken.some((h) => h.knockedDown)) {
+        knockedDown = true;
+        break;
+      }
+    }
+    expect(knockedDown).toBe(true);
+    expect(world.player.stunRemainingSec).toBeGreaterThan(3.5);
+    const kdView = world.getInterpolatedPlayer(1);
+    expect(kdView.isKnockedDown).toBe(true);
+    expect(kdView.knockdownProgress).toBeGreaterThanOrEqual(0);
+
+    // Verify enemies keep stepping while player is knocked down (not frozen!)
+    const prevCooldown = goblin.attackCooldown;
+    for (let i = 0; i < 20; i++) {
+      world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+    }
+    expect(goblin.attackCooldown).not.toBe(prevCooldown);
+
+    // Advance past 4.0s knockdown -> player stands back up
+    for (let i = 0; i < 260; i++) {
+      world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+    }
+    expect(world.player.stunRemainingSec).toBe(0);
+    expect(world.getInterpolatedPlayer(1).isKnockedDown).toBe(false);
+
+    // Now test Hero Death & Respawn: reduce player HP to 1 and let Goblin finish the hero
+    world.player.hp = 1;
+    world.player.energyShield = 0;
+    goblin.x = world.player.position.x + 0.9;
+    goblin.z = world.player.position.z;
+    goblin.attackCooldown = 0;
+
+    let killedPlayer = false;
+    for (let i = 0; i < 120; i++) {
+      const res = world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+      if (res.playerHitsTaken.some((h) => h.killedPlayer)) {
+        killedPlayer = true;
+        break;
+      }
+    }
+    expect(killedPlayer).toBe(true);
+    expect(world.player.isDead).toBe(true);
+    expect(world.player.hp).toBe(0);
+    expect(world.player.killedByName).toBe('Пещерный Гоблин');
+
+    // Step a bit while dead -> deathTimer advances & enemies go idle
+    for (let i = 0; i < 30; i++) {
+      world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+    }
+    expect(world.getInterpolatedPlayer(1).isDead).toBe(true);
+    expect(world.getInterpolatedPlayer(1).deathTimer).toBeGreaterThan(0.3);
+
+    // Respawn -> full HP, alive, at Sanctuary center, goblin pushed away
+    world.respawnPlayer();
+    expect(world.player.isDead).toBe(false);
+    expect(world.player.hp).toBe(world.player.maxHp);
+    expect(world.player.position.x).toBeCloseTo(0, 2);
+    expect(world.player.position.z).toBeCloseTo(3.2, 2);
+    const distAfterRespawn = Math.hypot(
+      goblin.x - world.player.position.x,
+      goblin.z - world.player.position.z,
+    );
+    expect(distAfterRespawn).toBeGreaterThanOrEqual(5.8);
+  });
 });

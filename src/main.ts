@@ -575,8 +575,26 @@ class BezdariGameApplication {
             this.soundscape.playEquipMaterial('iron', true);
             this.ui.spawnFloatingDamage(ph.worldX, ph.worldZ, `Блок (${ph.damage})`, false, '#90cdf4');
           } else {
-            this.soundscape.playDummyImpact(false, true);
+            this.soundscape.playDummyImpact(ph.knockedDown || ph.killedPlayer, true);
             this.ui.spawnFloatingDamage(ph.worldX, ph.worldZ, `-${ph.damage}`, false, '#fc8181');
+            if (ph.knockedDown) {
+              this.renderer.environment.spawnFootstepDust(
+                this.world.player.position,
+                this.world.player.facingAngle,
+                0,
+                true
+              );
+              this.ui.spawnFloatingDamage(
+                ph.worldX,
+                ph.worldZ,
+                'СБИТ С НОГ! (4с)',
+                true,
+                '#ff9b42'
+              );
+            }
+            if (ph.killedPlayer) {
+              this.clearAllInput();
+            }
           }
         }
 

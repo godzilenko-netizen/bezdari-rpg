@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { clamp, damp, wrapAngle } from '../../core/math/vec2';
 import { CharacterAppearanceId, InterpolatedPlayerView } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
+import { ArticulatedRagdoll } from './ragdollPhysics';
 
 function createCurvedPortraitGeometry(): THREE.BufferGeometry {
   const geo = new THREE.PlaneGeometry(0.208, 0.236, 12, 12);
@@ -105,6 +106,10 @@ export class WandererRig {
   private readonly qiOrbitGroup = new THREE.Group();
   private readonly qiSphereMeshes: THREE.Mesh[] = [];
 
+  // 3D Knockdown Stun Halo + Hero Death Ragdoll
+  private readonly stunHaloGroup = new THREE.Group();
+  private readonly ragdoll = new ArticulatedRagdoll();
+
   private readonly footHudGroup = new THREE.Group();
   private readonly dodgeArcMats: [THREE.MeshBasicMaterial, THREE.MeshBasicMaterial];
   private readonly staminaArcMesh: THREE.Mesh;
@@ -205,6 +210,19 @@ export class WandererRig {
     this.footHudGroup.visible = showWorldIndicators;
     this.footHudGroup.add(dodgeArcL, dodgeArcR, this.staminaArcMesh, this.sprintVulnerabilityRing);
     this.root.add(this.footHudGroup);
+
+    // Knockdown Stun Sparks Halo above head
+    const starMat = new THREE.MeshBasicMaterial({ color: '#ffd54f' });
+    const starGeo = new THREE.OctahedronGeometry(0.055, 0);
+    for (let i = 0; i < 3; i++) {
+      const s = new THREE.Mesh(starGeo, starMat);
+      const a = (i / 3) * Math.PI * 2;
+      s.position.set(Math.cos(a) * 0.28, 0, Math.sin(a) * 0.28);
+      this.stunHaloGroup.add(s);
+    }
+    this.stunHaloGroup.position.set(0, 0.44, 0);
+    this.stunHaloGroup.visible = false;
+    this.headPivot.add(this.stunHaloGroup);
 
     // === 3D ORBITING QI RESONANCE SPHERES ===
     this.qiOrbitGroup.position.y = 1.02;
@@ -863,6 +881,104 @@ export class WandererRig {
     this.rightElbow.rotation.set(0, 0, 0);
     this.rightHandSocket.rotation.set(0, 0, 0);
     this.slashTrailMat.opacity = 0;
+    this.stunHaloGroup.visible = false;
+
+    // === STATE 0: HERO DEATH ARTICULATED RAGDOLL ===
+    if (view.isDead) {
+      if (!this.ragdoll.active) {
+        const relAngle = view.deathImpactAngle - view.facingAngle;
+        this.ragdoll.trigger(
+          Math.sin(relAngle),
+          Math.cos(relAngle),
+          4.2,
+          view.position.x * 19.3 + view.position.z * 7.1 + 11,
+          0.88
+        );
+      }
+      this.ragdoll.step(dt, 0.24);
+      const r = this.ragdoll;
+      this.tumblePivot.position.set(r.x, r.y, r.z);
+      this.tumblePivot.rotation.set(r.rotX, r.rotY, r.rotZ);
+      this.spine.rotation.set(r.joints.spine.rx, 0, r.joints.spine.rz);
+      this.headPivot.rotation.set(r.joints.head.rx, 0, r.joints.head.rz);
+      this.leftShoulder.rotation.set(r.joints.armL.rx, 0, r.joints.armL.rz);
+      this.leftElbow.rotation.set(r.joints.elbowL.rx, 0, r.joints.elbowL.rz);
+      this.rightShoulder.rotation.set(r.joints.armR.rx, 0, r.joints.armR.rz);
+      this.rightElbow.rotation.set(r.joints.elbowR.rx, 0, r.joints.elbowR.rz);
+      this.leftHip.rotation.set(r.joints.legL.rx, 0, r.joints.legL.rz);
+      this.leftKnee.rotation.set(r.joints.kneeL.rx, 0, r.joints.kneeL.rz);
+      this.rightHip.rotation.set(r.joints.legR.rx, 0, r.joints.legR.rz);
+      this.rightKnee.rotation.set(r.joints.kneeR.rx, 0, r.joints.kneeR.rz);
+      this.capeRoot.rotation.set(0.2, 0, 0);
+      this.contactShadow.scale.set(1.45, 1.45, 1);
+      return;
+    }
+
+    if (this.ragdoll.active) {
+      this.ragdoll.reset();
+    }
+
+    // === STATE 0B: SPRINT KNOCKDOWN (4.0s FALL -> DAZED ON BACK -> GET UP) ===
+    if (view.isKnockedDown) {
+      const p = view.knockdownProgress;
+      this.stunHaloGroup.visible = p < 0.88;
+      this.stunHaloGroup.rotation.y = this.idleClock * 5.2;
+
+      if (p < 0.14) {
+        // Phase 1 (0..0.56s): Whipped backward onto back with crisp floor bounce
+        const t = p / 0.14;
+        const ease = 1 - Math.pow(1 - t, 3);
+        const bounce = t > 0.7 ? Math.sin(((t - 0.7) / 0.3) * Math.PI) * 0.12 : 0;
+        this.tumblePivot.position.set(0, 0.88 - ease * 0.64 + bounce, -ease * 0.25);
+        this.tumblePivot.rotation.set(-ease * Math.PI * 0.49, 0, ease * 0.12);
+        this.spine.rotation.set(-0.25 * (1 - t), 0, 0);
+        this.headPivot.rotation.set(0.45 * ease, 0, 0.15 * ease);
+        this.leftShoulder.rotation.set(-1.35 * ease, 0, 1.15 * ease);
+        this.rightShoulder.rotation.set(-1.15 * ease, 0, -1.25 * ease);
+        this.leftElbow.rotation.x = -0.5 * ease;
+        this.rightElbow.rotation.x = -0.6 * ease;
+        this.leftHip.rotation.set(-0.65 * Math.sin(t * Math.PI), 0, 0.22 * ease);
+        this.rightHip.rotation.set(-0.45 * Math.sin(t * Math.PI), 0, -0.24 * ease);
+        this.leftKnee.rotation.x = 0.55 * ease;
+        this.rightKnee.rotation.x = 0.35 * ease;
+      } else if (p < 0.72) {
+        // Phase 2 (0.56..2.88s): Lying dazed on back, panting & groggy head roll
+        const pant = Math.sin(this.idleClock * 6.0);
+        const grog = Math.sin(this.idleClock * 2.4);
+        this.tumblePivot.position.set(0, 0.24 + pant * 0.014, -0.25);
+        this.tumblePivot.rotation.set(-Math.PI * 0.49, 0, 0.12);
+        this.spine.rotation.set(0.06 + pant * 0.04, 0, 0);
+        this.headPivot.rotation.set(0.32, grog * 0.42, 0.15);
+        this.leftShoulder.rotation.set(-0.25 + pant * 0.05, 0, 1.18);
+        this.rightShoulder.rotation.set(-0.2 - pant * 0.05, 0, -1.22);
+        this.leftElbow.rotation.x = -0.52;
+        this.rightElbow.rotation.x = -0.62;
+        this.leftHip.rotation.set(-0.18, 0, 0.24);
+        this.rightHip.rotation.set(-0.32, 0, -0.22);
+        this.leftKnee.rotation.x = 0.65;
+        this.rightKnee.rotation.x = 0.42;
+      } else {
+        // Phase 3 (2.88..4.00s): Plant hand -> push to one knee -> stand upright
+        const t = (p - 0.72) / 0.28;
+        const smooth = t * t * (3 - 2 * t);
+        const kneelArc = Math.sin(t * Math.PI);
+        this.tumblePivot.position.set(0, 0.24 + smooth * 0.64, -0.25 * (1 - smooth));
+        this.tumblePivot.rotation.set(-Math.PI * 0.49 * (1 - smooth), 0, 0.12 * (1 - smooth));
+        this.spine.rotation.set(0.45 * kneelArc, 0, 0);
+        this.headPivot.rotation.set(-0.2 * kneelArc, 0, 0);
+        this.rightShoulder.rotation.set(-1.1 * kneelArc, 0, -0.35 * (1 - smooth));
+        this.rightElbow.rotation.x = -0.45 * kneelArc;
+        this.leftShoulder.rotation.set(-0.5 * kneelArc, 0, 0.45 * (1 - smooth));
+        this.leftHip.rotation.set(-0.95 * kneelArc, 0, 0.1 * (1 - smooth));
+        this.leftKnee.rotation.x = 1.25 * kneelArc;
+        this.rightHip.rotation.set(-0.35 * kneelArc, 0, -0.1 * (1 - smooth));
+        this.rightKnee.rotation.x = 0.65 * kneelArc;
+      }
+
+      this.capeRoot.rotation.set(0.25, 0, 0);
+      this.contactShadow.scale.set(1.35, 1.35, 1);
+      return;
+    }
 
     // === STATE A: DODGE ROLL ===
     if (view.isDodging) {
