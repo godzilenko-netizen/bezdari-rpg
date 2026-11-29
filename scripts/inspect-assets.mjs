@@ -9,6 +9,71 @@ const projectRoot = path.resolve(__dirname, '..');
 const outDir = path.join(projectRoot, 'scratch_studio_captures');
 fs.mkdirSync(outDir, { recursive: true });
 
+const ALL_SHOTS = [
+  { id: 'textures', group: 'textures', pose: 'textures', shot: 'studio_01_textures', cmd: 'window.__BEZDARI_STUDIO__.setTextures()' },
+  { id: 'archer_tpose', group: 'skeleton_archer', pose: 'tpose', shot: 'studio_02_skeleton_archer_tpose', cmd: 'window.__BEZDARI_STUDIO__.setModel("skeleton_archer", "tpose")' },
+  { id: 'archer_attack', group: 'skeleton_archer', pose: 'attack0', shot: 'studio_03_skeleton_archer_attack', cmd: 'window.__BEZDARI_STUDIO__.setModel("skeleton_archer", "attack0")' },
+  { id: 'archer_ragdoll', group: 'skeleton_archer', pose: 'ragdoll', shot: 'studio_04_skeleton_archer_ragdoll', cmd: 'window.__BEZDARI_STUDIO__.setModel("skeleton_archer", "ragdoll")' },
+  { id: 'goblin_tpose', group: 'goblin', pose: 'tpose', shot: 'studio_05_goblin_tpose', cmd: 'window.__BEZDARI_STUDIO__.setModel("goblin", "tpose")' },
+  { id: 'goblin_attack', group: 'goblin', pose: 'attack1', shot: 'studio_05b_goblin_attack', cmd: 'window.__BEZDARI_STUDIO__.setModel("goblin", "attack1")' },
+  { id: 'goblin_ragdoll', group: 'goblin', pose: 'ragdoll', shot: 'studio_06_goblin_ragdoll', cmd: 'window.__BEZDARI_STUDIO__.setModel("goblin", "ragdoll")' },
+  { id: 'hero_tpose', group: 'hero', pose: 'tpose', shot: 'studio_07_hero_tpose', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false)' },
+  { id: 'hero_bloody', group: 'hero', pose: 'idle', shot: 'studio_09_hero_bloody', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "idle", true, true)' },
+  { id: 'hero_ragdoll', group: 'hero', pose: 'ragdoll', shot: 'studio_08_hero_ragdoll', cmd: 'window.__BEZDARI_STUDIO__.setModel("wanderer", "ragdoll", true, true)' },
+];
+
+const GROUP_ALIASES = {
+  archer: 'skeleton_archer',
+  skeleton: 'skeleton_archer',
+  wanderer: 'hero',
+  leva: 'hero',
+};
+
+const argv = process.argv.slice(2);
+if (argv.includes('--list') || argv.includes('-l')) {
+  console.log('[LookDev Studio] Available --only filters (groups or shot IDs):');
+  const groups = [...new Set(ALL_SHOTS.map((s) => s.group))];
+  console.log('  Groups:', groups.join(', '));
+  console.log('  Shots: ', ALL_SHOTS.map((s) => s.id).join(', '));
+  process.exit(0);
+}
+
+const getArgValue = (flag) => {
+  const eq = argv.find((a) => a.startsWith(flag + '='));
+  if (eq) return eq.slice(flag.length + 1);
+  const idx = argv.indexOf(flag);
+  if (idx !== -1 && argv[idx + 1] && !argv[idx + 1].startsWith('-')) return argv[idx + 1];
+  return null;
+};
+
+const onlyRaw = getArgValue('--only');
+const poseRaw = getArgValue('--pose');
+
+let selectedShots = ALL_SHOTS;
+if (onlyRaw) {
+  const tokens = onlyRaw
+    .split(',')
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean)
+    .map((t) => GROUP_ALIASES[t] ?? t);
+  selectedShots = selectedShots.filter(
+    (s) => tokens.includes(s.group) || tokens.includes(s.id) || tokens.includes(s.shot),
+  );
+}
+if (poseRaw) {
+  const poses = poseRaw
+    .split(',')
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  selectedShots = selectedShots.filter((s) => poses.includes(s.pose));
+}
+
+if (selectedShots.length === 0) {
+  console.error('[LookDev Studio] No shots matched filter:', { only: onlyRaw, pose: poseRaw });
+  console.error('Run with --list to see valid groups and shot IDs.');
+  process.exit(1);
+}
+
 const runnerScriptPath = path.join(outDir, '_electron_studio_runner.cjs');
 const runnerCode = `
 const { app, BrowserWindow } = require('electron');
@@ -17,8 +82,9 @@ const fs = require('fs');
 
 const projectRoot = ${JSON.stringify(projectRoot)};
 const outDir = ${JSON.stringify(outDir)};
+const selectedShots = ${JSON.stringify(selectedShots)};
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const report = { shots: [], telemetry: {}, consoleErrors: [], error: null };
+const report = { filter: ${JSON.stringify({ only: onlyRaw, pose: poseRaw })}, shots: [], telemetry: {}, consoleErrors: [], error: null };
 
 app.whenReady().then(async () => {
   try {
@@ -38,7 +104,7 @@ app.whenReady().then(async () => {
     });
     const js = (code) => win.webContents.executeJavaScript(code);
     const shot = async (name) => {
-      await wait(180);
+      await wait(160);
       const img = await win.webContents.capturePage();
       fs.writeFileSync(path.join(outDir, name + '.png'), img.toPNG());
       report.shots.push(name);
@@ -46,41 +112,12 @@ app.whenReady().then(async () => {
 
     const indexUrl = 'file:///' + path.join(projectRoot, 'dist', 'index.html').replace(/\\\\/g, '/') + '?studio=1';
     await win.loadURL(indexUrl);
-    await wait(700);
+    await wait(600);
 
-    // 1. Texture Atlas Contact Sheet
-    report.telemetry.textures = await js('window.__BEZDARI_STUDIO__.setTextures()');
-    await shot('studio_01_textures');
-
-    // 2. Skeleton Archer: T-Pose, Bow Aim Attack, Death Ragdoll
-    report.telemetry.archer_tpose = await js('window.__BEZDARI_STUDIO__.setModel("skeleton_archer", "tpose")');
-    await shot('studio_02_skeleton_archer_tpose');
-
-    report.telemetry.archer_attack = await js('window.__BEZDARI_STUDIO__.setModel("skeleton_archer", "attack0")');
-    await shot('studio_03_skeleton_archer_attack');
-
-    report.telemetry.archer_ragdoll = await js('window.__BEZDARI_STUDIO__.setModel("skeleton_archer", "ragdoll")');
-    await shot('studio_04_skeleton_archer_ragdoll');
-
-    // 3. Goblin: 6-Angle T-Pose, Attack Animation & Death Ragdoll
-    report.telemetry.goblin_tpose = await js('window.__BEZDARI_STUDIO__.setModel("goblin", "tpose")');
-    await shot('studio_05_goblin_tpose');
-
-    report.telemetry.goblin_attack = await js('window.__BEZDARI_STUDIO__.setModel("goblin", "attack1")');
-    await shot('studio_05b_goblin_attack');
-
-    report.telemetry.goblin_ragdoll = await js('window.__BEZDARI_STUDIO__.setModel("goblin", "ragdoll")');
-    await shot('studio_06_goblin_ragdoll');
-
-    // 4. Hero (Wanderer with Sword): T-Pose, Bloody Weapon & Armor Close-Up, Death Ragdoll
-    report.telemetry.hero_tpose = await js('window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false)');
-    await shot('studio_07_hero_tpose');
-
-    report.telemetry.hero_bloody = await js('window.__BEZDARI_STUDIO__.setModel("wanderer", "idle", true, true)');
-    await shot('studio_09_hero_bloody');
-
-    report.telemetry.hero_ragdoll = await js('window.__BEZDARI_STUDIO__.setModel("wanderer", "ragdoll", true, true)');
-    await shot('studio_08_hero_ragdoll');
+    for (const item of selectedShots) {
+      report.telemetry[item.id] = await js(item.cmd);
+      await shot(item.shot);
+    }
 
     fs.writeFileSync(path.join(outDir, 'studio-report.json'), JSON.stringify(report, null, 2), 'utf8');
   } catch (err) {
