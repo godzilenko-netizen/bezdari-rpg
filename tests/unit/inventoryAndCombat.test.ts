@@ -669,4 +669,70 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(vis.glovesVisual).toBe('t5_dex');
     expect(vis.bootsVisual).toBe('t4_str');
   });
+
+  it('auto-equips 2 starter Flasks («Жижки»), supports unequip/re-equip, HoT/MoT drinking, kill-charge refills, respawn refill & generator flasks', () => {
+    const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
+    const inv = world.inventory;
+
+    // 1. Starter flasks auto-equipped at full charges (3/3)
+    const lifeFlask = inv.getEquipped('flaskLife');
+    const manaFlask = inv.getEquipped('flaskMana');
+    expect(lifeFlask?.defId).toBe('starter_life_flask');
+    expect(manaFlask?.defId).toBe('starter_mana_flask');
+    const hud0 = world.getFlaskHudState();
+    expect(hud0.life.equipped).toBe(true);
+    expect(hud0.life.charges).toBe(3);
+    expect(hud0.mana.charges).toBe(3);
+
+    // 2. Drinking life & mana flasks consumes 1 charge and smoothly restores HP & MP over world.step()
+    world.player.hp = 40;
+    world.player.mana = 10;
+    expect(world.useFlask('flaskLife').ok).toBe(true);
+    expect(world.useFlask('flaskMana').ok).toBe(true);
+    const hudAfterDrink = world.getFlaskHudState();
+    expect(hudAfterDrink.life.charges).toBe(2);
+    expect(hudAfterDrink.mana.charges).toBe(2);
+    expect(hudAfterDrink.life.activeRatio).toBeGreaterThan(0.5);
+
+    for (let i = 0; i < 160; i++) {
+      world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+    }
+    expect(world.player.hp).toBeGreaterThan(100);
+    expect(world.player.mana).toBeGreaterThan(50);
+
+    // 3. Killing an enemy refills +1 charge to both flasks
+    const g = world.spawnGoblin(1);
+    g.x = world.player.position.x + 1.0;
+    g.z = world.player.position.z;
+    g.hp = 1;
+    for (let i = 0; i < 40; i++) {
+      world.step({
+        moveRight: 0,
+        moveForward: 0,
+        cameraAzimuthRad: Math.PI / 4,
+        aimWorldPoint: { x: g.x, z: g.z },
+        attackRequested: i === 0,
+      });
+      if (g.aiState === 'dead') break;
+    }
+    expect(g.aiState).toBe('dead');
+    expect(world.getFlaskHudState().life.charges).toBe(3);
+    expect(world.getFlaskHudState().mana.charges).toBe(3);
+
+    // 4. Unequip flask -> useFlask returns ok:false; re-equip from bag restores slot
+    expect(inv.unequipSlotToBag('flaskLife').ok).toBe(true);
+    expect(inv.getEquipped('flaskLife')).toBeNull();
+    expect(world.useFlask('flaskLife').ok).toBe(false);
+    expect(inv.equipFromBag(lifeFlask!.instanceId).ok).toBe(true);
+    expect(inv.getEquipped('flaskLife')?.instanceId).toBe(lifeFlask!.instanceId);
+
+    // 5. Generator creates valid procedural flaskLife & flaskMana items
+    inv.clearBackpack();
+    const genLife = inv.generateTestItem('flaskLife', 20, 'magic', false);
+    const genMana = inv.generateTestItem('flaskMana', 20, 'rare', false);
+    expect(genLife.ok).toBe(true);
+    expect(genMana.ok).toBe(true);
+    expect(genLife.item?.def.flask?.kind).toBe('life');
+    expect(genMana.item?.def.flask?.kind).toBe('mana');
+  });
 });

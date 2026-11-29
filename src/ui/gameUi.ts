@@ -53,6 +53,57 @@ import {
   CURRENT_VERSION_TITLE,
   CodexChipSpec,
 } from './versionCodexData';
+import poeCornerLeftUrl from '../assets/hud/poe_corner_left_frame.png';
+import poeCornerRightUrl from '../assets/hud/poe_corner_right_frame.png';
+import stoneTileUrl from '../assets/hud/hud_dark_stone_tile.png';
+
+const HUD_SVG = {
+  menu: `<svg viewBox="0 0 24 24" class="hud-svg-ico"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>`,
+  stats: `<svg viewBox="0 0 24 24" class="hud-svg-ico"><circle cx="12" cy="7.5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M5.5 19.5c.8-3.8 3.3-5.8 6.5-5.8s5.7 2 6.5 5.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>`,
+  bag: `<svg viewBox="0 0 24 24" class="hud-svg-ico"><path d="M7 9V7a5 5 0 0 1 10 0v2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 9h14l1 10.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19.5L5 9Z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 13h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+  passives: `<svg viewBox="0 0 24 24" class="hud-svg-ico"><circle cx="12" cy="5" r="2.2" fill="currentColor"/><circle cx="6" cy="17.5" r="2.2" fill="currentColor"/><circle cx="18" cy="17.5" r="2.2" fill="currentColor"/><circle cx="12" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 7.2v2.3M10 13.7l-2.6 2.3M14 13.7l2.6 2.3" stroke="currentColor" stroke-width="1.7"/></svg>`,
+  skills: `<svg viewBox="0 0 24 24" class="hud-svg-ico"><path d="M12 3c2.8 3.2 4.8 5.8 4.8 9.2a4.8 4.8 0 1 1-9.6 0c0-1.6.6-3.1 1.6-4.5.3 1.4 1.1 2.2 2 2.4-.5-2.6.2-5 1.2-7.1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
+  sockets: `<svg viewBox="0 0 24 24" class="hud-svg-ico"><polygon points="12,3 20,9.5 17,20 7,20 4,9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><polygon points="12,7.5 16,11 14.5,16.5 9.5,16.5 8,11" fill="currentColor" opacity="0.45"/></svg>`,
+  gear: `<svg viewBox="0 0 24 24" class="hud-svg-ico"><circle cx="12" cy="12" r="3.4" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 3.2v2.4M12 18.4v2.4M3.2 12h2.4M18.4 12h2.4M5.8 5.8l1.7 1.7M16.5 16.5l1.7 1.7M18.2 5.8l-1.7 1.7M7.5 16.5l-1.7 1.7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+};
+
+function buildFlaskBottleSvg(kind: 'life' | 'mana', clipId: string): string {
+  const gradTop = kind === 'life' ? '#df3b2f' : '#3a8bf2';
+  const gradMid = kind === 'life' ? '#8f1210' : '#184499';
+  const gradBot = kind === 'life' ? '#3d0505' : '#081840';
+  const meniscus = kind === 'life' ? '#ff8b7a' : '#8ac8ff';
+  return `
+    <svg viewBox="0 0 44 76" class="flask-bottle-svg" aria-hidden="true">
+      <defs>
+        <clipPath id="${clipId}">
+          <path d="M17 19 L27 19 L27 27 C34 31 38 38 38 49 C38 62 32 70 22 70 C12 70 6 62 6 49 C6 38 10 31 17 27 Z"/>
+        </clipPath>
+        <linearGradient id="${clipId}_liq" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${gradTop}"/>
+          <stop offset="55%" stop-color="${gradMid}"/>
+          <stop offset="100%" stop-color="${gradBot}"/>
+        </linearGradient>
+      </defs>
+      <!-- Cork stopper -->
+      <rect x="17" y="4" width="10" height="8" rx="1.5" fill="#6e4b2c" stroke="#2c1b0e" stroke-width="1.3"/>
+      <!-- Bronze neck collar -->
+      <rect x="14.5" y="12" width="15" height="6" rx="1.5" fill="#9c7846" stroke="#24190c" stroke-width="1.3"/>
+      <!-- Dark glass interior -->
+      <path d="M17 18 L27 18 L27 26.5 C34.5 30.5 39 38 39 49 C39 63 32.5 71 22 71 C11.5 71 5 63 5 49 C5 38 9.5 30.5 17 26.5 Z"
+            fill="#0b0d12" stroke="#8f7552" stroke-width="1.7"/>
+      <!-- Dynamic liquid fill inside clipped bottle silhouette -->
+      <g clip-path="url(#${clipId})">
+        <rect class="flask-svg-liquid" x="4" y="19" width="36" height="52" fill="url(#${clipId}_liq)"/>
+        <rect class="flask-svg-meniscus" x="4" y="19" width="36" height="2.6" fill="${meniscus}" opacity="0.82"/>
+      </g>
+      <!-- Glass specular reflection & shadow rim -->
+      <path d="M12.5 35 C10 41 10 54 13.5 62" fill="none" stroke="rgba(255,248,235,0.42)" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M32 38 C34 44 34 54 31.5 60" fill="none" stroke="rgba(0,0,0,0.48)" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M17 18 L27 18 L27 26.5 C34.5 30.5 39 38 39 49 C39 63 32.5 71 22 71 C11.5 71 5 63 5 49 C5 38 9.5 30.5 17 26.5 Z"
+            fill="none" stroke="#c8a468" stroke-width="1.4" opacity="0.72"/>
+    </svg>
+  `;
+}
 
 export type ActiveBuildWindowId = 'none' | 'passives' | 'active_tree' | 'sockets';
 
@@ -102,33 +153,33 @@ interface ActiveHeldItem {
   stickyClickMode: boolean;
 }
 
-const CELL_PX = 48;
+const CELL_PX = 54;
 
 /**
- * 10 Canonical Combat Slots + 1 Cosmetic Cloak Slot scaled across the 576px x 368px PoE 2 Stage.
+ * 10 Canonical Combat Slots + 1 Cosmetic Cloak Slot scaled across the enlarged 648px x 390px Stone Stage.
  */
 const PAPERDOLL_SLOTS: readonly PaperdollSlotSpec[] = [
-  { slot: 'mainHand', label: 'Осн. оружие', left: 36, top: 48, width: 96, height: 148 },
-  { slot: 'gloves', label: 'Перчатки', left: 36, top: 212, width: 96, height: 96 },
-  { slot: 'ring1', label: 'Кольцо 1', left: 154, top: 244, width: 62, height: 62 },
+  { slot: 'mainHand', label: 'Осн. оружие', left: 44, top: 44, width: 108, height: 162 },
+  { slot: 'gloves', label: 'Перчатки', left: 44, top: 222, width: 108, height: 108 },
+  { slot: 'ring1', label: 'Кольцо 1', left: 174, top: 256, width: 70, height: 70 },
 
-  { slot: 'helm', label: 'Шлем', left: 234, top: 14, width: 108, height: 92 },
-  { slot: 'chest', label: 'Нагрудник', left: 234, top: 116, width: 108, height: 142 },
-  { slot: 'belt', label: 'Пояс', left: 234, top: 268, width: 108, height: 52 },
+  { slot: 'helm', label: 'Шлем', left: 264, top: 14, width: 120, height: 100 },
+  { slot: 'chest', label: 'Нагрудник', left: 264, top: 124, width: 120, height: 154 },
+  { slot: 'belt', label: 'Пояс', left: 264, top: 288, width: 120, height: 58 },
 
-  { slot: 'amulet', label: 'Амулет', left: 360, top: 62, width: 62, height: 62 },
-  { slot: 'ring2', label: 'Кольцо 2', left: 360, top: 244, width: 62, height: 62 },
+  { slot: 'amulet', label: 'Амулет', left: 404, top: 64, width: 70, height: 70 },
+  { slot: 'ring2', label: 'Кольцо 2', left: 404, top: 256, width: 70, height: 70 },
 
-  { slot: 'offHand', label: 'Втор. / Щит', left: 444, top: 48, width: 96, height: 148 },
-  { slot: 'boots', label: 'Сапоги', left: 444, top: 212, width: 96, height: 96 },
+  { slot: 'offHand', label: 'Втор. / Щит', left: 496, top: 44, width: 108, height: 162 },
+  { slot: 'boots', label: 'Сапоги', left: 496, top: 222, width: 108, height: 108 },
 
   {
     slot: 'cosmeticCloak',
     label: 'Накидка',
-    left: 360,
-    top: 138,
-    width: 62,
-    height: 88,
+    left: 404,
+    top: 148,
+    width: 70,
+    height: 96,
     cosmetic: true,
   },
 ];
@@ -174,6 +225,7 @@ export class GameUiController {
 
   private lastRenderedInvVersion = -1;
   private lastOpenStation: InteractiveStationKind | null = null;
+  private lastFlaskSig = '';
 
   private mainMenuEl!: HTMLElement;
   private storyModalEl!: HTMLElement;
@@ -226,6 +278,7 @@ export class GameUiController {
   private inventoryDrawerEl!: HTMLElement;
   private paperdollStageEl!: HTMLElement;
   private bagGridEl!: HTMLElement;
+  private invFlaskShelfEl!: HTMLElement;
   private tooltipEl!: HTMLElement;
   private heldGhostEl!: HTMLElement;
   private worldLabelsEl!: HTMLElement;
@@ -251,7 +304,7 @@ export class GameUiController {
   private debugStatsEl!: HTMLElement;
   private debugLogsEl!: HTMLElement;
 
-  // PoE 2 Split Corner HUD + Bottom-Center Level Plaque refs
+  // Monumental D2/PoE Centered Stone-and-Bronze HUD refs
   private hpOrbEl!: HTMLElement;
   private hpOrbFillEl!: HTMLElement;
   private hpReadoutEl!: HTMLElement;
@@ -262,6 +315,8 @@ export class GameUiController {
   private levelPlaqueEl!: HTMLElement;
   private qiSpheresHudEl!: HTMLElement;
   private dodgePipsContainerEl!: HTMLElement;
+  private flaskLifeHudEl!: HTMLElement;
+  private flaskManaHudEl!: HTMLElement;
 
   private readonly damageFloaters: FloatingDamageEntry[] = [];
   private heldState: ActiveHeldItem | null = null;
@@ -465,6 +520,7 @@ export class GameUiController {
   }
 
   private buildDom(): void {
+    document.documentElement.style.setProperty('--hud-stone-bg', `url("${stoneTileUrl}")`);
     this.root.innerHTML = `
       <!-- MAIN MENU -->
       <section id="screen-main-menu" class="menu-screen">
@@ -858,7 +914,7 @@ export class GameUiController {
           </button>
         </aside>
 
-        <!-- RIGHT MONUMENTAL POE 2 INVENTORY PANEL [I] (12x5 * 48px = 576px GRID) -->
+        <!-- RIGHT MONUMENTAL CARVED-STONE INVENTORY PANEL [I] (12x5 * 54px = 648px GRID + BOTTOM FLASKS) -->
         <aside id="poe-inventory" class="poe-inventory-drawer hidden">
           <div class="inv-header">
             <span class="inv-title">Инвентарь и Экипировка [I]</span>
@@ -878,6 +934,14 @@ export class GameUiController {
             <span>[Alt] — тиры роллов &bull; ПКМ — надеть / в станок</span>
           </div>
           <div id="poe-bag-grid" class="spatial-grid poe-bag-grid"></div>
+
+          <div class="inv-flask-belt-section">
+            <div class="bag-grid-label" style="margin-bottom: 7px;">
+              <span>Жижки на поясе ([1] / [2] в бою)</span>
+              <span>Перетащите жижку или нажмите ПКМ чтобы снять</span>
+            </div>
+            <div id="inv-flask-shelf" class="inv-flask-shelf"></div>
+          </div>
         </aside>
 
         <!-- DIAGNOSTICS OVERLAY [F3] -->
@@ -968,49 +1032,68 @@ export class GameUiController {
             </div>
         </section>
 
-        <!-- MONUMENTAL SPLIT CORNER HUD (POE 2 STYLE, SCALED UP) -->
+        <!-- PATH OF EXILE SPLIT-CORNER GOTHIC HUD (SCULPTED MARBLE CORNERS + CARVED STONE WINGS) -->
         <div class="poe-corner-left">
-          <div class="corner-orb-shell">
-            <div id="orb-hp-text" class="orb-value-tag">130 / 130</div>
+          <!-- UNIFIED SCULPTED CAESAR + GOTHIC HP ORB RING FRAME -->
+          <div class="poe-orb-sculpture left">
             <div id="orb-hp-el" class="vital-orb hp">
-              <div id="orb-hp-fill" class="vital-orb-fill"></div>
+              <div id="orb-hp-fill" class="vital-orb-fill">
+                <div class="vital-orb-wave"></div>
+              </div>
+              <div class="vital-orb-bubbles"></div>
               <div class="vital-orb-gloss"></div>
+              <div class="vital-orb-rim"></div>
+              <div id="orb-hp-text" class="orb-value-inside">130 / 130</div>
             </div>
+            <img
+              class="poe-sculpture-frame"
+              src="${poeCornerLeftUrl}"
+              alt=""
+              draggable="false"
+            />
           </div>
 
-          <div class="left-flask-console">
-            <div id="stamina-track" class="stamina-bar-track" title="Шкала Бега [Shift]">
-              <div id="stamina-fill" class="stamina-bar-fill"></div>
+          <!-- LEFT CARVED STONE & FORGED BRONZE WING CONSOLE (FLASKS + STAMINA + ENGRAVED MENU) -->
+          <div class="poe-wing-console left">
+            <div class="poe-wing-top-bar">
+              <div id="stamina-track" class="stamina-bar-track" title="Шкала Бега [Shift]">
+                <div id="stamina-fill" class="stamina-bar-fill"></div>
+              </div>
             </div>
 
-            <div class="flask-console-body">
-              <div class="flask-slots-pair">
-                <div class="poe-flask-slot" title="Фляга Жизни [1]">
+            <div class="poe-wing-body">
+              <div class="d2-flask-rack">
+                <div id="hud-flask-life" class="poe-flask-slot life-flask" title="Жижка Жизни [1]">
+                  <span class="flask-charges-pill">3/3</span>
+                  ${buildFlaskBottleSvg('life', 'hud_fl_life_clip')}
                   <span class="slot-bind">1</span>
-                  <div class="flask-glass life"></div>
                 </div>
-                <div class="poe-flask-slot" title="Фляга Маны [2]">
+                <div id="hud-flask-mana" class="poe-flask-slot mana-flask" title="Жижка Маны [2]">
+                  <span class="flask-charges-pill">3/3</span>
+                  ${buildFlaskBottleSvg('mana', 'hud_fl_mana_clip')}
                   <span class="slot-bind">2</span>
-                  <div class="flask-glass mana"></div>
                 </div>
               </div>
 
+              <div class="d2-bronze-divider"></div>
+
               <div class="console-aux-col">
                 <div class="console-sys-row">
-                  <button id="btn-corner-menu" class="sys-mini-btn" title="Меню [Esc]">☰<span class="mini-key">Esc</span></button>
-                  <button id="btn-corner-stats" class="sys-mini-btn" title="Характеристики [C]">👤<span class="mini-key">C</span></button>
-                  <button id="btn-corner-bag" class="sys-mini-btn" title="Инвентарь [I]">🎒<span class="mini-key">I</span></button>
+                  <button id="btn-corner-menu" class="sys-mini-btn" title="Меню [Esc]">${HUD_SVG.menu}<span class="mini-key">Esc</span></button>
+                  <button id="btn-corner-stats" class="sys-mini-btn" title="Характеристики [C]">${HUD_SVG.stats}<span class="mini-key">C</span></button>
+                  <button id="btn-corner-bag" class="sys-mini-btn" title="Инвентарь [I]">${HUD_SVG.bag}<span class="mini-key">I</span></button>
                 </div>
                 <div class="console-sys-row">
-                  <button id="btn-corner-passives" class="sys-mini-btn" title="Древо Пассивок [P]">🌿<span class="mini-key">P</span></button>
-                  <button id="btn-corner-active-tree" class="sys-mini-btn" title="Древо Активных Скиллов [K]">🔥<span class="mini-key">K</span></button>
-                  <button id="btn-corner-sockets" class="sys-mini-btn" title="Скиллы и Сокеты [G]">💎<span class="mini-key">G</span></button>
+                  <button id="btn-corner-passives" class="sys-mini-btn" title="Древо Пассивок [P]">${HUD_SVG.passives}<span class="mini-key">P</span></button>
+                  <button id="btn-corner-active-tree" class="sys-mini-btn" title="Древо Активных Скиллов [K]">${HUD_SVG.skills}<span class="mini-key">K</span></button>
+                  <button id="btn-corner-sockets" class="sys-mini-btn" title="Скиллы и Сокеты [G]">${HUD_SVG.sockets}<span class="mini-key">G</span></button>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
+        <!-- BOTTOM-CENTER LEVEL PLAQUE & FULL-SPAN RECESSED XP BAR (OPEN WORLD VIEW IN CENTER!) -->
         <div id="hud-level-plaque" class="poe-level-plaque">УР. 1 &bull; Безымянный Попаданец</div>
         <div class="poe-edge-xp" title="Шкала Опыта Персонажа">
           <div id="xp-bar-fill" class="xp-bar-fill"></div>
@@ -1018,7 +1101,8 @@ export class GameUiController {
         </div>
 
         <div class="poe-corner-right">
-          <div class="right-skill-console">
+          <!-- RIGHT CARVED STONE & FORGED BRONZE WING CONSOLE (SKILLS + QI + DODGE) -->
+          <div class="poe-wing-console right">
             <div class="hud-resource-bars-top">
               <div id="qi-spheres-hud" class="qi-spheres-hud-row hidden" title="Сферы Резонанса Ци"></div>
               <div id="dodge-pips" class="dodge-pips-clean" title="Заряды Переката [Space]"></div>
@@ -1026,7 +1110,7 @@ export class GameUiController {
 
             <div class="skill-rows-stack">
               <div class="skill-row">
-                <button id="btn-skill-inspect" class="poe-skill-slot utility-btn" title="Лаборатория Визуала [Tab]">⚙</button>
+                <button id="btn-skill-inspect" class="poe-skill-slot utility-btn" title="Лаборатория Визуала [Tab]">${HUD_SVG.gear}</button>
                 <div data-hud-slot="LMB" class="poe-skill-slot primary-lmb" title="Слот умения [ЛКМ]">
                   <span class="hud-slot-icon">✊</span>
                   <span class="slot-bind">ЛКМ</span>
@@ -1065,12 +1149,23 @@ export class GameUiController {
             </div>
           </div>
 
-          <div class="corner-orb-shell">
-            <div id="orb-mp-text" class="orb-value-tag">60 / 60</div>
+          <!-- UNIFIED SCULPTED DOTA 2 MARBLE PUDGE + GOTHIC MP ORB RING FRAME -->
+          <div class="poe-orb-sculpture right">
             <div class="vital-orb mp">
-              <div id="orb-mp-fill" class="vital-orb-fill"></div>
+              <div id="orb-mp-fill" class="vital-orb-fill">
+                <div class="vital-orb-wave"></div>
+              </div>
+              <div class="vital-orb-bubbles"></div>
               <div class="vital-orb-gloss"></div>
+              <div class="vital-orb-rim"></div>
+              <div id="orb-mp-text" class="orb-value-inside">60 / 60</div>
             </div>
+            <img
+              class="poe-sculpture-frame"
+              src="${poeCornerRightUrl}"
+              alt=""
+              draggable="false"
+            />
           </div>
         </div>
       </section>
@@ -1267,6 +1362,7 @@ export class GameUiController {
     this.inventoryDrawerEl = this.q('#poe-inventory');
     this.paperdollStageEl = this.q('#paperdoll-stage');
     this.bagGridEl = this.q('#poe-bag-grid');
+    this.invFlaskShelfEl = this.q('#inv-flask-shelf');
     this.tooltipEl = this.q('#poe-tooltip');
     this.heldGhostEl = this.q('#held-item-ghost');
     this.worldLabelsEl = this.q('#world-labels');
@@ -1316,6 +1412,8 @@ export class GameUiController {
     this.levelPlaqueEl = this.q('#hud-level-plaque');
     this.qiSpheresHudEl = this.q('#qi-spheres-hud');
     this.dodgePipsContainerEl = this.q('#dodge-pips');
+    this.flaskLifeHudEl = this.q('#hud-flask-life');
+    this.flaskManaHudEl = this.q('#hud-flask-mana');
 
     this.wireMainMenuAndCodex();
     this.wirePauseAndStory();
@@ -1585,6 +1683,34 @@ export class GameUiController {
     this.q('#btn-corner-active-tree').addEventListener('click', openActiveTree);
     this.q('#btn-hud-sockets').addEventListener('click', openSockets);
     this.q('#btn-corner-sockets').addEventListener('click', openSockets);
+
+    // Live interactive bottom HUD Flask ("Жижки") slots [1] & [2]
+    const wireHudFlask = (el: HTMLElement, slot: 'flaskLife' | 'flaskMana', keyLabel: string) => {
+      el.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        if (e.button !== 0) return;
+        const res = this.world.useFlask(slot);
+        this.callbacks.onUiSound(res.ok);
+      });
+      el.addEventListener('mouseenter', (e) => {
+        if (this.heldState) return;
+        const eq = this.world.inventory.getEquipped(slot);
+        if (eq) {
+          const hint = `Нажмите [${keyLabel}] или ЛКМ чтобы выпить • Настраивается в Инвентаре [I]`;
+          this.hoveredTooltipItem = { item: eq, hint, x: e.clientX, y: e.clientY };
+          this.renderTooltipContent(eq, hint, e.clientX, e.clientY);
+        }
+      });
+      el.addEventListener('mousemove', (e) => {
+        if (this.heldState || !this.hoveredTooltipItem) return;
+        this.hoveredTooltipItem.x = e.clientX;
+        this.hoveredTooltipItem.y = e.clientY;
+        this.positionTooltip(e.clientX, e.clientY);
+      });
+      el.addEventListener('mouseleave', () => this.hideTooltip());
+    };
+    wireHudFlask(this.flaskLifeHudEl, 'flaskLife', '1');
+    wireHudFlask(this.flaskManaHudEl, 'flaskMana', '2');
 
     // Hotbar slot click triggers bound skill (or opens [G] Sockets if unbound!)
     this.root.querySelectorAll<HTMLElement>('[data-hud-slot]').forEach((slotEl) => {
@@ -2928,8 +3054,8 @@ export class GameUiController {
   }
 
   private findEquipSlotAtPointer(clientX: number, clientY: number): HTMLElement | null {
-    if (this.paperdollStageEl.offsetParent === null) return null;
-    const slots = Array.from(this.paperdollStageEl.querySelectorAll<HTMLElement>('.eq-slot'));
+    if (this.inventoryDrawerEl.offsetParent === null) return null;
+    const slots = Array.from(this.inventoryDrawerEl.querySelectorAll<HTMLElement>('.eq-slot'));
     for (const s of slots) {
       const rect = s.getBoundingClientRect();
       if (
@@ -3211,6 +3337,9 @@ export class GameUiController {
     this.populateGridDom(this.bagGridEl, inv.bag, 'bag', heldId);
     this.populateGridDom(this.chestGridEl, this.world.chest.grid, 'chest', heldId);
 
+    // 2b. Bottom 2-Slot Flask ("Жижки") Shelf in Inventory [I]
+    this.renderInventoryFlaskShelf(heldId);
+
     // 3. Character Stats Window [C]
     this.renderCharacterSheetDom();
 
@@ -3220,6 +3349,108 @@ export class GameUiController {
     this.renderMirrorCardsDom();
     if (this.activeBuildWindow !== 'none') {
       this.renderBuildWindowsDom();
+    }
+  }
+
+  private renderInventoryFlaskShelf(heldId: string | null): void {
+    const inv = this.world.inventory;
+    const flaskHud = this.world.getFlaskHudState();
+    const specs: Array<{
+      slot: 'flaskLife' | 'flaskMana';
+      key: string;
+      emptyLabel: string;
+      kindCls: 'life' | 'mana';
+      hudState: typeof flaskHud.life;
+    }> = [
+      {
+        slot: 'flaskLife',
+        key: '1',
+        emptyLabel: 'Жижка Жизни [1]',
+        kindCls: 'life',
+        hudState: flaskHud.life,
+      },
+      {
+        slot: 'flaskMana',
+        key: '2',
+        emptyLabel: 'Жижка Маны [2]',
+        kindCls: 'mana',
+        hudState: flaskHud.mana,
+      },
+    ];
+
+    this.invFlaskShelfEl.innerHTML = '';
+    for (const sp of specs) {
+      const equipped = inv.getEquipped(sp.slot);
+      const isHeld = equipped && equipped.instanceId === heldId;
+      const slotEl = document.createElement('div');
+      slotEl.className = `eq-slot inv-flask-slot ${sp.kindCls}${equipped && !isHeld ? ' filled' : ''}`;
+      slotEl.dataset.slot = sp.slot;
+
+      const fillFrac =
+        sp.hudState.maxCharges > 0
+          ? clamp(sp.hudState.charges / sp.hudState.maxCharges, 0, 1)
+          : 0;
+      const liqH = +(52 * fillFrac).toFixed(1);
+      const liqY = +(71 - liqH).toFixed(1);
+
+      if (equipped && !isHeld) {
+        const spec = equipped.def.flask;
+        const recoveryLine = spec
+          ? `+${spec.recoverAmount} ${spec.kind === 'life' ? 'HP' : 'MP'} / ${spec.durationSec.toFixed(1)}с`
+          : '';
+        slotEl.innerHTML = `
+          <span class="inv-flask-bind">[${sp.key}]</span>
+          <div class="inv-flask-bottle-wrap">
+            ${buildFlaskBottleSvg(sp.kindCls, `inv_fl_${sp.kindCls}_clip`)}
+          </div>
+          <div class="inv-flask-meta">
+            <div class="inv-flask-name">${equipped.def.name}</div>
+            <div class="inv-flask-sub">${recoveryLine} &bull; Заряды: <strong>${sp.hudState.charges}/${sp.hudState.maxCharges}</strong></div>
+          </div>
+        `;
+        const svgLiq = slotEl.querySelector<SVGRectElement>('.flask-svg-liquid');
+        const svgMen = slotEl.querySelector<SVGRectElement>('.flask-svg-meniscus');
+        if (svgLiq) {
+          svgLiq.setAttribute('y', String(liqY));
+          svgLiq.setAttribute('height', String(liqH));
+        }
+        if (svgMen) {
+          svgMen.setAttribute('y', String(liqY));
+          svgMen.style.opacity = fillFrac > 0.02 ? '0.82' : '0';
+        }
+        this.attachTooltipHandlers(slotEl, equipped, `ЛКМ — переместить | ПКМ — снять | [${sp.key}] — выпить`);
+
+        slotEl.addEventListener('pointerdown', (e) => {
+          if (this.heldState) return;
+          if (e.button === 2 || (e.button === 0 && e.ctrlKey)) {
+            e.preventDefault();
+            const res = inv.unequipSlotToBag(sp.slot);
+            if (res.ok && res.audioMaterial) {
+              this.world.syncVitalsWithEquipment();
+              this.callbacks.onEquipAudio(res.audioMaterial, false);
+              this.hideTooltip();
+              this.renderInventoryChestAndStats(true);
+            }
+            return;
+          }
+          if (e.button === 0) {
+            e.preventDefault();
+            this.startPointerHold(equipped, { kind: 'equip', slot: sp.slot }, e);
+          }
+        });
+        slotEl.addEventListener('contextmenu', (e) => e.preventDefault());
+      } else {
+        slotEl.innerHTML = `
+          <span class="inv-flask-bind">[${sp.key}]</span>
+          <div class="inv-flask-bottle ${sp.kindCls} empty"></div>
+          <div class="inv-flask-meta">
+            <div class="inv-flask-empty-title">${sp.emptyLabel}</div>
+            <div class="inv-flask-sub">Пустой слот • перетащите жижку сюда</div>
+          </div>
+        `;
+      }
+
+      this.invFlaskShelfEl.appendChild(slotEl);
     }
   }
 
@@ -3653,6 +3884,10 @@ export class GameUiController {
       ? `<div class="tt-req">Базовый урон: <strong>${d.weapon.baseDamage}</strong> &bull; Крит: <strong>${d.weapon.baseCritChancePct}%</strong> &bull; Скор.: <strong>${d.weapon.baseAttackSpeed.toFixed(2)}</strong></div>`
       : '';
 
+    const flaskHeader = d.flask
+      ? `<div class="tt-defense-block"><div style="color:${d.flask.kind === 'life' ? '#fc8181' : '#76b5ff'};">Восстанавливает <strong>${d.flask.recoverAmount}</strong> ${d.flask.kind === 'life' ? 'Здоровья' : 'Маны'} за <strong>${d.flask.durationSec.toFixed(1)}с</strong></div><div>Заряды: <strong>${d.flask.maxCharges}</strong> (расход ${d.flask.chargeCost} за глоток)</div></div>`
+      : '';
+
     const affixesHtml = d.affixes
       .map((af) => {
         const kindLabel =
@@ -3671,6 +3906,7 @@ export class GameUiController {
       </div>
       <div class="tt-body">
         ${defHeaderHtml}
+        ${flaskHeader}
         <div class="tt-req">Требования: ${reqParts.join(' &bull; ')}</div>
         ${wpnHeader}
         ${affixesHtml}
@@ -3976,12 +4212,46 @@ export class GameUiController {
     const esTag = p.maxEnergyShield > 0 ? ` | ЭЩ ${Math.floor(p.energyShield)}` : '';
     this.hpReadoutEl.textContent = `${Math.floor(p.hp)} / ${p.maxHp}${esTag}`;
     this.hpOrbEl.classList.toggle('has-es', p.energyShield > 0.5);
+    this.hpOrbEl.classList.toggle('low-hp', hpPct > 0 && hpPct <= 30);
 
     this.mpOrbFillEl.style.height = `${mpPct}%`;
     this.mpReadoutEl.textContent = `${Math.floor(p.mana)} / ${p.maxMana}`;
     this.staminaFillEl.style.width = `${stamPct}%`;
     this.xpFillEl.style.width = `${Math.round(p.xpRatio * 100)}%`;
     this.levelPlaqueEl.innerHTML = `УР. ${sheet.level} &bull; ${appMeta.name}`;
+
+    // 1a. Live Interactive Flasks ("Жижки") [1] & [2] Sync!
+    const flaskHud = this.world.getFlaskHudState();
+    const syncFlaskHudEl = (el: HTMLElement, st: typeof flaskHud.life) => {
+      el.classList.toggle('empty', !st.equipped);
+      el.classList.toggle('depleted', st.equipped && st.charges <= 0);
+      el.classList.toggle('drinking', st.activeRatio > 0.01);
+      const svgLiq = el.querySelector<SVGRectElement>('.flask-svg-liquid');
+      const svgMen = el.querySelector<SVGRectElement>('.flask-svg-meniscus');
+      const pillEl = el.querySelector<HTMLElement>('.flask-charges-pill');
+      const frac =
+        st.equipped && st.maxCharges > 0 ? clamp(st.charges / st.maxCharges, 0, 1) : 0;
+      const liqH = +(52 * frac).toFixed(1);
+      const liqY = +(71 - liqH).toFixed(1);
+      if (svgLiq) {
+        svgLiq.setAttribute('y', String(liqY));
+        svgLiq.setAttribute('height', String(liqH));
+      }
+      if (svgMen) {
+        svgMen.setAttribute('y', String(liqY));
+        svgMen.style.opacity = frac > 0.02 ? '0.82' : '0';
+      }
+      if (pillEl) {
+        pillEl.textContent = st.equipped ? `${st.charges}/${st.maxCharges}` : '—';
+      }
+    };
+    syncFlaskHudEl(this.flaskLifeHudEl, flaskHud.life);
+    syncFlaskHudEl(this.flaskManaHudEl, flaskHud.mana);
+    const flaskSig = `${flaskHud.life.charges}/${flaskHud.life.maxCharges}|${flaskHud.mana.charges}/${flaskHud.mana.maxCharges}`;
+    if (this.inventoryOpen && flaskSig !== this.lastFlaskSig) {
+      this.lastFlaskSig = flaskSig;
+      this.renderInventoryFlaskShelf(this.heldState?.item.instanceId ?? null);
+    }
 
     // 1b. Qi Resonance Spheres Bar & Live PoE 2 Hotbar Slots!
     if (p.maxQiCharges > 0) {

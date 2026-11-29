@@ -305,6 +305,20 @@ class BezdariGameApplication {
           !this.stateMachine.isSettingsOpen() &&
           !this.ui.isCodexModalOpen()
         ) {
+          if (e.code === 'Digit1' && !e.repeat) {
+            e.preventDefault();
+            const res = this.world.useFlask('flaskLife');
+            if (res.ok) this.soundscape.playUiClick(true);
+            return;
+          }
+
+          if (e.code === 'Digit2' && !e.repeat) {
+            e.preventDefault();
+            const res = this.world.useFlask('flaskMana');
+            if (res.ok) this.soundscape.playUiClick(true);
+            return;
+          }
+
           if (e.code === 'KeyP' && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();

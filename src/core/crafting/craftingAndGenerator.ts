@@ -5,6 +5,7 @@ import {
   ArmorVisualId,
   ArmorVisualSlot,
   EquipmentSlotId,
+  FlaskSpec,
   ItemAffixDisplay,
   ItemAudioMaterial,
   ItemDefenseHeaderStats,
@@ -113,6 +114,7 @@ export interface CraftableItemMeta {
   armorTier?: 1 | 2 | 3 | 4 | 5;
   customFlavorText?: string;
   visualWeaponKind?: 'sword' | 'quarterstaff';
+  flask?: FlaskSpec;
   baseTypeLine: string;
   baseName: string;
   iconGlyph: string;
@@ -1070,6 +1072,28 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     gridHeight: 2,
     audioMaterial: 'cloth',
   },
+  {
+    id: 'flaskLife',
+    slot: 'flaskLife',
+    buttonLabel: '🧪 Жижка HP',
+    baseName: 'Жижка Жизни',
+    typeLine: 'Жижка Здоровья [1]',
+    iconGlyph: '🧪',
+    gridWidth: 1,
+    gridHeight: 2,
+    audioMaterial: 'jewelry',
+  },
+  {
+    id: 'flaskMana',
+    slot: 'flaskMana',
+    buttonLabel: '⚗ Жижка MP',
+    baseName: 'Жижка Маны',
+    typeLine: 'Жижка Маны [2]',
+    iconGlyph: '⚗',
+    gridWidth: 1,
+    gridHeight: 2,
+    audioMaterial: 'jewelry',
+  },
 ];
 
 const RARE_TITLE_A = [
@@ -1336,6 +1360,7 @@ export function buildDefinitionFromCraftMeta(
     reqDex: meta.reqDex,
     reqInt: meta.reqInt,
     weapon,
+    flask: meta.flask,
     defenseHeader,
     affixes: displayAffixes,
     applyBonuses: (b) => {
@@ -1370,6 +1395,8 @@ export function buildDefinitionFromCraftMeta(
         ring1: 'Потускневшее кольцо, хранящее отголосок древних чар.',
         ring2: 'Потускневшее кольцо, хранящее отголосок древних чар.',
         cosmeticCloak: 'Потёртый походный плащ, защищающий плечи от сырого ветра руин.',
+        flaskLife: 'Густая багровая жижка, быстро затягивающая раны в разгаре боя.',
+        flaskMana: 'Холодная лазурная настойка, возвращающая ясность ума и поток Ци.',
       };
       return slotFlavors[meta.baseSlot];
     })(),
@@ -1416,6 +1443,51 @@ export function generateProceduralItem(
     return {
       def: buildDefinitionFromCraftMeta(uniqueDefId, 'unique', cloakMeta, rng),
       craftMeta: cloakMeta,
+    };
+  }
+
+  if (slot === 'flaskLife' || slot === 'flaskMana') {
+    const isLife = slot === 'flaskLife';
+    const recoverAmount = isLife
+      ? Math.round(58 + ilvl * 5.5)
+      : Math.round(38 + ilvl * 3.2);
+    const maxCharges = ilvl >= 25 ? 4 : 3;
+    const durationSec = 2.5;
+    const flaskMeta: CraftableItemMeta = {
+      presetId: preset.id,
+      baseSlot: slot,
+      baseTypeLine: preset.typeLine,
+      baseName: isLife
+        ? ilvl >= 25
+          ? 'Крепкая Жижка Жизни'
+          : 'Мутная Жижка Жизни'
+        : ilvl >= 25
+          ? 'Чистая Жижка Маны'
+          : 'Холодная Жижка Маны',
+      iconGlyph: preset.iconGlyph,
+      gridWidth: 1,
+      gridHeight: 2,
+      audioMaterial: 'jewelry',
+      itemLevel: ilvl,
+      flask: {
+        kind: isLife ? 'life' : 'mana',
+        recoverAmount,
+        durationSec,
+        maxCharges,
+        chargeCost: 1,
+      },
+      implicitAffix: {
+        modGroup: isLife ? 'implicit_life_flask' : 'implicit_mana_flask',
+        label: `Восстанавливает ${recoverAmount} ${isLife ? 'Здоровья' : 'Маны'} за ${durationSec} сек. (${maxCharges} зар.)`,
+        rangeLabel: `${recoverAmount}`,
+        apply: () => {},
+      },
+      rolledAffixes: [],
+    };
+    const finalRarity: ItemRarity = rarity === 'unique' ? 'magic' : rarity;
+    return {
+      def: buildDefinitionFromCraftMeta(uniqueDefId, finalRarity, flaskMeta, rng),
+      craftMeta: flaskMeta,
     };
   }
 

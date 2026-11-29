@@ -292,6 +292,27 @@ export class InventorySystem {
 
   constructor() {
     this.initDefaultActiveSkills();
+    // Auto-equip starter Life & Mana Flasks («Жижки») into [1] & [2] slots!
+    this.equipStarterFlasks();
+  }
+
+  private equipStarterFlasks(): void {
+    const lifeDef = ITEM_DEFINITIONS['starter_life_flask'];
+    if (lifeDef && !this.equipped.has('flaskLife')) {
+      this.equipped.set('flaskLife', {
+        instanceId: `item_${this.nextIdCounter++}`,
+        defId: lifeDef.id,
+        def: lifeDef,
+      });
+    }
+    const manaDef = ITEM_DEFINITIONS['starter_mana_flask'];
+    if (manaDef && !this.equipped.has('flaskMana')) {
+      this.equipped.set('flaskMana', {
+        instanceId: `item_${this.nextIdCounter++}`,
+        defId: manaDef.id,
+        def: manaDef,
+      });
+    }
   }
 
   private initDefaultActiveSkills(): void {

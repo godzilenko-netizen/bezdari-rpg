@@ -417,6 +417,21 @@ export interface InterpolatedPlayerView {
   mainHandVisual: 'none' | 'sword' | 'quarterstaff';
 }
 
+export interface FlaskHudSlotState {
+  equipped: boolean;
+  name: string;
+  charges: number;
+  maxCharges: number;
+  recoverAmount: number;
+  durationSec: number;
+  activeRatio: number;
+}
+
+export interface FlaskHudState {
+  life: FlaskHudSlotState;
+  mana: FlaskHudSlotState;
+}
+
 export class PolygonWorld {
   public static readonly FIXED_DT = 1 / 60;
   public static readonly CHEST_INTERACT_RANGE = 3.45;
@@ -453,6 +468,16 @@ export class PolygonWorld {
   private lastFidgetWasScratch = false;
   private hitstopTimer = 0;
   private pendingStationApproach: InteractiveStationKind | null = null;
+
+  // Live Flask («Жижки») runtime state for slots [1] (flaskLife) and [2] (flaskMana)
+  private lifeFlaskCharges = 3;
+  private manaFlaskCharges = 3;
+  private lifeFlaskActiveTimer = 0;
+  private lifeFlaskDuration = 2.5;
+  private lifeFlaskRatePerSec = 0;
+  private manaFlaskActiveTimer = 0;
+  private manaFlaskDuration = 2.5;
+  private manaFlaskRatePerSec = 0;
 
   constructor(seed: number, private readonly logger: DiagnosticLogger) {
     this.seed = seed >>> 0;
@@ -1008,6 +1033,7 @@ export class PolygonWorld {
     this.player.isAttacking = false;
     this.player.activeFidget = 'none';
     this.pendingStationApproach = null;
+    this.refillAllFlasksToMax();
   }
 
   public getSkillCooldownRemaining(skillId: string): number {
@@ -1231,6 +1257,7 @@ export class PolygonWorld {
     p.strideBlend = 0;
     p.prevStrideBlend = 0;
     this.pendingStationApproach = null;
+    this.refillAllFlasksToMax();
 
     // Push nearby living goblins safely away from respawn point
     for (const e of this.enemies) {
@@ -1293,8 +1320,20 @@ export class PolygonWorld {
     if (p.qiCharges > p.maxQiCharges) p.qiCharges = p.maxQiCharges;
 
     if (!p.isDead) {
-      p.hp = clamp(p.hp + sheet.hpRegenPerSec * dt, 0, p.maxHp);
-      p.mana = clamp(p.mana + sheet.manaRegenPerSec * dt, 0, p.maxMana);
+      let extraHp = 0;
+      let extraMp = 0;
+      if (this.lifeFlaskActiveTimer > 0) {
+        const dtUsed = Math.min(dt, this.lifeFlaskActiveTimer);
+        extraHp = this.lifeFlaskRatePerSec * dtUsed;
+        this.lifeFlaskActiveTimer = Math.max(0, this.lifeFlaskActiveTimer - dt);
+      }
+      if (this.manaFlaskActiveTimer > 0) {
+        const dtUsed = Math.min(dt, this.manaFlaskActiveTimer);
+        extraMp = this.manaFlaskRatePerSec * dtUsed;
+        this.manaFlaskActiveTimer = Math.max(0, this.manaFlaskActiveTimer - dt);
+      }
+      p.hp = clamp(p.hp + sheet.hpRegenPerSec * dt + extraHp, 0, p.maxHp);
+      p.mana = clamp(p.mana + sheet.manaRegenPerSec * dt + extraMp, 0, p.maxMana);
       p.timeSinceLastHit += dt;
       if (p.maxEnergyShield > 0 && p.timeSinceLastHit >= sheet.esRechargeDelaySec) {
         p.energyShield = clamp(p.energyShield + sheet.esRechargePerSec * dt, 0, p.maxEnergyShield);
@@ -2210,6 +2249,7 @@ export class PolygonWorld {
         e.vx = kbDirX * (strike.isCrit ? 3.8 : 2.5);
         e.vz = kbDirZ * (strike.isCrit ? 3.8 : 2.5);
         p.xpRatio = (p.xpRatio + 0.12) % 1;
+        this.grantFlaskChargesOnKill(1);
       } else {
         e.aiState = 'hitstun';
         e.stateTimer = 0.2;
@@ -2309,6 +2349,7 @@ export class PolygonWorld {
                 e.deathImpactAngle = Math.atan2(e.x - p.position.x, e.z - p.position.z);
                 e.deathImpulse = 5.4;
                 p.xpRatio = (p.xpRatio + 0.12) % 1;
+                this.grantFlaskChargesOnKill(1);
               } else {
                 e.aiState = 'hitstun';
                 e.stateTimer = 0.22;
@@ -2416,6 +2457,86 @@ export class PolygonWorld {
         p.position.z *= scale;
       }
     }
+  }
+
+  public refillAllFlasksToMax(): void {
+    const lifeMax = this.inventory.getEquipped('flaskLife')?.def.flask?.maxCharges ?? 3;
+    const manaMax = this.inventory.getEquipped('flaskMana')?.def.flask?.maxCharges ?? 3;
+    this.lifeFlaskCharges = lifeMax;
+    this.manaFlaskCharges = manaMax;
+    this.lifeFlaskActiveTimer = 0;
+    this.manaFlaskActiveTimer = 0;
+  }
+
+  public grantFlaskChargesOnKill(amount = 1): void {
+    const lifeMax = this.inventory.getEquipped('flaskLife')?.def.flask?.maxCharges ?? 3;
+    const manaMax = this.inventory.getEquipped('flaskMana')?.def.flask?.maxCharges ?? 3;
+    this.lifeFlaskCharges = Math.min(lifeMax, this.lifeFlaskCharges + amount);
+    this.manaFlaskCharges = Math.min(manaMax, this.manaFlaskCharges + amount);
+  }
+
+  public useFlask(slot: 'flaskLife' | 'flaskMana'): { ok: boolean; kind: 'life' | 'mana' } {
+    const kind: 'life' | 'mana' = slot === 'flaskLife' ? 'life' : 'mana';
+    if (this.player.isDead) return { ok: false, kind };
+    const item = this.inventory.getEquipped(slot);
+    const spec = item?.def.flask;
+    if (!item || !spec) return { ok: false, kind };
+
+    if (slot === 'flaskLife') {
+      this.lifeFlaskCharges = Math.min(this.lifeFlaskCharges, spec.maxCharges);
+      if (this.lifeFlaskCharges < spec.chargeCost) return { ok: false, kind };
+      this.lifeFlaskCharges -= spec.chargeCost;
+      this.lifeFlaskDuration = Math.max(0.4, spec.durationSec);
+      this.lifeFlaskActiveTimer = this.lifeFlaskDuration;
+      this.lifeFlaskRatePerSec = spec.recoverAmount / this.lifeFlaskDuration;
+      return { ok: true, kind };
+    } else {
+      this.manaFlaskCharges = Math.min(this.manaFlaskCharges, spec.maxCharges);
+      if (this.manaFlaskCharges < spec.chargeCost) return { ok: false, kind };
+      this.manaFlaskCharges -= spec.chargeCost;
+      this.manaFlaskDuration = Math.max(0.4, spec.durationSec);
+      this.manaFlaskActiveTimer = this.manaFlaskDuration;
+      this.manaFlaskRatePerSec = spec.recoverAmount / this.manaFlaskDuration;
+      return { ok: true, kind };
+    }
+  }
+
+  public getFlaskHudState(): FlaskHudState {
+    const lifeItem = this.inventory.getEquipped('flaskLife');
+    const manaItem = this.inventory.getEquipped('flaskMana');
+    const lSpec = lifeItem?.def.flask;
+    const mSpec = manaItem?.def.flask;
+    const lMax = lSpec?.maxCharges ?? 3;
+    const mMax = mSpec?.maxCharges ?? 3;
+    this.lifeFlaskCharges = Math.min(this.lifeFlaskCharges, lMax);
+    this.manaFlaskCharges = Math.min(this.manaFlaskCharges, mMax);
+
+    return {
+      life: {
+        equipped: Boolean(lifeItem && lSpec),
+        name: lifeItem?.def.name ?? 'Пустой слот жижки [1]',
+        charges: lSpec ? this.lifeFlaskCharges : 0,
+        maxCharges: lMax,
+        recoverAmount: lSpec?.recoverAmount ?? 0,
+        durationSec: lSpec?.durationSec ?? 0,
+        activeRatio:
+          this.lifeFlaskDuration > 0
+            ? clamp(this.lifeFlaskActiveTimer / this.lifeFlaskDuration, 0, 1)
+            : 0,
+      },
+      mana: {
+        equipped: Boolean(manaItem && mSpec),
+        name: manaItem?.def.name ?? 'Пустой слот жижки [2]',
+        charges: mSpec ? this.manaFlaskCharges : 0,
+        maxCharges: mMax,
+        recoverAmount: mSpec?.recoverAmount ?? 0,
+        durationSec: mSpec?.durationSec ?? 0,
+        activeRatio:
+          this.manaFlaskDuration > 0
+            ? clamp(this.manaFlaskActiveTimer / this.manaFlaskDuration, 0, 1)
+            : 0,
+      },
+    };
   }
 
   public getInterpolatedPlayer(alpha: number): InterpolatedPlayerView {

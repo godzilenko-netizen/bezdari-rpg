@@ -19,7 +19,17 @@ export type EquipmentSlotId =
   | 'amulet'
   | 'ring1'
   | 'ring2'
-  | 'cosmeticCloak';
+  | 'cosmeticCloak'
+  | 'flaskLife'
+  | 'flaskMana';
+
+export interface FlaskSpec {
+  kind: 'life' | 'mana';
+  recoverAmount: number;
+  durationSec: number;
+  maxCharges: number;
+  chargeCost: number;
+}
 
 export type ItemRarity = 'normal' | 'magic' | 'rare' | 'unique';
 
@@ -452,6 +462,7 @@ export interface ItemDefinition {
   reqDex?: number;
   reqInt?: number;
   weapon?: WeaponBaseTemplate;
+  flask?: FlaskSpec;
   defenseHeader?: ItemDefenseHeaderStats;
   affixes: ItemAffixDisplay[];
   applyBonuses?: (b: EquipmentStatBonuses) => void;
@@ -922,6 +933,80 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       },
     ],
     flavorText: 'Даже в одних трусах человек в плаще выглядит так, будто у него есть план.',
+  },
+
+  starter_life_flask: {
+    id: 'starter_life_flask',
+    name: 'Мутная Жижка Жизни',
+    typeLine: 'Жижка Здоровья [1]',
+    slot: 'flaskLife',
+    rarity: 'magic',
+    itemLevel: 1,
+    gridWidth: 1,
+    gridHeight: 2,
+    audioMaterial: 'jewelry',
+    iconGlyph: '🧪',
+    flask: {
+      kind: 'life',
+      recoverAmount: 65,
+      durationSec: 2.5,
+      maxCharges: 3,
+      chargeCost: 1,
+    },
+    affixes: [
+      {
+        kind: 'implicit',
+        tier: 5,
+        modGroup: 'implicit_life_flask',
+        label: 'Восстанавливает 65 Здоровья за 2.5 сек. (3 заряда)',
+        rangeLabel: '55–75',
+      },
+      {
+        kind: 'suffix',
+        tier: 5,
+        modGroup: 'flask_charge_kill',
+        label: '+1 заряд при убийстве врага',
+        rangeLabel: '1 заряд',
+      },
+    ],
+    flavorText: 'Терпкий багровый отвар из лесных кореньев — горчит, но быстро ставит на ноги.',
+  },
+
+  starter_mana_flask: {
+    id: 'starter_mana_flask',
+    name: 'Холодная Жижка Маны',
+    typeLine: 'Жижка Маны [2]',
+    slot: 'flaskMana',
+    rarity: 'magic',
+    itemLevel: 1,
+    gridWidth: 1,
+    gridHeight: 2,
+    audioMaterial: 'jewelry',
+    iconGlyph: '⚗',
+    flask: {
+      kind: 'mana',
+      recoverAmount: 42,
+      durationSec: 2.5,
+      maxCharges: 3,
+      chargeCost: 1,
+    },
+    affixes: [
+      {
+        kind: 'implicit',
+        tier: 5,
+        modGroup: 'implicit_mana_flask',
+        label: 'Восстанавливает 42 Маны за 2.5 сек. (3 заряда)',
+        rangeLabel: '35–50',
+      },
+      {
+        kind: 'suffix',
+        tier: 5,
+        modGroup: 'flask_charge_kill',
+        label: '+1 заряд при убийстве врага',
+        rangeLabel: '1 заряд',
+      },
+    ],
+    flavorText: 'Ледяная лазурная настойка, проясняющая разум и питающая поток Ци.',
   },
 };
 
