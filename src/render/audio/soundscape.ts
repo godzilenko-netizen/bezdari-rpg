@@ -298,4 +298,28 @@ export class ProceduralSoundscape {
     osc.start(now);
     osc.stop(now + 0.09);
   }
+
+  public playSkillBurst(): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const v = this.settings.sfxVolume;
+
+    // Resonant Monk Qi / Elemental harmonic chord burst
+    [220, 330, 528].forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = idx === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.62, now + 0.28);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(v * 0.2, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.31);
+    });
+  }
 }

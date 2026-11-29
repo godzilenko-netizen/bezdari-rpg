@@ -490,6 +490,68 @@ export class SanctuaryEnvironment {
     }
   }
 
+  /**
+   * Spawns a dramatic 3D expanding Qi / Elemental shockwave ring + rising sparks for Active Skills!
+   */
+  public spawnSkillBurstEffect(
+    worldX: number,
+    worldZ: number,
+    radius: number,
+    colorHex: string
+  ): void {
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const ringMesh = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.55, radius * 0.72, 28),
+      ringMat
+    );
+    ringMesh.rotation.x = -Math.PI / 2;
+    ringMesh.position.set(worldX, 0.08, worldZ);
+    this.group.add(ringMesh);
+    this.particles.push({
+      mesh: ringMesh,
+      vx: 0,
+      vy: 0.12,
+      vz: 0,
+      gravity: 0,
+      age: 0,
+      maxAge: 0.42,
+    });
+
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const sparkMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+      });
+      const spark = new THREE.Mesh(this.puffGeo, sparkMat);
+      spark.position.set(
+        worldX + Math.cos(a) * radius * 0.45,
+        0.35,
+        worldZ + Math.sin(a) * radius * 0.45
+      );
+      spark.scale.setScalar(0.75);
+      this.group.add(spark);
+      this.particles.push({
+        mesh: spark,
+        vx: Math.cos(a) * radius * 1.4,
+        vy: 1.6 + Math.random() * 1.4,
+        vz: Math.sin(a) * radius * 1.4,
+        gravity: 3.5,
+        age: 0,
+        maxAge: 0.45,
+      });
+    }
+  }
+
   public spawnFootstepDust(pos: Vec2, facingAngle: number, stepIndex: number, heavy = false): void {
     const side = stepIndex % 2 === 0 ? 1 : -1;
     const rightX = Math.cos(facingAngle) * 0.14 * side;

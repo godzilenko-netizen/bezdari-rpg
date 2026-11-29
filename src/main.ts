@@ -1,6 +1,7 @@
 import { GameSettings } from './core/config/settings';
 import { globalLogger } from './core/logging/logger';
 import { Vec2, clamp } from './core/math/vec2';
+import { HotbarSlotId } from './core/skills/activeSkillsAndSockets';
 import { AppStateMachine } from './core/state/appStateMachine';
 import { InteractiveStationKind, PolygonWorld } from './core/world/polygonWorld';
 import { DesktopBridge } from './platform/desktopBridge';
@@ -34,7 +35,9 @@ class BezdariGameApplication {
   private readonly keysDown = new Set<string>();
   private pointerScreen = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 };
   private lmbHeld = false;
+  private rmbHeld = false;
   private lmbQueuedPulse = false;
+  private queuedSkillSlot: HotbarSlotId | undefined = undefined;
   private dodgeQueuedPulse = false;
 
   private simAccumulator = 0;
@@ -135,6 +138,14 @@ class BezdariGameApplication {
             this.playStationSound(closed, false);
           }
         },
+        onHotbarSkillClicked: (slot) => {
+          this.soundscape.unlockAndStart();
+          if (slot === 'LMB') {
+            this.lmbQueuedPulse = true;
+          } else {
+            this.queuedSkillSlot = slot;
+          }
+        },
       }
     );
 
@@ -152,7 +163,9 @@ class BezdariGameApplication {
   private clearAllInput(): void {
     this.keysDown.clear();
     this.lmbHeld = false;
+    this.rmbHeld = false;
     this.lmbQueuedPulse = false;
+    this.queuedSkillSlot = undefined;
     this.dodgeQueuedPulse = false;
     this.ui?.setAltInspectHeld(false);
   }
@@ -161,7 +174,7 @@ class BezdariGameApplication {
     if (!(target instanceof Element)) return false;
     return Boolean(
       target.closest(
-        '.poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .poe-level-plaque, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
+        '.poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .build-window-backdrop, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .poe-level-plaque, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
       )
     );
   }
@@ -179,6 +192,7 @@ class BezdariGameApplication {
 
       if (this.stateMachine.getState() !== 'TEST_POLYGON') return;
       if (this.stateMachine.isSettingsOpen() || this.ui.isCodexModalOpen()) return;
+      if (this.ui.isAnyBuildWindowOpen()) return;
       if (this.ui.hasActiveHeldItem()) return;
       if (this.isInteractiveUiEvent(e.target)) return;
 
@@ -194,6 +208,12 @@ class BezdariGameApplication {
 
         this.lmbHeld = true;
         this.lmbQueuedPulse = true;
+      } else if (e.button === 2) {
+        this.rmbHeld = true;
+        this.queuedSkillSlot = 'RMB';
+      } else if (e.button === 1) {
+        e.preventDefault();
+        this.queuedSkillSlot = 'MMB';
       }
     });
 
@@ -202,6 +222,8 @@ class BezdariGameApplication {
       (e) => {
         if (e.button === 0) {
           this.lmbHeld = false;
+        } else if (e.button === 2) {
+          this.rmbHeld = false;
         }
       },
       { capture: true }
@@ -209,6 +231,7 @@ class BezdariGameApplication {
 
     window.addEventListener('pointercancel', () => {
       this.lmbHeld = false;
+      this.rmbHeld = false;
     });
 
     window.addEventListener('contextmenu', (e) => {
@@ -242,6 +265,11 @@ class BezdariGameApplication {
             this.ui.cancelHeldItem();
             return;
           }
+          if (this.ui.isAnyBuildWindowOpen()) {
+            this.soundscape.playUiClick();
+            this.ui.openBuildWindow('none');
+            return;
+          }
           const activeStation = this.world.closeAllStations();
           if (activeStation) {
             this.playStationSound(activeStation, false);
@@ -263,6 +291,27 @@ class BezdariGameApplication {
           !this.stateMachine.isSettingsOpen() &&
           !this.ui.isCodexModalOpen()
         ) {
+          if (e.code === 'KeyP' && !e.repeat) {
+            e.preventDefault();
+            this.soundscape.playUiClick();
+            this.ui.toggleBuildWindow('passives');
+            return;
+          }
+
+          if (e.code === 'KeyK' && !e.repeat) {
+            e.preventDefault();
+            this.soundscape.playUiClick();
+            this.ui.toggleBuildWindow('active_tree');
+            return;
+          }
+
+          if (e.code === 'KeyG' && !e.repeat) {
+            e.preventDefault();
+            this.soundscape.playUiClick();
+            this.ui.toggleBuildWindow('sockets');
+            return;
+          }
+
           if (e.code === 'KeyI' && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();
@@ -283,7 +332,38 @@ class BezdariGameApplication {
             return;
           }
 
-          if ((e.code === 'KeyF' || e.code === 'KeyE') && !e.repeat) {
+          // Active combat skill hotkeys (Q, E when bound, R, T, V)
+          if (
+            !this.ui.isAnyBuildWindowOpen() &&
+            (e.code === 'KeyQ' ||
+              e.code === 'KeyR' ||
+              e.code === 'KeyT' ||
+              e.code === 'KeyV') &&
+            !e.repeat
+          ) {
+            e.preventDefault();
+            this.queuedSkillSlot = e.code as HotbarSlotId;
+            return;
+          }
+
+          if (e.code === 'KeyE' && !e.repeat) {
+            e.preventDefault();
+            if (!this.ui.isAnyBuildWindowOpen() && this.world.inventory.getHotbarBindings().KeyE) {
+              this.queuedSkillSlot = 'KeyE';
+              return;
+            }
+            const nearest = this.world.requestInteractNearestStation();
+            if (nearest.result === 'opened') {
+              this.playStationSound(nearest.kind, true);
+              this.ui.onWorldStationOpened(nearest.kind);
+            } else if (nearest.result === 'closed') {
+              this.playStationSound(nearest.kind, false);
+              this.ui.syncVisibility();
+            }
+            return;
+          }
+
+          if (e.code === 'KeyF' && !e.repeat) {
             e.preventDefault();
             const nearest = this.world.requestInteractNearestStation();
             if (nearest.result === 'opened') {
@@ -364,7 +444,7 @@ class BezdariGameApplication {
         if (
           e.target instanceof Element &&
           e.target.closest(
-            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .debug-overlay, .gothic-panel, .codex-modal-panel'
+            '.inspector-drawer, .poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .build-window-backdrop, .debug-overlay, .gothic-panel, .codex-modal-panel'
           )
         ) {
           return;
@@ -421,6 +501,7 @@ class BezdariGameApplication {
 
       let safetySteps = 0;
       while (this.simAccumulator >= fixedDt && safetySteps < 6) {
+        const slotReq = this.queuedSkillSlot ?? (this.rmbHeld ? 'RMB' : undefined);
         const stepOut = this.world.step(
           {
             moveRight: axes.right,
@@ -429,12 +510,14 @@ class BezdariGameApplication {
             cameraAzimuthRad: azimuthRad,
             aimWorldPoint: aimWorld,
             attackRequested: this.lmbHeld || this.lmbQueuedPulse,
+            requestedSkillSlot: slotReq,
             dodgeRequested: this.dodgeQueuedPulse,
           },
           fixedDt
         );
 
         this.lmbQueuedPulse = false;
+        this.queuedSkillSlot = undefined;
         this.dodgeQueuedPulse = false;
 
         if (stepOut.stationOpened) {
@@ -456,6 +539,15 @@ class BezdariGameApplication {
         }
         if (stepOut.swingTriggered) {
           this.soundscape.playSwingWhoosh(stepOut.swingIsUnarmed);
+        }
+        for (const burst of stepOut.skillBursts) {
+          this.soundscape.playSkillBurst();
+          this.renderer.environment.spawnSkillBurstEffect(
+            burst.x,
+            burst.z,
+            burst.radius,
+            burst.colorHex
+          );
         }
         for (const hit of stepOut.hits) {
           this.soundscape.playDummyImpact(hit.isCrit, hit.isUnarmed);

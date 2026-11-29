@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import { SeededRandom } from '../../core/math/random';
 import { clamp } from '../../core/math/vec2';
 import { LEVA_FACE_PIXEL_SIZE, decodeLevaFacePixels } from './levaFacePixelData';
+import {
+  LEVA_SHREK_SHORTS_H,
+  LEVA_SHREK_SHORTS_W,
+  decodeLevaShrekShortsPixels,
+} from './levaShrekShortsPixelData';
 
 export interface PixelMaterialSet {
   stoneFloor: THREE.MeshStandardMaterial;
@@ -287,20 +292,22 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     0xc0c
   );
 
-  // Dark charcoal monk sweat-shorts weave for Leva Jr's unarmored base look
-  const monkShortsMaps = registerMaps(
-    16,
-    2,
-    1,
-    (x, y, rng) => {
-      const waistband = y <= 2;
-      const weave = (x + y) % 2 === 0 ? 3 : -3;
-      const n = rng.range(-4, 4);
-      if (waistband) return { r: 18 + n, g: 19 + n, b: 24 + n, h: 200 };
-      return { r: 30 + weave + n, g: 31 + weave + n, b: 37 + weave + n, h: 145 + weave * 4 };
-    },
-    0xe0e
+  // Iconic 96x48 NearestFilter Shrek boxer-shorts wrap texture for Leva Jr!
+  const shrekShortsPixels = decodeLevaShrekShortsPixels();
+  const shrekShortsTex = new THREE.DataTexture(
+    shrekShortsPixels,
+    LEVA_SHREK_SHORTS_W,
+    LEVA_SHREK_SHORTS_H,
+    THREE.RGBAFormat
   );
+  shrekShortsTex.magFilter = THREE.NearestFilter;
+  shrekShortsTex.minFilter = THREE.NearestFilter;
+  shrekShortsTex.generateMipmaps = false;
+  shrekShortsTex.wrapS = THREE.RepeatWrapping;
+  shrekShortsTex.wrapT = THREE.ClampToEdgeWrapping;
+  shrekShortsTex.colorSpace = THREE.SRGBColorSpace;
+  shrekShortsTex.needsUpdate = true;
+  texturesToDispose.push(shrekShortsTex);
 
   // Bleached sandy-blonde vertical hair strands with subtle dark root gradient for Leva Jr
   const blondeHairMaps = registerMaps(
@@ -509,12 +516,10 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
     ),
     monkDarkShorts: trackMat(
       new THREE.MeshStandardMaterial({
-        map: monkShortsMaps.albedo,
-        bumpMap: monkShortsMaps.bump,
-        bumpScale: 0.07,
-        roughness: 0.9,
-        metalness: 0.02,
-        flatShading: true,
+        map: shrekShortsTex,
+        roughness: 0.85,
+        metalness: 0.01,
+        flatShading: false,
       })
     ),
     strawBurlap: trackMat(

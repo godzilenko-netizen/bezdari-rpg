@@ -22,14 +22,14 @@ import {
   screenInputToIsoWorld,
   wrapAngle,
 } from '../math/vec2';
+import {
+  ActiveSkillEffectPattern,
+  ComputedActiveSkillStats,
+  HotbarSlotId,
+} from '../skills/activeSkillsAndSockets';
 
 export type IdleFidgetKind = 'none' | 'scratch_butt' | 'inspect_hand';
 
-/**
- * Playable Character Appearances / Archetypes at the Mirror of Incarnations:
- * - 'wanderer': Default Wanderer ("Безымянный Попаданец", height 100%)
- * - 'leva_junior': First Discord Server Class — "Лёва младший" (Монах, height ~90%, bleached curtain hair & pixel face)
- */
 export type CharacterAppearanceId = 'wanderer' | 'leva_junior';
 
 export interface CharacterAppearanceMeta {
@@ -37,6 +37,7 @@ export interface CharacterAppearanceMeta {
   name: string;
   classTitle: string;
   heightPctLabel: string;
+  baseAttrsLabel: string;
   summary: string;
 }
 
@@ -46,16 +47,18 @@ export const CHARACTER_APPEARANCES: Record<CharacterAppearanceId, CharacterAppea
     name: 'Безымянный Попаданец',
     classTitle: 'Странник Безднарей',
     heightPctLabel: '100% (Базовый рост)',
+    baseAttrsLabel: '10 STR / 10 DEX / 10 INT',
     summary:
-      'Классическая базовая кукла тестового полигона со стандартными пропорциями плеч и торса.',
+      'Классическая базовая кукла тестового полигона с равномерным распределением 30 стартовых характеристик.',
   },
   leva_junior: {
     id: 'leva_junior',
     name: 'Лёва младший',
     classTitle: 'Монах (Первый класс)',
     heightPctLabel: '90% (Компактный и юркий)',
+    baseAttrsLabel: '6 STR / 14 DEX / 10 INT',
     summary:
-      'Первый именной герой Discord-сервера: сухощавая антропометрия монаха, рост ниже базового, многослойная осветлённая причёска с тёмными корнями и аутентичный пиксельный портрет.',
+      'Первый именной класс сервера: стартовый профиль Монаха (6/14/10), Пустая Ладонь, Сферы Резонанса Ци, осветлённая причёска, пиксельное лицо и фирменные шорты со Шреками.',
   },
 };
 
@@ -181,8 +184,16 @@ export interface CombatHitFeedback {
   colorHex: string;
 }
 
+export interface SkillBurstVisualEvent {
+  x: number;
+  z: number;
+  radius: number;
+  colorHex: string;
+}
+
 export interface WorldStepFeedback {
   hits: CombatHitFeedback[];
+  skillBursts: SkillBurstVisualEvent[];
   swingTriggered: boolean;
   swingIsUnarmed: boolean;
   dodgeTriggered: boolean;
@@ -198,6 +209,7 @@ export interface PlayerInputCommand {
   cameraAzimuthRad: number;
   aimWorldPoint?: Vec2;
   attackRequested?: boolean;
+  requestedSkillSlot?: HotbarSlotId;
   dodgeRequested?: boolean;
 }
 
@@ -220,10 +232,16 @@ export interface PlayerSimState {
   timeSinceLastHit: number;
   evasionEntropy: number;
 
+  // Monk Qi Resonance Spheres & Wind Step Buff
+  qiCharges: number;
+  maxQiCharges: number;
+  qiDurationRemaining: number;
+  windStepRemainingSec: number;
+
   level: number;
   xpRatio: number;
 
-  // Sprint (Section 5)
+  // Sprint
   stamina: number;
   maxStamina: number;
   staminaRegenDelay: number;
@@ -252,15 +270,19 @@ export interface PlayerSimState {
   dodgeDir: Vec2;
   postDodgeDelay: number;
 
-  // Attack (Hit Frame at 40% -> Recovery from 40%..100% where Dodge Cancel is allowed!)
+  // Universal 3-Hit Combo & Active Skill Execution
   isAttacking: boolean;
   attackElapsed: number;
   attackDuration: number;
   attackImpactApplied: boolean;
-  comboIndex: 0 | 1;
+  comboIndex: 0 | 1 | 2;
   comboResetTimer: number;
   attackCooldown: number;
   lastSwingUnarmed: boolean;
+  activeExecutingSkillId: string | null;
+  activeSkillPattern: ActiveSkillEffectPattern;
+  skillDashVel: Vec2;
+  skillCooldowns: Record<string, number>;
 }
 
 export interface InterpolatedPlayerView {
@@ -278,6 +300,9 @@ export interface InterpolatedPlayerView {
   maxStamina: number;
   isSprinting: boolean;
 
+  qiCharges: number;
+  maxQiCharges: number;
+
   activeFidget: IdleFidgetKind;
   fidgetProgress: number;
 
@@ -289,8 +314,9 @@ export interface InterpolatedPlayerView {
 
   isAttacking: boolean;
   attackProgress: number;
-  comboIndex: 0 | 1;
+  comboIndex: 0 | 1 | 2;
   isUnarmedSwing: boolean;
+  activeSkillPattern: ActiveSkillEffectPattern;
 
   hasHelm: boolean;
   hasChest: boolean;
@@ -299,7 +325,7 @@ export interface InterpolatedPlayerView {
   hasCloak: boolean;
   hasBeltLantern: boolean;
   hasShield: boolean;
-  mainHandDefId: string | null;
+  mainHandVisual: 'none' | 'sword' | 'quarterstaff';
 }
 
 export class PolygonWorld {
@@ -316,9 +342,7 @@ export class PolygonWorld {
   public readonly dodgeProfile: DodgeProfile = { ...STARTER_DODGE_PROFILE };
   public readonly sprintProfile: SprintStaminaProfile = { ...MANUAL_SPRINT_PROFILE };
 
-  // Empty 8x6 storage chest (starter items removed per owner's request!)
   public readonly chest: SupplyChestState;
-  // 3 New Interactive Sanctuary Stations:
   public readonly craftingTable: WorldStationNode;
   public readonly itemGenerator: WorldStationNode;
   public readonly appearanceMirror: WorldStationNode;
@@ -338,7 +362,6 @@ export class PolygonWorld {
     this.fidgetRng = new SeededRandom(this.seed ^ 0x51f2a);
     this.combatRng = new SeededRandom(this.seed ^ 0x99b31);
 
-    // Chest starts completely EMPTY (0 items) — items are forged via the Generator beside the Crafting Table!
     const chestGrid = new SpatialItemGrid(
       InventorySystem.CHEST_COLS,
       InventorySystem.CHEST_ROWS
@@ -405,6 +428,11 @@ export class PolygonWorld {
       timeSinceLastHit: 10,
       evasionEntropy: Math.floor(this.combatRng.range(0, 100)),
 
+      qiCharges: 0,
+      maxQiCharges: initialSheet.skillMods.maxQiCharges,
+      qiDurationRemaining: 0,
+      windStepRemainingSec: 0,
+
       level: initialSheet.level,
       xpRatio: 0.34,
 
@@ -441,6 +469,10 @@ export class PolygonWorld {
       comboResetTimer: 0,
       attackCooldown: 0,
       lastSwingUnarmed: true,
+      activeExecutingSkillId: null,
+      activeSkillPattern: 'basic_combo',
+      skillDashVel: { x: 0, z: 0 },
+      skillCooldowns: {},
     };
 
     this.generateSanctuaryLayout();
@@ -453,7 +485,10 @@ export class PolygonWorld {
   public setAppearance(next: CharacterAppearanceId): void {
     if (this.player.appearanceId === next) return;
     this.player.appearanceId = next;
-    this.inventory.bumpVersion();
+    this.inventory.setActiveClassId(next);
+    this.player.qiCharges = 0;
+    this.player.qiDurationRemaining = 0;
+    this.syncVitalsWithEquipment();
     this.logger.info('World', 'APPEARANCE_CHANGED', `Character switched to ${next}`, { next });
   }
 
@@ -470,7 +505,6 @@ export class PolygonWorld {
     this.props.length = 0;
     this.dummies.length = 0;
 
-    // Colliders for Chest + Crafting Table + Item Generator + Appearance Mirror
     this.colliders.push(
       {
         kind: 'box',
@@ -517,8 +551,8 @@ export class PolygonWorld {
         z: d.z,
         rotationY: d.rot,
         radius: 0.44,
-        hp: 300,
-        maxHp: 300,
+        hp: 500,
+        maxHp: 500,
         hitWobble: 0,
         hitAngle: 0,
         wobblePhase: 0,
@@ -653,7 +687,7 @@ export class PolygonWorld {
       );
     }
 
-    this.logger.recordGameEvent('WORLD_GENERATED', 'Sanctuary generated with Crafting, Generator & Mirror', {
+    this.logger.recordGameEvent('WORLD_GENERATED', 'Sanctuary generated', {
       seed: this.seed,
       chestItems: this.chest.grid.getPlacements().length,
     });
@@ -672,14 +706,23 @@ export class PolygonWorld {
     this.colliders.push({ kind: 'circle', id: `${id}_col`, x, z, radius: colliderRadius });
   }
 
+  public computeLiveSheet(): ComputedManualSheet {
+    return this.inventory.computeManualSheet({
+      activeQiCharges: this.player.qiCharges,
+      windStepActive: this.player.windStepRemainingSec > 0,
+    });
+  }
+
   public syncVitalsWithEquipment(): void {
-    const sheet = this.inventory.computeManualSheet();
+    const sheet = this.computeLiveSheet();
     const hpPct = this.player.maxHp > 0 ? this.player.hp / this.player.maxHp : 1;
     const mpPct = this.player.maxMana > 0 ? this.player.mana / this.player.maxMana : 1;
     this.player.level = sheet.level;
     this.player.maxHp = sheet.maxHp;
     this.player.maxMana = sheet.maxMana;
     this.player.maxEnergyShield = sheet.maxEnergyShield;
+    this.player.maxQiCharges = sheet.skillMods.maxQiCharges;
+    this.player.qiCharges = clamp(this.player.qiCharges, 0, this.player.maxQiCharges);
     this.player.hp = clamp(this.player.hp > 0 ? sheet.maxHp * hpPct : sheet.maxHp, 1, sheet.maxHp);
     this.player.mana = clamp(sheet.maxMana * mpPct, 0, sheet.maxMana);
     this.player.energyShield = clamp(sheet.maxEnergyShield, 0, sheet.maxEnergyShield);
@@ -752,9 +795,6 @@ export class PolygonWorld {
     return 'approaching';
   }
 
-  /**
-   * Finds the nearest Sanctuary interactive station within interact/approach range when pressing [F].
-   */
   public requestInteractNearestStation(): {
     kind: InteractiveStationKind;
     result: 'opened' | 'closed' | 'approaching';
@@ -793,7 +833,6 @@ export class PolygonWorld {
     return null;
   }
 
-  // Backward-compatible chest helpers used by existing unit tests & UI
   public requestInteractChest(): 'opened' | 'closed' | 'approaching' {
     return this.requestInteractStation('chest');
   }
@@ -843,10 +882,15 @@ export class PolygonWorld {
     this.pendingStationApproach = null;
   }
 
+  public getSkillCooldownRemaining(skillId: string): number {
+    return Math.max(0, this.player.skillCooldowns[skillId] ?? 0);
+  }
+
   public step(input: PlayerInputCommand, dt = PolygonWorld.FIXED_DT): WorldStepFeedback {
     this.tickCounter++;
     const feedback: WorldStepFeedback = {
       hits: [],
+      skillBursts: [],
       swingTriggered: false,
       swingIsUnarmed: false,
       dodgeTriggered: false,
@@ -856,11 +900,30 @@ export class PolygonWorld {
     };
 
     const p = this.player;
-    const sheet = this.inventory.computeManualSheet();
+
+    // Tick Qi sphere expiration, Wind Step haste & Active Skill cooldowns
+    if (p.qiDurationRemaining > 0) {
+      p.qiDurationRemaining = Math.max(0, p.qiDurationRemaining - dt);
+      if (p.qiDurationRemaining === 0) {
+        p.qiCharges = 0;
+      }
+    }
+    if (p.windStepRemainingSec > 0) {
+      p.windStepRemainingSec = Math.max(0, p.windStepRemainingSec - dt);
+    }
+    for (const k of Object.keys(p.skillCooldowns)) {
+      if (p.skillCooldowns[k]! > 0) {
+        p.skillCooldowns[k] = Math.max(0, p.skillCooldowns[k]! - dt);
+      }
+    }
+
+    const sheet = this.computeLiveSheet();
     p.level = sheet.level;
     p.maxHp = sheet.maxHp;
     p.maxMana = sheet.maxMana;
     p.maxEnergyShield = sheet.maxEnergyShield;
+    p.maxQiCharges = sheet.skillMods.maxQiCharges;
+    if (p.qiCharges > p.maxQiCharges) p.qiCharges = p.maxQiCharges;
 
     p.hp = clamp(p.hp + sheet.hpRegenPerSec * dt, 0, p.maxHp);
     p.mana = clamp(p.mana + sheet.manaRegenPerSec * dt, 0, p.maxMana);
@@ -926,8 +989,9 @@ export class PolygonWorld {
       input.cameraAzimuthRad
     );
     const manualMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
+    const anySkillRequest = Boolean(input.attackRequested || input.requestedSkillSlot);
 
-    if (manualMoveInput || input.dodgeRequested || input.attackRequested) {
+    if (manualMoveInput || input.dodgeRequested || anySkillRequest) {
       this.pendingStationApproach = null;
     }
 
@@ -949,7 +1013,7 @@ export class PolygonWorld {
 
     const hasMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
 
-    // 1. DODGE ROLL TRIGGER (Cancel Window allowed strictly in Recovery >= 40%)
+    // 1. DODGE ROLL TRIGGER (Cancel Window strictly in Recovery >= 40%)
     const canCancelCurrentAttack = !p.isAttacking || p.attackImpactApplied;
     if (
       input.dodgeRequested &&
@@ -965,6 +1029,16 @@ export class PolygonWorld {
       p.isSprinting = false;
       p.activeFidget = 'none';
       p.idleStillSeconds = 0;
+      p.windStepRemainingSec = 1.2;
+
+      // Monk Keystone "Танец Тростника" (reed_dance): restore % of max ES immediately on Dodge!
+      if (sheet.skillMods.esRestoreOnDodgePct > 0 && p.maxEnergyShield > 0) {
+        p.energyShield = clamp(
+          p.energyShield + (p.maxEnergyShield * sheet.skillMods.esRestoreOnDodgePct) / 100,
+          0,
+          p.maxEnergyShield
+        );
+      }
 
       if (hasMoveInput) {
         p.dodgeDir = wishDir;
@@ -1010,34 +1084,40 @@ export class PolygonWorld {
       return feedback;
     }
 
-    // 3. MELEE / FIST ATTACK TRIGGER
-    if (input.attackRequested && !p.isAttacking && p.attackCooldown <= 0) {
-      p.isAttacking = true;
-      p.attackElapsed = 0;
-      p.attackDuration = 1 / sheet.attackSpeed;
-      p.attackImpactApplied = false;
-      p.lastSwingUnarmed = sheet.weapon.isUnarmed;
-      p.activeFidget = 'none';
-      p.idleStillSeconds = 0;
+    // 3. ACTIVE SKILL / UNIVERSAL 3-HIT LMB TRIGGER
+    const requestedSlot: HotbarSlotId | null =
+      input.requestedSkillSlot ?? (input.attackRequested ? 'LMB' : null);
 
-      if (input.aimWorldPoint) {
-        const dx = input.aimWorldPoint.x - p.position.x;
-        const dz = input.aimWorldPoint.z - p.position.z;
-        if (Math.hypot(dx, dz) > 0.08) {
-          p.facingAngle = Math.atan2(dx, dz);
+    if (requestedSlot && !p.isAttacking && p.attackCooldown <= 0) {
+      const bindings = this.inventory.getHotbarBindings();
+      const boundSkillId = bindings[requestedSlot];
+      const compSkill = boundSkillId ? this.inventory.getComputedActiveSkill(boundSkillId) : null;
+
+      // Fallback to basic LMB strike if LMB is unbound
+      if (compSkill) {
+        const cdRem = this.getSkillCooldownRemaining(compSkill.def.id);
+        if (cdRem <= 0 && p.mana >= compSkill.finalManaCost) {
+          p.mana = Math.max(0, p.mana - compSkill.finalManaCost);
+          if (compSkill.finalCooldownSec > 0) {
+            p.skillCooldowns[compSkill.def.id] = compSkill.finalCooldownSec;
+          }
+          this.beginSkillSwing(p, sheet, compSkill, input.aimWorldPoint);
+          feedback.swingTriggered = true;
+          feedback.swingIsUnarmed = sheet.weapon.isUnarmed;
         }
+      } else if (requestedSlot === 'LMB') {
+        this.beginSkillSwing(p, sheet, null, input.aimWorldPoint);
+        feedback.swingTriggered = true;
+        feedback.swingIsUnarmed = sheet.weapon.isUnarmed;
       }
-
-      feedback.swingTriggered = true;
-      feedback.swingIsUnarmed = sheet.weapon.isUnarmed;
     }
 
-    // 4. UPDATE ACTIVE SWING
+    // 4. UPDATE ACTIVE SWING / SKILL EXECUTION
     if (p.isAttacking) {
       p.attackElapsed += dt;
       const swingT = clamp(p.attackElapsed / p.attackDuration, 0, 1);
 
-      if (input.aimWorldPoint && swingT < 0.35) {
+      if (input.aimWorldPoint && swingT < 0.35 && p.activeSkillPattern !== 'dash_palm') {
         const dx = input.aimWorldPoint.x - p.position.x;
         const dz = input.aimWorldPoint.z - p.position.z;
         if (Math.hypot(dx, dz) > 0.08) {
@@ -1047,20 +1127,20 @@ export class PolygonWorld {
 
       if (!p.attackImpactApplied && swingT >= PolygonWorld.ATTACK_HIT_FRAME_RATIO) {
         p.attackImpactApplied = true;
-        const hits = this.evaluateMeleeStrike(sheet);
-        if (hits.length > 0) {
-          feedback.hits.push(...hits);
-          this.hitstopTimer = sheet.weapon.isUnarmed ? 0.022 : 0.036;
-          p.xpRatio = (p.xpRatio + 0.035 * hits.length) % 1;
-          p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
-        }
+        const activeComp = p.activeExecutingSkillId
+          ? this.inventory.getComputedActiveSkill(p.activeExecutingSkillId)
+          : null;
+        this.executeStrikeImpact(sheet, activeComp, feedback);
       }
 
       if (p.attackElapsed >= p.attackDuration) {
         p.isAttacking = false;
-        p.comboIndex = p.comboIndex === 0 ? 1 : 0;
-        p.comboResetTimer = 0.85;
-        p.attackCooldown = 0.05;
+        p.skillDashVel = { x: 0, z: 0 };
+        if (p.activeSkillPattern === 'basic_combo') {
+          p.comboIndex = ((p.comboIndex + 1) % 3) as 0 | 1 | 2;
+          p.comboResetTimer = 1.05;
+        }
+        p.attackCooldown = 0.04;
       }
     }
 
@@ -1091,12 +1171,16 @@ export class PolygonWorld {
     let targetVx = wishDir.x * maxSpeed;
     let targetVz = wishDir.z * maxSpeed;
 
-    if (p.isAttacking && !hasMoveInput && p.attackElapsed < p.attackDuration * 0.32) {
-      targetVx = Math.sin(p.facingAngle) * 2.1;
-      targetVz = Math.cos(p.facingAngle) * 2.1;
+    if (p.isAttacking && p.activeSkillPattern === 'dash_palm' && p.attackElapsed < p.attackDuration * 0.52) {
+      targetVx = p.skillDashVel.x;
+      targetVz = p.skillDashVel.z;
+    } else if (p.isAttacking && !hasMoveInput && p.attackElapsed < p.attackDuration * 0.34) {
+      // Crisp micro-step forward into every universal 3-hit LMB strike!
+      targetVx = Math.sin(p.facingAngle) * 2.35;
+      targetVz = Math.cos(p.facingAngle) * 2.35;
     }
 
-    const responseLambda = hasMoveInput ? 16.0 : 19.0;
+    const responseLambda = hasMoveInput || p.isAttacking ? 17.5 : 19.0;
     p.velocity.x = damp(p.velocity.x, targetVx, responseLambda, dt);
     p.velocity.z = damp(p.velocity.z, targetVz, responseLambda, dt);
 
@@ -1124,7 +1208,6 @@ export class PolygonWorld {
 
     if (actualSpeed > 0.12) {
       const prevHalfSteps = Math.floor(p.gaitPhase / Math.PI);
-      // Shorter character (Leva Jr) has slightly brisker footstep cadence so feet never slide!
       const cadence = p.appearanceId === 'leva_junior' ? 4.22 : 3.85;
       p.gaitPhase += actualSpeed * cadence * dt;
       const nextHalfSteps = Math.floor(p.gaitPhase / Math.PI);
@@ -1163,6 +1246,203 @@ export class PolygonWorld {
     return feedback;
   }
 
+  private beginSkillSwing(
+    p: PlayerSimState,
+    sheet: ComputedManualSheet,
+    compSkill: ComputedActiveSkillStats | null,
+    aimWorldPoint?: Vec2
+  ): void {
+    p.isAttacking = true;
+    p.attackElapsed = 0;
+    const speedMult = compSkill ? compSkill.speedMultiplier : 1.0;
+    p.attackDuration = clamp(1 / (sheet.attackSpeed * speedMult), 0.22, 1.15);
+    p.attackImpactApplied = false;
+    p.lastSwingUnarmed = sheet.weapon.isUnarmed;
+    p.activeExecutingSkillId = compSkill?.def.id ?? null;
+    p.activeSkillPattern = compSkill?.def.pattern ?? 'basic_combo';
+    p.activeFidget = 'none';
+    p.idleStillSeconds = 0;
+
+    if (aimWorldPoint) {
+      const dx = aimWorldPoint.x - p.position.x;
+      const dz = aimWorldPoint.z - p.position.z;
+      if (Math.hypot(dx, dz) > 0.08) {
+        p.facingAngle = Math.atan2(dx, dz);
+      }
+    }
+
+    if (p.activeSkillPattern === 'dash_palm') {
+      const dashDist = compSkill?.def.dashDistance ?? 3.1;
+      const dashSpd = dashDist / (p.attackDuration * 0.5);
+      p.skillDashVel = {
+        x: Math.sin(p.facingAngle) * dashSpd,
+        z: Math.cos(p.facingAngle) * dashSpd,
+      };
+    } else {
+      p.skillDashVel = { x: 0, z: 0 };
+    }
+  }
+
+  private executeStrikeImpact(
+    sheet: ComputedManualSheet,
+    compSkill: ComputedActiveSkillStats | null,
+    feedback: WorldStepFeedback
+  ): void {
+    const p = this.player;
+    const pattern = compSkill?.def.pattern ?? 'basic_combo';
+    const isRadialNova =
+      pattern === 'qi_nova' || pattern === 'frost_whirl' || pattern === 'seven_strikes';
+
+    const effRange = compSkill ? compSkill.effectiveRadius : sheet.weapon.range;
+    const halfArcRad = isRadialNova
+      ? Math.PI
+      : (((pattern === 'thunder_cone' ? 150 : sheet.weapon.cleaveArcDeg) * 0.5) * Math.PI) / 180;
+
+    let dmgMult = compSkill ? compSkill.totalDamageMultiplier : 1.0;
+    let consumedQiCount = 0;
+
+    // Active Qi Nova / Seven Strikes consumes all Qi Spheres for +40% MORE damage per sphere!
+    if (compSkill?.def.consumesAllQiForBonus && p.qiCharges > 0) {
+      consumedQiCount = p.qiCharges;
+      dmgMult *= 1 + consumedQiCount * 0.4;
+      p.qiCharges = 0;
+      p.qiDurationRemaining = 0;
+    }
+
+    // Visual 3D Ring Burst for Non-basic skills!
+    if (pattern !== 'basic_combo') {
+      const burstColor = compSkill?.def.accentHex ?? '#63B3ED';
+      feedback.skillBursts.push({
+        x: p.position.x + (isRadialNova ? 0 : Math.sin(p.facingAngle) * 1.15),
+        z: p.position.z + (isRadialNova ? 0 : Math.cos(p.facingAngle) * 1.15),
+        radius: effRange,
+        colorHex: burstColor,
+      });
+    }
+
+    let totalDealt = 0;
+    let anyCrit = false;
+
+    for (const d of this.dummies) {
+      const dx = d.x - p.position.x;
+      const dz = d.z - p.position.z;
+      const centerDist = Math.hypot(dx, dz);
+      if (centerDist > effRange + d.radius) continue;
+
+      const angleToDummy = Math.atan2(dx, dz);
+      const angleDiff = Math.abs(wrapAngle(angleToDummy - p.facingAngle));
+      if (!isRadialNova && angleDiff > halfArcRad && centerDist > 0.85) continue;
+
+      const strike = rollStrikeDamage(sheet, this.combatRng, 0);
+      let finalDmg = strike.totalDamage * dmgMult;
+      if (compSkill?.extraLightningPct) {
+        finalDmg *= 1 + compSkill.extraLightningPct / 100;
+      }
+      if (compSkill?.addedFlatHoly) {
+        finalDmg += compSkill.addedFlatHoly * 0.8; // Holy 80% fixed!
+      }
+      const roundedDmg = Math.max(1, Math.floor(finalDmg));
+
+      d.hp -= roundedDmg;
+      if (d.hp <= 0) d.hp = d.maxHp;
+      d.hitWobble = 1.0;
+      d.wobblePhase = 0;
+      d.hitAngle = angleToDummy;
+
+      const domType = compSkill?.def.forcedDominantElement ?? strike.dominantType;
+      totalDealt += roundedDmg;
+      if (strike.isCrit) anyCrit = true;
+
+      feedback.hits.push({
+        dummyId: d.id,
+        worldX: d.x,
+        worldZ: d.z,
+        damage: roundedDmg,
+        isCrit: strike.isCrit,
+        isUnarmed: sheet.weapon.isUnarmed,
+        dominantType: domType,
+        colorHex: DAMAGE_TYPE_META[domType].hexColor,
+      });
+    }
+
+    if (feedback.hits.length > 0) {
+      this.hitstopTimer = sheet.weapon.isUnarmed ? 0.022 : 0.034;
+      p.xpRatio = (p.xpRatio + 0.035 * feedback.hits.length) % 1;
+
+      if (pattern === 'basic_combo') {
+        p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
+      }
+
+      if (sheet.lifeLeechPct > 0 && totalDealt > 0) {
+        const leechAmt = Math.min(p.maxHp * 0.15, (totalDealt * sheet.lifeLeechPct) / 100);
+        p.hp = clamp(p.hp + leechAmt, 0, p.maxHp);
+      }
+
+      // === MONK QI RESONANCE SPHERES GENERATION & 3RD-HIT AUTO WAVE ===
+      if (p.maxQiCharges > 0) {
+        const isThirdComboFinisher = pattern === 'basic_combo' && p.comboIndex === 2;
+
+        // If already AT MAX Qi Spheres on the 3rd combo finisher -> DISCHARGE AUTOMATIC QI WAVE!
+        if (isThirdComboFinisher && p.qiCharges >= p.maxQiCharges) {
+          p.qiCharges = 0;
+          p.qiDurationRemaining = 0;
+          if (sheet.skillMods.qiWaveHealFlat > 0) {
+            p.hp = clamp(p.hp + sheet.skillMods.qiWaveHealFlat, 0, p.maxHp);
+          }
+          feedback.skillBursts.push({
+            x: p.position.x,
+            z: p.position.z,
+            radius: sheet.skillMods.qiWaveRadius,
+            colorHex: '#63B3ED',
+          });
+          for (const d of this.dummies) {
+            if (Math.hypot(d.x - p.position.x, d.z - p.position.z) <= sheet.skillMods.qiWaveRadius + d.radius) {
+              const waveStrike = rollStrikeDamage(sheet, this.combatRng, 0);
+              const waveDmg = Math.max(
+                1,
+                Math.floor(waveStrike.totalDamage * sheet.skillMods.qiWaveDamageMultiplier)
+              );
+              d.hp -= waveDmg;
+              if (d.hp <= 0) d.hp = d.maxHp;
+              d.hitWobble = 1.0;
+              feedback.hits.push({
+                dummyId: d.id,
+                worldX: d.x,
+                worldZ: d.z,
+                damage: waveDmg,
+                isCrit: waveStrike.isCrit,
+                isUnarmed: true,
+                dominantType: 'lightning',
+                colorHex: DAMAGE_TYPE_META.lightning.hexColor,
+              });
+            }
+          }
+        } else if (!compSkill?.def.consumesAllQiForBonus) {
+          let gained = 0;
+          if (compSkill?.def.grantsGuaranteedQiOnHit || isThirdComboFinisher) {
+            gained += 1;
+          } else if (anyCrit && this.combatRng.chance(sheet.skillMods.qiCritGainChance)) {
+            gained += 1;
+          }
+          if (compSkill?.extraQiChance && this.combatRng.chance(compSkill.extraQiChance)) {
+            gained += 1;
+          }
+          if (
+            gained > 0 &&
+            sheet.skillMods.qiDoubleChargeChance > 0 &&
+            this.combatRng.chance(sheet.skillMods.qiDoubleChargeChance)
+          ) {
+            gained += 1;
+          }
+          if (gained > 0) {
+            p.qiCharges = clamp(p.qiCharges + gained, 0, p.maxQiCharges);
+            p.qiDurationRemaining = sheet.skillMods.qiDurationSec;
+          }
+        }
+      }
+    }
+  }
+
   private checkStationAutoClose(feedback: WorldStepFeedback): void {
     const active = this.getActiveOpenStation();
     if (!active) return;
@@ -1172,44 +1452,6 @@ export class PolygonWorld {
       feedback.stationClosed = active;
       if (active === 'chest') feedback.chestStateChanged = 'closed';
     }
-  }
-
-  private evaluateMeleeStrike(sheet: ComputedManualSheet): CombatHitFeedback[] {
-    const p = this.player;
-    const weapon = sheet.weapon;
-    const halfArcRad = ((weapon.cleaveArcDeg * 0.5) * Math.PI) / 180;
-    const results: CombatHitFeedback[] = [];
-
-    for (const d of this.dummies) {
-      const dx = d.x - p.position.x;
-      const dz = d.z - p.position.z;
-      const centerDist = Math.hypot(dx, dz);
-      if (centerDist > weapon.range + d.radius) continue;
-
-      const angleToDummy = Math.atan2(dx, dz);
-      const angleDiff = Math.abs(wrapAngle(angleToDummy - p.facingAngle));
-      if (angleDiff > halfArcRad && centerDist > 0.85) continue;
-
-      const strike = rollStrikeDamage(sheet, this.combatRng, 0);
-      d.hp -= strike.totalDamage;
-      if (d.hp <= 0) d.hp = d.maxHp;
-      d.hitWobble = 1.0;
-      d.wobblePhase = 0;
-      d.hitAngle = angleToDummy;
-
-      results.push({
-        dummyId: d.id,
-        worldX: d.x,
-        worldZ: d.z,
-        damage: strike.totalDamage,
-        isCrit: strike.isCrit,
-        isUnarmed: weapon.isUnarmed,
-        dominantType: strike.dominantType,
-        colorHex: DAMAGE_TYPE_META[strike.dominantType].hexColor,
-      });
-    }
-
-    return results;
   }
 
   private resolveCollisions(p: PlayerSimState): void {
@@ -1286,6 +1528,9 @@ export class PolygonWorld {
       maxStamina: p.maxStamina,
       isSprinting: p.isSprinting,
 
+      qiCharges: p.qiCharges,
+      maxQiCharges: p.maxQiCharges,
+
       activeFidget: p.activeFidget,
       fidgetProgress: p.fidgetDuration > 0 ? clamp(p.fidgetElapsed / p.fidgetDuration, 0, 1) : 0,
 
@@ -1299,6 +1544,7 @@ export class PolygonWorld {
       attackProgress: p.attackDuration > 0 ? clamp(p.attackElapsed / p.attackDuration, 0, 1) : 0,
       comboIndex: p.comboIndex,
       isUnarmedSwing: p.lastSwingUnarmed,
+      activeSkillPattern: p.activeSkillPattern,
 
       hasHelm: vis.hasHelm,
       hasChest: vis.hasChest,
@@ -1307,7 +1553,7 @@ export class PolygonWorld {
       hasCloak: vis.hasCloak,
       hasBeltLantern: vis.hasBeltLantern,
       hasShield: vis.hasShield,
-      mainHandDefId: vis.mainHandDefId,
+      mainHandVisual: vis.mainHandVisual,
     };
   }
 }

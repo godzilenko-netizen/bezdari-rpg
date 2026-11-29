@@ -70,48 +70,120 @@ describe('ARPG Combat Manual Math, Level Progression & 6 Crafting Stones', () =>
     expect(customSheet.resistances.fire.current).toBe(75);
   });
 
-  it('generates procedural items per slot, applies all 6 infinite Crafting Stones, and deletes items cleanly', () => {
+  it('enforces PoE rarity limits (White=0 + explicit base defense, Blue=1..2 max, Yellow=3..6) and all 6 Crafting Stones', () => {
     const inv = new InventorySystem();
 
-    // 1. Generate a Normal (white) iLvl 75 Chestplate directly into the Crafting Altar Slot
-    const gen = inv.generateTestItem('chest', 75, 'normal', true);
+    // 1. Normal (white) iLvl 75 Chestplate has 0 affixes AND explicit PoE base Armor/Evasion/ES number!
+    const gen = inv.generateTestItem('chest', 75, 'normal', true, 'str_armor');
     expect(gen.ok).toBe(true);
     expect(gen.placedIn).toBe('craft');
     const crafted = inv.getCraftSlotItem()!;
     expect(crafted.def.rarity).toBe('normal');
     expect(crafted.def.affixes.filter((a) => a.kind !== 'implicit')).toHaveLength(0);
+    expect(crafted.def.defenseHeader?.effectiveArmor).toBeGreaterThan(100);
 
-    // 2. Stone 1: Transmute (normal -> magic, 1..2 prefixes)
+    // 2. Stone 1: Transmute (normal -> magic, strictly 1..2 mods max!)
     expect(inv.applyStoneToCraftSlot('transmute').ok).toBe(true);
     expect(crafted.def.rarity).toBe('magic');
     expect(crafted.def.affixes.length).toBeGreaterThanOrEqual(1);
+    expect(crafted.def.affixes.length).toBeLessThanOrEqual(2);
 
-    // 3. Stone 2: Augment Rare (magic -> rare, 2 prefixes + 1 suffix)
+    // Saturating a Magic item can bring it to 2 mods, and NEVER above 2!
+    inv.applyStoneToCraftSlot('saturate');
+    expect(crafted.def.affixes.length).toBe(2);
+    expect(inv.applyStoneToCraftSlot('saturate').ok).toBe(false);
+    expect(crafted.def.affixes.length).toBe(2);
+
+    // 3. Stone 2: Augment Rare (magic -> rare, guaranteed >= 3 mods!)
     expect(inv.applyStoneToCraftSlot('augment_rare').ok).toBe(true);
     expect(crafted.def.rarity).toBe('rare');
-    expect(crafted.def.affixes.length).toBe(3);
+    expect(crafted.def.affixes.length).toBeGreaterThanOrEqual(3);
+    expect(crafted.def.affixes.length).toBeLessThanOrEqual(4);
 
-    // 4. Stone 3: Saturate (+1 affix -> 4 affixes)
-    expect(inv.applyStoneToCraftSlot('saturate').ok).toBe(true);
-    expect(crafted.def.affixes.length).toBe(4);
+    // 4. Stone 3: Saturate up to 6 affixes (3P + 3S) on Rare!
+    while (crafted.def.affixes.length < 6) {
+      expect(inv.applyStoneToCraftSlot('saturate').ok).toBe(true);
+    }
+    expect(crafted.def.affixes.length).toBe(6);
 
-    // 5. Stone 4: Distort (removes 1 & adds 1 of same kind -> stays 4 affixes)
+    // 5. Stone 4: Distort (removes 1 & adds 1 of same kind -> stays 6 affixes)
     expect(inv.applyStoneToCraftSlot('distort').ok).toBe(true);
-    expect(crafted.def.affixes.length).toBe(4);
+    expect(crafted.def.affixes.length).toBe(6);
 
     // 6. Stone 6: Calibrate (re-rolls numerical values within tiers)
     expect(inv.applyStoneToCraftSlot('calibrate').ok).toBe(true);
-    expect(crafted.def.affixes.length).toBe(4);
+    expect(crafted.def.affixes.length).toBe(6);
 
-    // 7. Stone 5: Sever (removes 1 affix -> 3 affixes)
+    // 7. Stone 5: Sever (removes 1 affix -> 5 affixes)
     expect(inv.applyStoneToCraftSlot('sever').ok).toBe(true);
-    expect(crafted.def.affixes.length).toBe(3);
+    expect(crafted.def.affixes.length).toBe(5);
 
     // 8. Return to bag & delete via Disintegrator
     expect(inv.returnCraftSlotToBag().ok).toBe(true);
     expect(inv.getBagPlacements()).toHaveLength(1);
     expect(inv.deleteItemById(crafted.instanceId)).toBe(true);
     expect(inv.getBagPlacements()).toHaveLength(0);
+  });
+
+  it('configures Leva Jr Monk 30 starting stats (6/14/10), 3 build systems ([P]/[K]/[G]), Qi Spheres, and Active Skills', () => {
+    const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
+    world.setAppearance('leva_junior');
+
+    const baseMonk = world.inventory.computeManualSheet();
+    expect(baseMonk.attributes).toEqual({ str: 6, dex: 14, int: 10 });
+    expect(baseMonk.maxHp).toBe(118); // 100 + 6*3
+    expect(baseMonk.evasion).toBe(48); // 20 + 14*2
+
+    // Level up to 5 -> unlocks Passive & Active skill points!
+    world.inventory.setCharacterLevel(5);
+    world.syncVitalsWithEquipment();
+
+    // Window 1 [P]: Allocate Small stems -> Notable Hollow Palm & Keystone Qi Flow!
+    expect(world.inventory.allocateSkillNode('sm_nimble_hands')).toBe(true);
+    expect(world.inventory.allocateSkillNode('sm_calm_mind')).toBe(true);
+    expect(world.inventory.allocateSkillNode('hollow_palm')).toBe(true);
+    expect(world.inventory.allocateSkillNode('qi_flow')).toBe(true);
+    world.syncVitalsWithEquipment();
+
+    const monkWithPassives = world.inventory.computeManualSheet();
+    expect(monkWithPassives.skillMods.qiFlowEnabled).toBe(true);
+    expect(monkWithPassives.skillMods.maxQiCharges).toBe(3);
+    expect(monkWithPassives.critChancePct).toBeGreaterThanOrEqual(7.5);
+
+    // Window 2 [K]: Unlock Active Skills (Thunder Fist & Resonance Wave)
+    expect(world.inventory.allocateActiveSkillRank('thunder_fist')).toBe(true);
+    expect(world.inventory.allocateActiveSkillRank('resonance_wave')).toBe(true);
+    expect(world.inventory.getHotbarBindings().KeyQ).toBe('thunder_fist');
+    expect(world.inventory.getHotbarBindings().KeyE).toBe('resonance_wave');
+
+    // Window 3 [G]: Socket PoE 2 Support Gems into Wind Palm Dash & verify mana/damage scaling!
+    const beforeSup = world.inventory.getComputedActiveSkill('wind_palm_dash')!;
+    expect(world.inventory.socketSupportGem('wind_palm_dash', 0, 'sup_heavy_impact').ok).toBe(true);
+    expect(world.inventory.socketSupportGem('wind_palm_dash', 1, 'sup_lightning_infusion').ok).toBe(
+      true
+    );
+    const afterSup = world.inventory.getComputedActiveSkill('wind_palm_dash')!;
+    expect(afterSup.finalManaCost).toBeGreaterThan(beforeSup.finalManaCost);
+    expect(afterSup.totalDamageMultiplier).toBeGreaterThan(beforeSup.totalDamageMultiplier);
+
+    // Execute RMB (Wind Palm Dash) into training dummy -> deals damage, generates Qi Sphere & Skill Burst!
+    const dummy = world.dummies[0]!;
+    world.player.position = { x: dummy.x - 1.5, z: dummy.z };
+    world.player.prevPosition = { ...world.player.position };
+
+    let sawBurst = false;
+    for (let i = 0; i < 30; i++) {
+      const fb = world.step({
+        moveRight: 0,
+        moveForward: 0,
+        cameraAzimuthRad: Math.PI / 4,
+        aimWorldPoint: { x: dummy.x, z: dummy.z },
+        requestedSkillSlot: i === 0 ? 'RMB' : undefined,
+      });
+      if (fb.skillBursts.length > 0) sawBurst = true;
+    }
+    expect(sawBurst).toBe(true);
+    expect(world.player.qiCharges).toBeGreaterThanOrEqual(1);
   });
 });
 

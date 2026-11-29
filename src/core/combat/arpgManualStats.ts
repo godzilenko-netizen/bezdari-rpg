@@ -1,9 +1,7 @@
 import { SeededRandom } from '../math/random';
 import { clamp } from '../math/vec2';
+import { ComputedSkillModifiers, createZeroSkillModifiers } from '../skills/classSkillTree';
 
-/**
- * Official 6 Damage Types & 5 Resistance Types from the Bezdari ARPG Combat Manual.
- */
 export type DamageType = 'physical' | 'fire' | 'cold' | 'lightning' | 'holy' | 'chaos';
 export type ResistanceType = Exclude<DamageType, 'physical'>;
 
@@ -12,9 +10,7 @@ export interface DamageTypeMeta {
   label: string;
   hexColor: string;
   icon: string;
-  /** Mean multiplier (1.0 for standard, 0.8 for Holy & Chaos per Manual Section 3) */
   baseMeanFactor: number;
-  /** Variance spread around mean (e.g. 0.15 => 85%..115%; 0.0 => fixed 80% for Holy) */
   varianceSpread: number;
 }
 
@@ -98,9 +94,6 @@ export interface DamageRange {
   average: number;
 }
 
-/**
- * Aggregated raw bonuses collected from equipped items & passives.
- */
 export interface EquipmentStatBonuses {
   flatStr: number;
   flatDex: number;
@@ -130,11 +123,8 @@ export interface EquipmentStatBonuses {
   grantsLightRadius: boolean;
 
   resistances: Record<ResistanceType, number>;
-  /** Flat added damage to attacks per type */
   addedFlatDamage: Record<DamageType, number>;
-  /** Physical -> Elemental/Chaos/Holy conversion % */
   physConversionPct: Record<ResistanceType, number>;
-  /** % Increased damage per type */
   incDamagePct: Record<DamageType, number>;
 }
 
@@ -187,18 +177,22 @@ export const UNARMED_WEAPON_TEMPLATE: WeaponBaseTemplate = {
   baseDamage: 4,
   baseAttackSpeed: 1.75,
   baseCritChancePct: 5.0,
-  range: 1.32,
-  cleaveArcDeg: 72,
+  range: 1.48,
+  cleaveArcDeg: 88,
   addedDamageEffectiveness: 1.0,
   isUnarmed: true,
 };
+
+export interface DynamicCombatBuffState {
+  activeQiCharges: number;
+  windStepActive: boolean;
+}
 
 export interface ComputedManualSheet {
   level: number;
   attributes: BaseAttributes;
   unallocatedPoints: number;
 
-  // Vitals (float internal, floored for UI & deductions per Section 2)
   maxHp: number;
   hpRegenPerSec: number;
   maxMana: number;
@@ -207,26 +201,22 @@ export interface ComputedManualSheet {
   esRechargeDelaySec: number;
   esRechargePerSec: number;
   manaOnHit: number;
+  lifeLeechPct: number;
 
-  // Defenses (Section 4)
   armor: number;
-  /** Armor / (Armor + 500) */
   physDamageReductionPct: number;
   evasion: number;
-  /** Estimated evade chance against same-level baseline accuracy */
   estimatedEvadeChancePct: number;
   blockChancePct: number;
   resistances: Record<ResistanceType, { current: number; uncapped: number; cap: number }>;
   controlThreshold: number;
 
-  // Mobility (Section 5)
   moveSpeedBonusPct: number;
   moveSpeedMultiplier: number;
   dodgeCooldownSec: number;
   sprintRegenPerSec: number;
   grantsLightRadius: boolean;
 
-  // Offense (Section 3)
   accuracy: number;
   attackSpeed: number;
   critChancePct: number;
@@ -236,31 +226,20 @@ export interface ComputedManualSheet {
   averageHitDamage: number;
   estimatedDps: number;
   weapon: WeaponBaseTemplate;
+  skillMods: ComputedSkillModifiers;
 }
 
-/**
- * Armor Physical Mitigation formula (Manual Section 4):
- * Reduction = Armor / (Armor + 500)
- */
 export function computeArmorMitigationRatio(armor: number): number {
   if (armor <= 0) return 0;
   return clamp(armor / (armor + 500), 0, 0.9);
 }
 
-/**
- * Hit Chance formula against Evasion (Manual Section 4):
- * HitChance = clamp(0.05, 1.0, Accuracy / (Accuracy + 0.55 * Evasion))
- */
 export function computeHitChanceRatio(attackerAccuracy: number, defenderEvasion: number): number {
   if (attackerAccuracy <= 0) return 0.05;
   const denom = attackerAccuracy + 0.55 * Math.max(0, defenderEvasion);
   return clamp(attackerAccuracy / denom, 0.05, 1.0);
 }
 
-/**
- * Deterministic PoE-style Evasion Entropy check (counter 0..99).
- * Eliminates streaks of unlucky hits.
- */
 export function stepEvasionEntropy(
   currentEntropy: number,
   attackerAccuracy: number,
@@ -274,23 +253,21 @@ export function stepEvasionEntropy(
   return { hit: false, nextEntropy: next };
 }
 
-/**
- * Cooldown Reduction formula (Manual Section 5):
- * EffectiveCD = BaseCD / (1 + cdrPct / 100)
- */
 export function computeCooldownWithCdr(baseSec: number, cdrPct: number): number {
   return baseSec / Math.max(0.2, 1 + cdrPct / 100);
 }
 
 /**
- * Full Character Sheet calculation strictly following Sections 1–6 of the Manual.
+ * Full Character Sheet calculation integrating Manual Sections 1–6 + Class Skill Tree & Qi Resonance!
  */
 export function computeManualCharacterSheet(
   level: number,
   allocatedAttrs: BaseAttributes,
   unallocatedPoints: number,
   bonuses: EquipmentStatBonuses,
-  weapon: WeaponBaseTemplate
+  rawWeapon: WeaponBaseTemplate,
+  skillMods: ComputedSkillModifiers = createZeroSkillModifiers(),
+  combatBuffs: DynamicCombatBuffState = { activeQiCharges: 0, windStepActive: false }
 ): ComputedManualSheet {
   const lvl = clamp(Math.floor(level), 1, 100);
   const lvlUps = lvl - 1;
@@ -298,6 +275,22 @@ export function computeManualCharacterSheet(
   const str = Math.max(1, allocatedAttrs.str + bonuses.flatStr);
   const dex = Math.max(1, allocatedAttrs.dex + bonuses.flatDex);
   const int = Math.max(1, allocatedAttrs.int + bonuses.flatInt);
+
+  // Apply "Пустая Ладонь" (Hollow Palm) unarmed upgrade when fighting empty-handed!
+  const weapon: WeaponBaseTemplate =
+    rawWeapon.isUnarmed &&
+    (skillMods.hollowPalmFlatPhys > 0 || skillMods.hollowPalmBaseCritPct > rawWeapon.baseCritChancePct)
+      ? {
+          ...rawWeapon,
+          baseDamage:
+            rawWeapon.baseDamage +
+            skillMods.hollowPalmFlatPhys +
+            (skillMods.hollowPalmDexPerFlatPhys > 0
+              ? Math.floor(dex / skillMods.hollowPalmDexPerFlatPhys)
+              : 0),
+          baseCritChancePct: Math.max(rawWeapon.baseCritChancePct, skillMods.hollowPalmBaseCritPct),
+        }
+      : rawWeapon;
 
   // Section 1 & 2: Base constants + Auto-growth + Float Attribute Scaling
   const rawBaseHp = 100 + lvlUps * 4 + str * 3 + bonuses.flatHp;
@@ -308,18 +301,22 @@ export function computeManualCharacterSheet(
   const maxMana = Math.max(0, Math.floor(rawBaseMana));
   const manaRegenPerSec = 1.5 + int * 0.08;
 
-  // Energy Shield: available when wearing ES gear (+1 flat ES & +0.2% max ES per 1 INT)
-  const rawEs =
-    bonuses.flatEnergyShield > 0 ? bonuses.flatEnergyShield + int * 1 : 0;
+  // Accuracy, Armor & Evasion
+  const accuracy = Math.floor(100 + lvlUps * 12 + dex * 2 + bonuses.flatAccuracy);
+  const armor = Math.floor(bonuses.flatArmor * (1 + bonuses.incArmorPct / 100));
+  const evasion = Math.floor(
+    (20 + dex * 2 + bonuses.flatEvasion) * (1 + bonuses.incEvasionPct / 100)
+  );
+
+  // Energy Shield: from ES gear OR Monk's "Танец Тростника" (evasionToEsRatio)!
+  const reedDanceFlatEs =
+    skillMods.evasionToEsRatio > 0 ? Math.floor(evasion * skillMods.evasionToEsRatio) : 0;
+  const baseEsPool = bonuses.flatEnergyShield + reedDanceFlatEs;
+  const rawEs = baseEsPool > 0 ? baseEsPool + int * 1 : 0;
   const incEsPct = bonuses.incEnergyShieldPct + int * 0.2;
   const maxEnergyShield = Math.floor(rawEs * (1 + incEsPct / 100));
   const esRechargeDelaySec = computeCooldownWithCdr(3.0, bonuses.esRechargeDelayRedPct);
   const esRechargePerSec = maxEnergyShield * 0.2 * (1 + bonuses.esRechargeRateIncPct / 100);
-
-  // Accuracy & Evasion & Armor
-  const accuracy = Math.floor(100 + lvlUps * 12 + dex * 2 + bonuses.flatAccuracy);
-  const armor = Math.floor(bonuses.flatArmor * (1 + bonuses.incArmorPct / 100));
-  const evasion = Math.floor((20 + dex * 2 + bonuses.flatEvasion) * (1 + bonuses.incEvasionPct / 100));
 
   const physDamageReductionPct = computeArmorMitigationRatio(armor) * 100;
   const monsterBaselineAcc = 100 + lvlUps * 12;
@@ -340,8 +337,9 @@ export function computeManualCharacterSheet(
     };
   }
 
-  // Mobility (Cap +40% move speed from boots/passives per Section 5)
-  const moveSpeedBonusPct = clamp(bonuses.moveSpeedPct, -50, 40);
+  // Mobility + Active Qi Sphere Move Speed Bonus!
+  const qiSpeedPct = combatBuffs.activeQiCharges * skillMods.qiMoveSpeedPerChargePct;
+  const moveSpeedBonusPct = clamp(Math.round(bonuses.moveSpeedPct + qiSpeedPct), -50, 40);
   const moveSpeedMultiplier = 1 + moveSpeedBonusPct / 100;
   const dodgeCooldownSec = computeCooldownWithCdr(4.0, bonuses.cdrPct);
   const sprintRegenPerSec = 25 * (1 + bonuses.cdrPct / 100);
@@ -357,21 +355,26 @@ export function computeManualCharacterSheet(
     chaos: bonuses.addedFlatDamage.chaos * eff,
   };
 
-  // Step 2: Physical Conversion (capped & normalized at 100%)
+  // Step 2: Physical Conversion + "Gain % of Physical as Extra Chaos" (Manual Section 3 Step 2!)
+  const physPool = rawByType.physical;
+  if (skillMods.physGainedAsExtraChaosPct > 0) {
+    rawByType.chaos += physPool * (skillMods.physGainedAsExtraChaosPct / 100);
+  }
+
   let totalConvPct = 0;
   for (const rType of ALL_RESISTANCE_TYPES) {
     totalConvPct += Math.max(0, bonuses.physConversionPct[rType]);
   }
   const convNorm = totalConvPct > 100 ? 100 / totalConvPct : 1;
   const convertedPhysRatio = Math.min(1, (totalConvPct * convNorm) / 100);
-  const physPool = rawByType.physical;
   rawByType.physical = physPool * (1 - convertedPhysRatio);
   for (const rType of ALL_RESISTANCE_TYPES) {
     const share = (Math.max(0, bonuses.physConversionPct[rType]) * convNorm) / 100;
     rawByType[rType] += physPool * share;
   }
 
-  // Step 3 & 4: Apply % increased (STR scales melee physical +0.2%/pt; INT scales elemental/magic +0.2%/pt) & variance corridors
+  // Step 3 & 4: % Increased + Multiplicative "More" factor + Variance corridors
+  const moreMultiplier = 1 + skillMods.moreAttackDamagePct / 100;
   const channelRanges = {} as Record<DamageType, DamageRange>;
   let sumAvgHit = 0;
 
@@ -379,7 +382,7 @@ export function computeManualCharacterSheet(
     const meta = DAMAGE_TYPE_META[dType];
     const attrScalePct = dType === 'physical' ? str * 0.2 : int * 0.2;
     const totalIncPct = attrScalePct + bonuses.incDamagePct[dType];
-    const scaledBase = rawByType[dType] * (1 + totalIncPct / 100);
+    const scaledBase = rawByType[dType] * (1 + totalIncPct / 100) * moreMultiplier;
 
     if (scaledBase <= 0.001) {
       channelRanges[dType] = { min: 0, max: 0, average: 0 };
@@ -393,18 +396,21 @@ export function computeManualCharacterSheet(
     sumAvgHit += avg;
   }
 
-  // Step 5: Crit & Attack Speed
+  // Step 5: Crit & Attack Speed (including Qi Charges & Wind Step post-dodge haste!)
   const totalIncCritPct = dex * 0.6 + bonuses.incCritChancePct;
   const critChancePct = clamp(weapon.baseCritChancePct * (1 + totalIncCritPct / 100), 0, 95);
   const critMultiplierPct = 150 + bonuses.critMultiplierBonusPct;
-  const attackSpeed = weapon.baseAttackSpeed * (1 + bonuses.incAttackSpeedPct / 100);
+
+  const dynamicAsPct =
+    combatBuffs.activeQiCharges * skillMods.qiAttackSpeedPerChargePct +
+    (combatBuffs.windStepActive ? skillMods.windStepAttackSpeedPct : 0);
+  const attackSpeed =
+    weapon.baseAttackSpeed * (1 + (bonuses.incAttackSpeedPct + dynamicAsPct) / 100);
   const statusEffectivenessPct = int * 0.2 + bonuses.statusEffectivenessPct;
 
   const critFactor = 1 + (critChancePct / 100) * ((critMultiplierPct - 100) / 100);
   const estimatedDps = sumAvgHit * critFactor * attackSpeed;
-
-  // Base weapon attack restores 4 mana on hit (+ affixes) per Section 5
-  const manaOnHit = (weapon.isUnarmed ? 2 : 4) + bonuses.manaOnHit;
+  const manaOnHit = (weapon.isUnarmed ? 3 : 4) + bonuses.manaOnHit;
 
   return {
     level: lvl,
@@ -418,6 +424,7 @@ export function computeManualCharacterSheet(
     esRechargeDelaySec,
     esRechargePerSec,
     manaOnHit,
+    lifeLeechPct: skillMods.lifeLeechPct,
     armor,
     physDamageReductionPct,
     evasion,
@@ -439,12 +446,10 @@ export function computeManualCharacterSheet(
     averageHitDamage: sumAvgHit,
     estimatedDps,
     weapon,
+    skillMods,
   };
 }
 
-/**
- * Executes Steps 4–6 of the Hit Pipeline for a single strike against a target.
- */
 export function rollStrikeDamage(
   sheet: ComputedManualSheet,
   rng: SeededRandom,
@@ -486,7 +491,6 @@ export function rollStrikeDamage(
     }
   }
 
-  // Minimum damage rule (Section 2 & 4): every successful hit deals at least 1 damage
   const finalDamage = Math.max(1, Math.floor(total));
   return {
     totalDamage: finalDamage,

@@ -1,9 +1,11 @@
 import { EquipmentStatBonuses, ResistanceType } from '../combat/arpgManualStats';
 import {
   AffixSlotKind,
+  ArmorBaseArchetypeId,
   EquipmentSlotId,
   ItemAffixDisplay,
   ItemAudioMaterial,
+  ItemDefenseHeaderStats,
   ItemDefinition,
   ItemRarity,
 } from '../items/itemDefinitions';
@@ -30,7 +32,10 @@ export interface CraftingStoneSpec {
 }
 
 /**
- * All 6 Canonical Crafting Stones from Manual Section 6 (Infinite Supply on Test Workbench).
+ * All 6 Canonical Crafting Stones updated to strict Path of Exile rarity mod limits:
+ * - Normal (White): 0 mods (pure base defense/weapon stat)
+ * - Magic (Blue): 1–2 mods max (up to 1 prefix + 1 suffix)
+ * - Rare (Yellow): 3–6 mods (up to 3 prefixes + 3 suffixes; guaranteed >= 3 on creation/augment!)
  */
 export const CRAFTING_STONES: readonly CraftingStoneSpec[] = [
   {
@@ -40,7 +45,7 @@ export const CRAFTING_STONES: readonly CraftingStoneSpec[] = [
     icon: '🔷',
     accentHex: '#4299E1',
     description:
-      'Превращает Обычный (белый) предмет в Магический (синий), генерируя от 1 до 2 случайных префиксов.',
+      'Превращает Обычный (белый) предмет в Магический (синий), генерируя 1–2 свойства (макс. 1 преф. + 1 суфф.).',
   },
   {
     id: 'augment_rare',
@@ -49,7 +54,7 @@ export const CRAFTING_STONES: readonly CraftingStoneSpec[] = [
     icon: '🔶',
     accentHex: '#ECC94B',
     description:
-      'Превращает Магический (синий) предмет в Редкий (жёлтый), заполняя структуру до 2 префиксов + 1 суффикса.',
+      'Превращает Синий предмет в Редкий (жёлтый), гарантированно доводя число свойств минимум до 3–4 (потолок 6).',
   },
   {
     id: 'saturate',
@@ -58,7 +63,7 @@ export const CRAFTING_STONES: readonly CraftingStoneSpec[] = [
     icon: '🌟',
     accentHex: '#F6AD55',
     description:
-      'Добавляет +1 случайный аффикс в свободный слот (открывает вплоть до 2 префиксов + 4 суффиксов на Редком предмете).',
+      'Добавляет +1 свойство в свободный слот: до 2 свойств на Синей вещи и вплоть до 6 свойств (3П + 3С) на Жёлтой!',
   },
   {
     id: 'distort',
@@ -67,7 +72,7 @@ export const CRAFTING_STONES: readonly CraftingStoneSpec[] = [
     icon: '🌀',
     accentHex: '#9F7AEA',
     description:
-      'Удаляет 1 случайный аффикс и сразу добавляет 1 новый случайный аффикс того же типа (префикс или суффикс).',
+      'Удаляет 1 случайное свойство и сразу добавляет 1 новое случайное свойство того же типа (префикс/суффикс).',
   },
   {
     id: 'sever',
@@ -75,7 +80,7 @@ export const CRAFTING_STONES: readonly CraftingStoneSpec[] = [
     shortName: 'Отсечение',
     icon: '✂️',
     accentHex: '#FC8181',
-    description: 'Удаляет 1 случайный префикс или суффикс с предмета, освобождая слот под крафт.',
+    description: 'Удаляет 1 случайное свойство с предмета, освобождая слот под крафт.',
   },
   {
     id: 'calibrate',
@@ -84,7 +89,7 @@ export const CRAFTING_STONES: readonly CraftingStoneSpec[] = [
     icon: '⚖️',
     accentHex: '#68D391',
     description:
-      'Перебрасывает числовые значения (роллы) всех существующих аффиксов в рамках их текущих тиров [T5–T1].',
+      'Перебрасывает числовые значения (роллы) всех существующих свойств в рамках их текущих тиров [T5–T1].',
   },
 ];
 
@@ -98,7 +103,10 @@ export interface RolledAffixState {
 }
 
 export interface CraftableItemMeta {
+  presetId: string;
   baseSlot: EquipmentSlotId;
+  armorArchetype?: ArmorBaseArchetypeId;
+  visualWeaponKind?: 'sword' | 'quarterstaff';
   baseTypeLine: string;
   baseName: string;
   iconGlyph: string;
@@ -109,9 +117,16 @@ export interface CraftableItemMeta {
   reqStr?: number;
   reqDex?: number;
   reqInt?: number;
+  // Explicit PoE Base Numbers (visible even on a 0-affix White item!)
+  baseArmor?: number;
+  baseEvasion?: number;
+  baseEnergyShield?: number;
+  baseBlockChancePct?: number;
   baseWeaponDamage?: number;
   baseAttackSpeed?: number;
   baseCritChancePct?: number;
+  weaponRange?: number;
+  weaponArcDeg?: number;
   implicitAffix?: {
     modGroup: string;
     label: string;
@@ -128,6 +143,15 @@ interface TierRange {
   secMax?: number;
 }
 
+interface LocalItemMods {
+  addArmor: number;
+  addEvasion: number;
+  addEs: number;
+  incDefPct: number;
+  addBlockPct: number;
+  incWeaponPhysPct: number;
+}
+
 interface AffixTemplate {
   id: string;
   kind: 'prefix' | 'suffix';
@@ -138,8 +162,8 @@ interface AffixTemplate {
   isFloat?: boolean;
   formatLabel: (v: number, v2?: number) => string;
   formatRange: (r: TierRange) => string;
-  apply: (b: EquipmentStatBonuses, v: number, v2?: number) => void;
-  isLocalWeaponPhysPct?: boolean;
+  applyLocal?: (loc: LocalItemMods, v: number, v2?: number) => void;
+  applyGlobal?: (b: EquipmentStatBonuses, v: number, v2?: number) => void;
 }
 
 const ARMOR_SLOTS: readonly EquipmentSlotId[] = ['helm', 'chest', 'gloves', 'boots', 'offHand'];
@@ -172,9 +196,6 @@ function stdRangeFmt(suffix = ''): (r: TierRange) => string {
   return (r) => (r.min === r.max ? `${r.min}${suffix}` : `${r.min}–${r.max}${suffix}`);
 }
 
-/**
- * Canonical Affix Pool from Manual Section 6 (T5..T1).
- */
 const AFFIX_POOL: readonly AffixTemplate[] = [
   // === PREFIXES ===
   {
@@ -192,7 +213,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к максимуму Здоровья`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.flatHp += v;
     },
   },
@@ -211,7 +232,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к максимуму Здоровья`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.flatHp += v;
     },
   },
@@ -230,7 +251,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к максимуму Здоровья`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.incHpPct += v;
     },
   },
@@ -249,7 +270,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к максимуму Маны`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.flatMana += v;
     },
   },
@@ -266,10 +287,10 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
       2: { min: 111, max: 180 },
       1: { min: 181, max: 260 },
     },
-    formatLabel: (v) => `+${v} к Броне`,
+    formatLabel: (v) => `+${v} к локальной Броне`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
-      b.flatArmor += v;
+    applyLocal: (loc, v) => {
+      loc.addArmor += v;
     },
   },
   {
@@ -285,10 +306,10 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
       2: { min: 166, max: 270 },
       1: { min: 271, max: 390 },
     },
-    formatLabel: (v) => `+${v} к Увороту`,
+    formatLabel: (v) => `+${v} к локальному Уклонению`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
-      b.flatEvasion += v;
+    applyLocal: (loc, v) => {
+      loc.addEvasion += v;
     },
   },
   {
@@ -304,10 +325,10 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
       2: { min: 76, max: 120 },
       1: { min: 121, max: 175 },
     },
-    formatLabel: (v) => `+${v} к Энергетическому щиту`,
+    formatLabel: (v) => `+${v} к локальному Энергетическому щиту`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
-      b.flatEnergyShield += v;
+    applyLocal: (loc, v) => {
+      loc.addEs += v;
     },
   },
   {
@@ -323,10 +344,10 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
       2: { min: 51, max: 80 },
       1: { min: 81, max: 115 },
     },
-    formatLabel: (v) => `+${v} к Броне`,
+    formatLabel: (v) => `+${v} к локальной Броне`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
-      b.flatArmor += v;
+    applyLocal: (loc, v) => {
+      loc.addArmor += v;
     },
   },
   {
@@ -334,7 +355,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     kind: 'prefix',
     modGroup: 'flat_evasion',
     weight: 1000,
-    allowedSlots: ['helm', 'gloves', 'boots'],
+    allowedSlots: ['helm', 'gloves', 'boots', 'offHand'],
     tiers: {
       5: { min: 10, max: 20 },
       4: { min: 21, max: 40 },
@@ -342,10 +363,10 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
       2: { min: 76, max: 120 },
       1: { min: 121, max: 175 },
     },
-    formatLabel: (v) => `+${v} к Увороту`,
+    formatLabel: (v) => `+${v} к локальному Уклонению`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
-      b.flatEvasion += v;
+    applyLocal: (loc, v) => {
+      loc.addEvasion += v;
     },
   },
   {
@@ -353,7 +374,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     kind: 'prefix',
     modGroup: 'flat_es',
     weight: 850,
-    allowedSlots: ['helm', 'gloves', 'boots'],
+    allowedSlots: ['helm', 'gloves', 'boots', 'offHand'],
     tiers: {
       5: { min: 6, max: 10 },
       4: { min: 11, max: 19 },
@@ -361,51 +382,29 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
       2: { min: 35, max: 55 },
       1: { min: 56, max: 80 },
     },
-    formatLabel: (v) => `+${v} к Энергетическому щиту`,
+    formatLabel: (v) => `+${v} к локальному Энергетическому щиту`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
-      b.flatEnergyShield += v;
+    applyLocal: (loc, v) => {
+      loc.addEs += v;
     },
   },
   {
-    id: 'pref_hybrid_ar_ev',
-    kind: 'prefix',
-    modGroup: 'hybrid_def',
-    weight: 500,
-    allowedSlots: ['chest'],
-    tiers: {
-      5: { min: 10, max: 20, secMin: 15, secMax: 30 },
-      4: { min: 20, max: 39, secMin: 30, secMax: 58 },
-      3: { min: 40, max: 72, secMin: 60, secMax: 108 },
-      2: { min: 72, max: 117, secMin: 108, secMax: 175 },
-      1: { min: 118, max: 169, secMin: 176, secMax: 254 },
-    },
-    formatLabel: (v, v2 = 0) => `+${v} к Броне / +${v2} к Увороту`,
-    formatRange: (r) => `${r.min}–${r.max} / ${r.secMin}–${r.secMax}`,
-    apply: (b, v, v2 = 0) => {
-      b.flatArmor += v;
-      b.flatEvasion += v2;
-    },
-  },
-  {
-    id: 'pref_inc_def_pct',
+    id: 'pref_inc_local_def_pct',
     kind: 'prefix',
     modGroup: 'inc_def_pct',
-    weight: 300,
+    weight: 650,
     allowedSlots: ARMOR_SLOTS,
     tiers: {
-      5: { min: 4, max: 6 },
-      4: { min: 7, max: 9 },
-      3: { min: 10, max: 13 },
-      2: { min: 14, max: 17 },
-      1: { min: 18, max: 22 },
+      5: { min: 14, max: 24 },
+      4: { min: 25, max: 42 },
+      3: { min: 43, max: 64 },
+      2: { min: 65, max: 90 },
+      1: { min: 91, max: 120 },
     },
-    formatLabel: (v) => `+${v}% к Броне, Увороту и ЭЩ`,
+    formatLabel: (v) => `+${v}% к локальной защите предмета`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
-      b.incArmorPct += v;
-      b.incEvasionPct += v;
-      b.incEnergyShieldPct += v;
+    applyLocal: (loc, v) => {
+      loc.incDefPct += v;
     },
   },
   {
@@ -423,8 +422,8 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к шансу блока щитом`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
-      b.blockChancePct += v;
+    applyLocal: (loc, v) => {
+      loc.addBlockPct += v;
     },
   },
   {
@@ -442,7 +441,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к скорости передвижения`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.moveSpeedPct += v;
     },
   },
@@ -459,11 +458,10 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
       2: { min: 71, max: 100 },
       1: { min: 101, max: 130 },
     },
-    isLocalWeaponPhysPct: true,
     formatLabel: (v) => `+${v}% к физическому урону оружия`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
-      b.incDamagePct.physical += v;
+    applyLocal: (loc, v) => {
+      loc.incWeaponPhysPct += v;
     },
   },
   {
@@ -481,7 +479,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к физическому урону`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.addedFlatDamage.physical += v;
     },
   },
@@ -500,7 +498,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к урону Огнём`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.addedFlatDamage.fire += v;
     },
   },
@@ -519,7 +517,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к урону Льдом`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.addedFlatDamage.cold += v;
     },
   },
@@ -538,7 +536,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к урону Молнией`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.addedFlatDamage.lightning += v;
     },
   },
@@ -557,7 +555,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к Святому урону`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.addedFlatDamage.holy += v;
     },
   },
@@ -576,27 +574,8 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к урону Хаосом`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.addedFlatDamage.chaos += v;
-    },
-  },
-  {
-    id: 'pref_acc_added_fire',
-    kind: 'prefix',
-    modGroup: 'added_atk_fire',
-    weight: 600,
-    allowedSlots: ['gloves', 'amulet', 'ring1', 'ring2'],
-    tiers: {
-      5: { min: 1, max: 2 },
-      4: { min: 2, max: 4 },
-      3: { min: 5, max: 7 },
-      2: { min: 8, max: 11 },
-      1: { min: 12, max: 16 },
-    },
-    formatLabel: (v) => `+${v} к урону Огнём к атакам`,
-    formatRange: stdRangeFmt(),
-    apply: (b, v) => {
-      b.addedFlatDamage.fire += v;
     },
   },
   {
@@ -614,7 +593,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к урону Молнией к атакам`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.addedFlatDamage.lightning += v;
     },
   },
@@ -633,27 +612,8 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к Святому урону к атакам`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.addedFlatDamage.holy += v;
-    },
-  },
-  {
-    id: 'pref_item_rarity',
-    kind: 'prefix',
-    modGroup: 'item_rarity',
-    weight: 600,
-    allowedSlots: ['helm', 'gloves', 'amulet', 'ring1', 'ring2'],
-    tiers: {
-      5: { min: 5, max: 8 },
-      4: { min: 9, max: 13 },
-      3: { min: 14, max: 18 },
-      2: { min: 19, max: 24 },
-      1: { min: 25, max: 30 },
-    },
-    formatLabel: (v) => `+${v}% к редкости находимых предметов`,
-    formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
-      b.itemRarityPct += v;
     },
   },
 
@@ -673,7 +633,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к скорости атаки`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.incAttackSpeedPct += v;
     },
   },
@@ -692,7 +652,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к Меткости`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.flatAccuracy += v;
     },
   },
@@ -711,7 +671,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к шансу критического удара`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.incCritChancePct += v;
     },
   },
@@ -730,7 +690,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к множителю критического урона`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.critMultiplierBonusPct += v;
     },
   },
@@ -749,7 +709,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к Мане при попадании атакой`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.manaOnHit += v;
     },
   },
@@ -769,7 +729,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v.toFixed(1)} регенерации Здоровья в сек.`,
     formatRange: (r) => `${r.min.toFixed(1)}–${r.max.toFixed(1)}`,
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.hpRegenPerSec += v;
     },
   },
@@ -788,7 +748,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к сопротивлению Огню`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.resistances.fire += v;
     },
   },
@@ -807,7 +767,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к сопротивлению Льду`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.resistances.cold += v;
     },
   },
@@ -826,7 +786,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к сопротивлению Молнии`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.resistances.lightning += v;
     },
   },
@@ -845,7 +805,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к сопротивлению Хаосу`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.resistances.chaos += v;
     },
   },
@@ -864,36 +824,15 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к Святому сопротивлению`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.resistances.holy += v;
-    },
-  },
-  {
-    id: 'suf_all_ele_res',
-    kind: 'suffix',
-    modGroup: 'res_all_ele',
-    weight: 350,
-    allowedSlots: ['amulet', 'offHand'],
-    tiers: {
-      5: { min: 4, max: 6 },
-      4: { min: 7, max: 9 },
-      3: { min: 10, max: 12 },
-      2: { min: 13, max: 15 },
-      1: { min: 16, max: 18 },
-    },
-    formatLabel: (v) => `+${v}% ко всем стихийным сопротивлениям`,
-    formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
-      b.resistances.fire += v;
-      b.resistances.cold += v;
-      b.resistances.lightning += v;
     },
   },
   {
     id: 'suf_attr_str',
     kind: 'suffix',
     modGroup: 'attr_str',
-    weight: 1000,
+    weight: 900,
     allowedSlots: DEF_JEWELRY_BELT,
     tiers: {
       5: { min: 3, max: 5 },
@@ -904,7 +843,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к Силе (STR)`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.flatStr += v;
     },
   },
@@ -923,7 +862,7 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к Ловкости (DEX)`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.flatDex += v;
     },
   },
@@ -942,37 +881,15 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v} к Интеллекту (INT)`,
     formatRange: stdRangeFmt(),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.flatInt += v;
     },
   },
-  {
-    id: 'suf_all_attrs',
-    kind: 'suffix',
-    modGroup: 'attr_all',
-    weight: 350,
-    allowedSlots: ['amulet'],
-    tiers: {
-      5: { min: 2, max: 3 },
-      4: { min: 4, max: 6 },
-      3: { min: 7, max: 9 },
-      2: { min: 10, max: 12 },
-      1: { min: 13, max: 16 },
-    },
-    formatLabel: (v) => `+${v} ко всем атрибутам`,
-    formatRange: stdRangeFmt(),
-    apply: (b, v) => {
-      b.flatStr += v;
-      b.flatDex += v;
-      b.flatInt += v;
-    },
-  },
-  // Special Rare Suffixes (Weight 150 per Manual Section 6)
   {
     id: 'suf_cdr_mobility',
     kind: 'suffix',
     modGroup: 'cdr_mobility',
-    weight: 150,
+    weight: 200,
     allowedSlots: ['boots', 'belt', 'amulet'],
     tiers: {
       5: { min: 4, max: 6 },
@@ -983,34 +900,15 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `+${v}% к ускорению перезарядки переката и регена бега`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.cdrPct += v;
-    },
-  },
-  {
-    id: 'suf_conv_holy',
-    kind: 'suffix',
-    modGroup: 'phys_conv',
-    weight: 150,
-    allowedSlots: ['mainHand', 'gloves'],
-    tiers: {
-      5: { min: 10, max: 13 },
-      4: { min: 14, max: 17 },
-      3: { min: 18, max: 21 },
-      2: { min: 22, max: 25 },
-      1: { min: 26, max: 30 },
-    },
-    formatLabel: (v) => `${v}% физ. урона конвертируется в Святой`,
-    formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
-      b.physConversionPct.holy += v;
     },
   },
   {
     id: 'suf_conv_lightning',
     kind: 'suffix',
     modGroup: 'phys_conv',
-    weight: 150,
+    weight: 200,
     allowedSlots: ['mainHand', 'gloves'],
     tiers: {
       5: { min: 10, max: 13 },
@@ -1021,27 +919,8 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
     },
     formatLabel: (v) => `${v}% физ. урона конвертируется в Молнию`,
     formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
+    applyGlobal: (b, v) => {
       b.physConversionPct.lightning += v;
-    },
-  },
-  {
-    id: 'suf_item_rarity',
-    kind: 'suffix',
-    modGroup: 'item_rarity',
-    weight: 600,
-    allowedSlots: ['helm', 'gloves', 'amulet', 'ring1', 'ring2'],
-    tiers: {
-      5: { min: 5, max: 8 },
-      4: { min: 9, max: 13 },
-      3: { min: 14, max: 18 },
-      2: { min: 19, max: 24 },
-      1: { min: 25, max: 30 },
-    },
-    formatLabel: (v) => `+${v}% к редкости находимых предметов`,
-    formatRange: stdRangeFmt('%'),
-    apply: (b, v) => {
-      b.itemRarityPct += v;
     },
   },
 ];
@@ -1049,11 +928,13 @@ const AFFIX_POOL: readonly AffixTemplate[] = [
 const TEMPLATE_BY_ID = new Map<string, AffixTemplate>(AFFIX_POOL.map((t) => [t.id, t]));
 
 export interface GeneratorSlotPreset {
+  id: string;
   slot: EquipmentSlotId;
   buttonLabel: string;
   baseName: string;
   typeLine: string;
   iconGlyph: string;
+  visualWeaponKind?: 'sword' | 'quarterstaff';
   gridWidth: number;
   gridHeight: number;
   audioMaterial: ItemAudioMaterial;
@@ -1061,29 +942,45 @@ export interface GeneratorSlotPreset {
 
 export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
   {
+    id: 'main_sword',
     slot: 'mainHand',
-    buttonLabel: '🗡 Оружие',
+    buttonLabel: '🗡 Меч',
     baseName: 'Клинок Безднаря',
     typeLine: 'Одноручный меч',
     iconGlyph: '🗡',
+    visualWeaponKind: 'sword',
     gridWidth: 1,
     gridHeight: 3,
     audioMaterial: 'wood',
   },
   {
+    id: 'main_staff',
+    slot: 'mainHand',
+    buttonLabel: '🥢 Посох Монаха',
+    baseName: 'Боевой Шест Монаха',
+    typeLine: 'Боевой посох (DEX / INT)',
+    iconGlyph: '🥢',
+    visualWeaponKind: 'quarterstaff',
+    gridWidth: 2,
+    gridHeight: 3,
+    audioMaterial: 'wood',
+  },
+  {
+    id: 'off_shield',
     slot: 'offHand',
     buttonLabel: '🛡 Щит',
     baseName: 'Окованный Щит',
-    typeLine: 'Щит (Броня / Блок)',
+    typeLine: 'Щит',
     iconGlyph: '🛡',
     gridWidth: 2,
     gridHeight: 2,
     audioMaterial: 'wood',
   },
   {
+    id: 'helm',
     slot: 'helm',
     buttonLabel: '🪖 Шлем',
-    baseName: 'Стальной Шлем',
+    baseName: 'Боевой Наголовник',
     typeLine: 'Шлем',
     iconGlyph: '🪖',
     gridWidth: 2,
@@ -1091,9 +988,10 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     audioMaterial: 'iron',
   },
   {
+    id: 'chest',
     slot: 'chest',
     buttonLabel: '🥋 Нагрудник',
-    baseName: 'Бригантина Дозора',
+    baseName: 'Доспех Святилища',
     typeLine: 'Нагрудник',
     iconGlyph: '🥋',
     gridWidth: 2,
@@ -1101,9 +999,10 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     audioMaterial: 'leather',
   },
   {
+    id: 'gloves',
     slot: 'gloves',
     buttonLabel: '🧤 Перчатки',
-    baseName: 'Боевые Наручи',
+    baseName: 'Боевые Обмотки',
     typeLine: 'Перчатки',
     iconGlyph: '🧤',
     gridWidth: 2,
@@ -1111,6 +1010,7 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     audioMaterial: 'leather',
   },
   {
+    id: 'boots',
     slot: 'boots',
     buttonLabel: '🥾 Сапоги',
     baseName: 'Походные Сапоги',
@@ -1121,6 +1021,7 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     audioMaterial: 'leather',
   },
   {
+    id: 'belt',
     slot: 'belt',
     buttonLabel: '🏮 Пояс-фонарь',
     baseName: 'Ремень с Фонарём',
@@ -1131,6 +1032,7 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     audioMaterial: 'lantern_chain',
   },
   {
+    id: 'amulet',
     slot: 'amulet',
     buttonLabel: '📿 Амулет',
     baseName: 'Рунический Оберег',
@@ -1141,6 +1043,7 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     audioMaterial: 'jewelry',
   },
   {
+    id: 'ring1',
     slot: 'ring1',
     buttonLabel: '💍 Кольцо',
     baseName: 'Печатка Пепла',
@@ -1151,6 +1054,7 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     audioMaterial: 'jewelry',
   },
   {
+    id: 'cosmeticCloak',
     slot: 'cosmeticCloak',
     buttonLabel: '🧣 Накидка',
     baseName: 'Багровый Плащ',
@@ -1193,7 +1097,6 @@ export function maxUnlockedTierForIlvl(itemLevel: number): AffixTier {
 
 function rollAllowedTier(itemLevel: number, rng: SeededRandom): AffixTier {
   const best = maxUnlockedTierForIlvl(itemLevel);
-  // Bias slightly toward higher tiers appropriate for itemLevel while keeping ARPG roll excitement
   const candidates: AffixTier[] = [];
   for (let t = best; t <= 5; t++) {
     candidates.push(t as AffixTier);
@@ -1203,10 +1106,11 @@ function rollAllowedTier(itemLevel: number, rng: SeededRandom): AffixTier {
   return candidates[clamp(idx, 0, candidates.length - 1)]!;
 }
 
-function rollValueInRange(range: TierRange, isFloat: boolean | undefined, rng: SeededRandom): {
-  val: number;
-  sec?: number;
-} {
+function rollValueInRange(
+  range: TierRange,
+  isFloat: boolean | undefined,
+  rng: SeededRandom
+): { val: number; sec?: number } {
   let val: number;
   if (range.min === range.max) {
     val = range.min;
@@ -1224,18 +1128,40 @@ function rollValueInRange(range: TierRange, isFloat: boolean | undefined, rng: S
 }
 
 function pickWeightedAffix(
-  slot: EquipmentSlotId,
+  meta: CraftableItemMeta,
   kind: 'prefix' | 'suffix',
   existingModGroups: Set<string>,
   rng: SeededRandom
 ): AffixTemplate | null {
+  const slot = meta.baseSlot;
   const normalizedSlot: EquipmentSlotId = slot === 'ring2' ? 'ring1' : slot;
-  const pool = AFFIX_POOL.filter(
-    (a) =>
-      a.kind === kind &&
-      (a.allowedSlots.includes(slot) || a.allowedSlots.includes(normalizedSlot)) &&
-      !existingModGroups.has(a.modGroup)
-  );
+
+  // Match flat defense prefixes to the item's defense archetype so armor doesn't roll weird off-type local mods unless hybrid!
+  const pool = AFFIX_POOL.filter((a) => {
+    if (a.kind !== kind) return false;
+    if (!a.allowedSlots.includes(slot) && !a.allowedSlots.includes(normalizedSlot)) return false;
+    if (existingModGroups.has(a.modGroup)) return false;
+
+    if (meta.armorArchetype) {
+      if (a.modGroup === 'flat_armor' && meta.armorArchetype !== 'str_armor') return false;
+      if (
+        a.modGroup === 'flat_evasion' &&
+        meta.armorArchetype !== 'dex_evasion' &&
+        meta.armorArchetype !== 'dex_int_monk'
+      ) {
+        return false;
+      }
+      if (
+        a.modGroup === 'flat_es' &&
+        meta.armorArchetype !== 'int_es' &&
+        meta.armorArchetype !== 'dex_int_monk'
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
   if (pool.length === 0) return null;
 
   const totalW = pool.reduce((s, a) => s + a.weight, 0);
@@ -1255,7 +1181,7 @@ function rollSingleNewAffix(
   const usedGroups = new Set<string>(meta.rolledAffixes.map((a) => a.modGroup));
   if (meta.implicitAffix) usedGroups.add(meta.implicitAffix.modGroup);
 
-  const tpl = pickWeightedAffix(meta.baseSlot, kind, usedGroups, rng);
+  const tpl = pickWeightedAffix(meta, kind, usedGroups, rng);
   if (!tpl) return null;
 
   const tier = rollAllowedTier(meta.itemLevel, rng);
@@ -1273,7 +1199,8 @@ function rollSingleNewAffix(
 }
 
 /**
- * Compiles a dynamic CraftableItemMeta + rarity into a complete live ItemDefinition.
+ * Compiles a dynamic CraftableItemMeta + rarity into a complete live ItemDefinition,
+ * computing local PoE base + augmented defense/weapon header values!
  */
 export function buildDefinitionFromCraftMeta(
   defId: string,
@@ -1292,9 +1219,19 @@ export function buildDefinitionFromCraftMeta(
     });
   }
 
+  const localMods: LocalItemMods = {
+    addArmor: 0,
+    addEvasion: 0,
+    addEs: 0,
+    incDefPct: 0,
+    addBlockPct: 0,
+    incWeaponPhysPct: 0,
+  };
+
   for (const r of meta.rolledAffixes) {
     const tpl = TEMPLATE_BY_ID.get(r.templateId);
     if (!tpl) continue;
+    tpl.applyLocal?.(localMods, r.value, r.secondaryValue);
     displayAffixes.push({
       kind: r.kind as AffixSlotKind,
       tier: r.tier,
@@ -1303,6 +1240,44 @@ export function buildDefinitionFromCraftMeta(
       rangeLabel: tpl.formatRange(tpl.tiers[r.tier]),
     });
   }
+
+  // Compute PoE-style local effective defense numbers!
+  const defMult = 1 + localMods.incDefPct / 100;
+  const effArmor =
+    meta.baseArmor !== undefined || localMods.addArmor > 0
+      ? Math.round(((meta.baseArmor ?? 0) + localMods.addArmor) * defMult)
+      : undefined;
+  const effEvasion =
+    meta.baseEvasion !== undefined || localMods.addEvasion > 0
+      ? Math.round(((meta.baseEvasion ?? 0) + localMods.addEvasion) * defMult)
+      : undefined;
+  const effEs =
+    meta.baseEnergyShield !== undefined || localMods.addEs > 0
+      ? Math.round(((meta.baseEnergyShield ?? 0) + localMods.addEs) * defMult)
+      : undefined;
+  const effBlock =
+    meta.baseBlockChancePct !== undefined || localMods.addBlockPct > 0
+      ? (meta.baseBlockChancePct ?? 0) + localMods.addBlockPct
+      : undefined;
+
+  const hasDefenseHeader =
+    effArmor !== undefined ||
+    effEvasion !== undefined ||
+    effEs !== undefined ||
+    effBlock !== undefined;
+
+  const defenseHeader: ItemDefenseHeaderStats | undefined = hasDefenseHeader
+    ? {
+        baseArmor: meta.baseArmor,
+        effectiveArmor: effArmor,
+        baseEvasion: meta.baseEvasion,
+        effectiveEvasion: effEvasion,
+        baseEnergyShield: meta.baseEnergyShield,
+        effectiveEnergyShield: effEs,
+        baseBlockChancePct: meta.baseBlockChancePct,
+        effectiveBlockChancePct: effBlock,
+      }
+    : undefined;
 
   let finalName = meta.baseName;
   if (rarity === 'magic') {
@@ -1313,20 +1288,25 @@ export function buildDefinitionFromCraftMeta(
     const a = RARE_TITLE_A[seedVal % RARE_TITLE_A.length]!;
     const b =
       RARE_TITLE_B[
-        (rng ? Math.floor(rng.range(0, RARE_TITLE_B.length)) : (seedVal >> 2)) % RARE_TITLE_B.length
+        (rng ? Math.floor(rng.range(0, RARE_TITLE_B.length)) : seedVal >> 2) % RARE_TITLE_B.length
       ]!;
     finalName = `${a} ${b} (${meta.baseName})`;
   }
 
-  const weapon =
+  const effWeaponDamage =
     meta.baseWeaponDamage !== undefined
+      ? Math.round(meta.baseWeaponDamage * (1 + localMods.incWeaponPhysPct / 100))
+      : undefined;
+
+  const weapon =
+    effWeaponDamage !== undefined
       ? {
-          baseDamage: meta.baseWeaponDamage,
+          baseDamage: effWeaponDamage,
           baseAttackSpeed: meta.baseAttackSpeed ?? 1.5,
           baseCritChancePct: meta.baseCritChancePct ?? 6.5,
-          range: 2.18,
-          cleaveArcDeg: 112,
-          addedDamageEffectiveness: 1.0,
+          range: meta.weaponRange ?? 2.18,
+          cleaveArcDeg: meta.weaponArcDeg ?? 112,
+          addedDamageEffectiveness: meta.visualWeaponKind === 'quarterstaff' ? 1.25 : 1.0,
           isUnarmed: false,
         }
       : undefined;
@@ -1342,52 +1322,53 @@ export function buildDefinitionFromCraftMeta(
     gridHeight: meta.gridHeight,
     audioMaterial: meta.audioMaterial,
     iconGlyph: meta.iconGlyph,
+    visualWeaponKind: meta.visualWeaponKind,
     reqStr: meta.reqStr,
     reqDex: meta.reqDex,
     reqInt: meta.reqInt,
     weapon,
+    defenseHeader,
     affixes: displayAffixes,
     applyBonuses: (b) => {
       meta.implicitAffix?.apply(b);
-      // Base implicit defense scaling by itemLevel for generated armor/shield
-      const lvlScale = 1 + (meta.itemLevel - 1) * 0.14;
-      if (meta.baseSlot === 'chest') {
-        b.flatArmor += Math.round(14 * lvlScale);
-        b.flatEvasion += Math.round(14 * lvlScale);
-      } else if (meta.baseSlot === 'helm') {
-        b.flatArmor += Math.round(8 * lvlScale);
-        b.flatEnergyShield += Math.round(6 * lvlScale);
-      } else if (meta.baseSlot === 'gloves' || meta.baseSlot === 'boots') {
-        b.flatEvasion += Math.round(9 * lvlScale);
-      }
+      if (effArmor) b.flatArmor += effArmor;
+      if (effEvasion) b.flatEvasion += effEvasion;
+      if (effEs) b.flatEnergyShield += effEs;
+      if (effBlock && meta.baseSlot === 'offHand') b.blockChancePct += effBlock;
+
       for (const r of meta.rolledAffixes) {
         const tpl = TEMPLATE_BY_ID.get(r.templateId);
-        tpl?.apply(b, r.value, r.secondaryValue);
+        tpl?.applyGlobal?.(b, r.value, r.secondaryValue);
       }
     },
     flavorText:
       meta.baseSlot === 'cosmeticCloak'
         ? 'Косметическая накидка попаданца: развевается на ветру без влияния на баланс.'
-        : 'Выковано на тестовом алтаре Святилища по канонам Боевого Мануала.',
+        : 'Базовая экипировка по канону Path of Exile: родная база предмета масштабируется локальными модами.',
   };
 }
 
 /**
- * Generates a fresh item for any slot, itemLevel (1..85), and initial rarity (normal/magic/rare).
+ * Generates a fresh item for any preset/slot, itemLevel (1..85), initial rarity (normal/magic/rare),
+ * and explicit Armor Base Archetype ('str_armor' | 'dex_evasion' | 'int_es' | 'dex_int_monk')!
  */
 export function generateProceduralItem(
   uniqueDefId: string,
-  slot: EquipmentSlotId,
+  presetOrSlot: string,
   itemLevel: number,
   rarity: ItemRarity,
-  rng: SeededRandom
+  rng: SeededRandom,
+  armorArchetype: ArmorBaseArchetypeId = 'dex_int_monk'
 ): { def: ItemDefinition; craftMeta: CraftableItemMeta } {
   const preset =
-    GENERATOR_SLOT_PRESETS.find((p) => p.slot === slot) ?? GENERATOR_SLOT_PRESETS[0]!;
+    GENERATOR_SLOT_PRESETS.find((p) => p.id === presetOrSlot || p.slot === presetOrSlot) ??
+    GENERATOR_SLOT_PRESETS[0]!;
+  const slot = preset.slot;
   const ilvl = clamp(Math.floor(itemLevel), 1, 85);
 
   if (slot === 'cosmeticCloak') {
     const cloakMeta: CraftableItemMeta = {
+      presetId: preset.id,
       baseSlot: 'cosmeticCloak',
       baseTypeLine: preset.typeLine,
       baseName: preset.baseName,
@@ -1410,45 +1391,94 @@ export function generateProceduralItem(
     };
   }
 
-  const reqBase = ilvl <= 5 ? 8 : Math.min(110, 8 + Math.floor(ilvl * 1.15));
+  const reqVal = ilvl <= 5 ? 6 : Math.min(110, 6 + Math.floor(ilvl * 1.1));
+  const isArmorOrShield = ARMOR_SLOTS.includes(slot);
+
+  const archLabels: Record<ArmorBaseArchetypeId, string> = {
+    str_armor: 'Броня',
+    dex_evasion: 'Уклонение',
+    int_es: 'Энерг. щит',
+    dex_int_monk: 'Уклонение / ЭЩ',
+  };
+
   const meta: CraftableItemMeta = {
+    presetId: preset.id,
     baseSlot: slot,
-    baseTypeLine: preset.typeLine,
+    armorArchetype: isArmorOrShield ? armorArchetype : undefined,
+    visualWeaponKind: preset.visualWeaponKind,
+    baseTypeLine: isArmorOrShield ? `${preset.typeLine} (${archLabels[armorArchetype]})` : preset.typeLine,
     baseName: preset.baseName,
     iconGlyph: preset.iconGlyph,
     gridWidth: preset.gridWidth,
     gridHeight: preset.gridHeight,
     audioMaterial: preset.audioMaterial,
     itemLevel: ilvl,
-    reqStr: ['mainHand', 'offHand', 'helm', 'chest', 'boots'].includes(slot) ? reqBase : undefined,
-    reqDex: ['mainHand', 'chest', 'gloves', 'boots'].includes(slot) ? reqBase : undefined,
-    reqInt: slot === 'helm' ? reqBase : undefined,
     rolledAffixes: [],
   };
 
-  // Slot-specific canonical implicits
-  if (slot === 'mainHand') {
-    meta.baseWeaponDamage = Math.round(11 + (ilvl - 1) * 1.35);
-    meta.baseAttackSpeed = 1.5;
-    meta.baseCritChancePct = 6.5;
-    const impAcc = 30 + Math.floor(ilvl * 1.5);
-    meta.implicitAffix = {
-      modGroup: 'implicit_sword_acc',
-      label: `+${impAcc} к Меткости (Встроенное)`,
-      rangeLabel: `${impAcc}`,
-      apply: (b) => {
-        b.flatAccuracy += impAcc;
-      },
-    };
-  } else if (slot === 'offHand') {
-    meta.implicitAffix = {
-      modGroup: 'implicit_shield_block',
-      label: '24% базовый шанс блока щитом (Встроенное)',
-      rangeLabel: '24%',
-      apply: (b) => {
-        b.blockChancePct += 24;
-      },
-    };
+  // Explicit PoE Base Numbers & Attribute Requirements for Armor / Shield!
+  if (isArmorOrShield) {
+    const slotFactor = slot === 'chest' ? 1.65 : slot === 'offHand' ? 1.15 : 1.0;
+    const rawAr = Math.round((16 + ilvl * 2.2) * slotFactor);
+    const rawEv = Math.round((20 + ilvl * 2.5) * slotFactor);
+    const rawEs = Math.round((10 + ilvl * 1.25) * slotFactor);
+
+    if (armorArchetype === 'str_armor') {
+      meta.baseArmor = rawAr;
+      meta.reqStr = reqVal;
+    } else if (armorArchetype === 'dex_evasion') {
+      meta.baseEvasion = rawEv;
+      meta.reqDex = reqVal;
+    } else if (armorArchetype === 'int_es') {
+      meta.baseEnergyShield = rawEs;
+      meta.reqInt = reqVal;
+    } else {
+      // Monk Hybrid DEX/INT: Evasion + Energy Shield!
+      meta.baseEvasion = Math.max(8, Math.round(rawEv * 0.62));
+      meta.baseEnergyShield = Math.max(5, Math.round(rawEs * 0.62));
+      meta.reqDex = Math.max(6, Math.round(reqVal * 0.75));
+      meta.reqInt = Math.max(6, Math.round(reqVal * 0.75));
+    }
+
+    if (slot === 'offHand') {
+      meta.baseBlockChancePct = 24;
+    }
+  } else if (slot === 'mainHand') {
+    if (preset.visualWeaponKind === 'quarterstaff') {
+      meta.baseWeaponDamage = Math.round(15 + (ilvl - 1) * 1.75);
+      meta.baseAttackSpeed = 1.42;
+      meta.baseCritChancePct = 7.5;
+      meta.weaponRange = 2.48;
+      meta.weaponArcDeg = 128;
+      meta.reqDex = reqVal;
+      meta.reqInt = Math.max(6, Math.round(reqVal * 0.8));
+      meta.baseBlockChancePct = 20;
+      meta.implicitAffix = {
+        modGroup: 'implicit_staff_block',
+        label: '+20% шанс блока боевым посохом (Встроенное)',
+        rangeLabel: '20%',
+        apply: (b) => {
+          b.blockChancePct += 20;
+        },
+      };
+    } else {
+      meta.baseWeaponDamage = Math.round(11 + (ilvl - 1) * 1.35);
+      meta.baseAttackSpeed = 1.5;
+      meta.baseCritChancePct = 6.5;
+      meta.weaponRange = 2.18;
+      meta.weaponArcDeg = 112;
+      meta.reqStr = Math.max(6, Math.round(reqVal * 0.7));
+      meta.reqDex = reqVal;
+      const impAcc = 30 + Math.floor(ilvl * 1.5);
+      meta.implicitAffix = {
+        modGroup: 'implicit_sword_acc',
+        label: `+${impAcc} к Меткости (Встроенное)`,
+        rangeLabel: `${impAcc}`,
+        apply: (b) => {
+          b.flatAccuracy += impAcc;
+        },
+      };
+    }
   } else if (slot === 'belt') {
     meta.implicitAffix = {
       modGroup: 'implicit_lantern',
@@ -1491,32 +1521,47 @@ export function generateProceduralItem(
     };
   }
 
+  // Strict PoE Affix Counts!
+  // - Normal (White): 0 mods
+  // - Magic (Blue): 1–2 mods MAX (max 1 prefix + max 1 suffix)
+  // - Rare (Yellow): 3–6 mods (3–5 rolled on drop, expandable up to 3P + 3S = 6!)
   const actualRarity: ItemRarity = rarity === 'unique' ? 'rare' : rarity;
   if (actualRarity === 'magic') {
-    const pCount = rng.chance(0.55) ? 2 : 1;
-    for (let i = 0; i < pCount; i++) {
-      const a = rollSingleNewAffix(meta, 'prefix', rng);
+    const rollTwo = rng.chance(0.6);
+    if (rollTwo) {
+      const p = rollSingleNewAffix(meta, 'prefix', rng);
+      const s = rollSingleNewAffix(meta, 'suffix', rng);
+      if (p) meta.rolledAffixes.push(p);
+      if (s) meta.rolledAffixes.push(s);
+    } else {
+      const firstKind: 'prefix' | 'suffix' = rng.chance(0.55) ? 'prefix' : 'suffix';
+      const a = rollSingleNewAffix(meta, firstKind, rng);
       if (a) meta.rolledAffixes.push(a);
     }
-    if (rng.chance(0.45)) {
-      const s = rollSingleNewAffix(meta, 'suffix', rng);
-      if (s) meta.rolledAffixes.push(s);
-    }
   } else if (actualRarity === 'rare') {
-    // Base rare structure per Manual Section 6: 2 prefixes + 1 suffix + cascading chance for 2nd..4th suffix!
-    for (let i = 0; i < 2; i++) {
-      const p = rollSingleNewAffix(meta, 'prefix', rng);
-      if (p) meta.rolledAffixes.push(p);
+    const targetTotal = rng.chance(0.55) ? 4 : rng.chance(0.3) ? 5 : 3;
+    let prefCount = 0;
+    let sufCount = 0;
+    for (let i = 0; i < targetTotal; i++) {
+      const canP = prefCount < 3;
+      const canS = sufCount < 3;
+      if (!canP && !canS) break;
+      const kind: 'prefix' | 'suffix' =
+        canP && canS ? (rng.chance(0.5) ? 'prefix' : 'suffix') : canP ? 'prefix' : 'suffix';
+      const added = rollSingleNewAffix(meta, kind, rng);
+      if (added) {
+        meta.rolledAffixes.push(added);
+        if (kind === 'prefix') prefCount++;
+        else sufCount++;
+      }
     }
-    const s1 = rollSingleNewAffix(meta, 'suffix', rng);
-    if (s1) meta.rolledAffixes.push(s1);
-
-    const highIlvl = ilvl >= 49;
-    const chances = highIlvl ? [0.65, 0.4, 0.3] : [0.45, 0.25, 0.2];
-    for (const ch of chances) {
-      if (!rng.chance(ch)) break;
-      const extraSuf = rollSingleNewAffix(meta, 'suffix', rng);
-      if (extraSuf) meta.rolledAffixes.push(extraSuf);
+    // Guarantee at least 3 affixes on every Rare item!
+    while (meta.rolledAffixes.length < 3) {
+      const pCount = meta.rolledAffixes.filter((x) => x.kind === 'prefix').length;
+      const fallbackKind: 'prefix' | 'suffix' = pCount < 3 ? 'prefix' : 'suffix';
+      const extra = rollSingleNewAffix(meta, fallbackKind, rng);
+      if (!extra) break;
+      meta.rolledAffixes.push(extra);
     }
   }
 
@@ -1527,10 +1572,9 @@ export function generateProceduralItem(
 }
 
 /**
- * Applies one of the 6 Manual Crafting Stones to a craftable item!
- * Max slots:
- * - Magic: up to 2 prefixes + 1 suffix
- * - Rare: up to 2 prefixes + 4 suffixes (6 affixes total per Manual Section 6!)
+ * Applies one of the 6 Crafting Stones strictly respecting PoE Rarity Limits:
+ * - Magic (Blue): MAX 2 mods (1 prefix + 1 suffix)
+ * - Rare (Yellow): 3 to 6 mods (up to 3 prefixes + 3 suffixes)
  */
 export function applyCraftingStone(
   currentDef: ItemDefinition,
@@ -1554,20 +1598,25 @@ export function applyCraftingStone(
       if (nextRarity !== 'normal') {
         return {
           ok: false,
-          message: 'Камень Преображения применяется только к Обычным (белым) предметам!',
+          message: 'Камень Преображения применяется только к Белым (Обычным) предметам!',
         };
       }
       meta.rolledAffixes = [];
-      const count = rng.chance(0.55) ? 2 : 1;
-      for (let i = 0; i < count; i++) {
+      if (rng.chance(0.6)) {
         const p = rollSingleNewAffix(meta, 'prefix', rng);
+        const s = rollSingleNewAffix(meta, 'suffix', rng);
         if (p) meta.rolledAffixes.push(p);
+        if (s) meta.rolledAffixes.push(s);
+      } else {
+        const kind: 'prefix' | 'suffix' = rng.chance(0.55) ? 'prefix' : 'suffix';
+        const one = rollSingleNewAffix(meta, kind, rng);
+        if (one) meta.rolledAffixes.push(one);
       }
       nextRarity = 'magic';
       const nextDef = buildDefinitionFromCraftMeta(currentDef.id, nextRarity, meta, rng);
       return {
         ok: true,
-        message: `Преображение успешно: предмет стал Магическим (${meta.rolledAffixes.length} преф.).`,
+        message: `Преображение: Белая база стала Синей (${meta.rolledAffixes.length}/2 свойств).`,
         nextDef,
       };
     }
@@ -1576,23 +1625,26 @@ export function applyCraftingStone(
       if (nextRarity !== 'magic') {
         return {
           ok: false,
-          message: 'Камень Возвышения применяется только к Магическим (синим) предметам!',
+          message: 'Камень Возвышения применяется только к Синим (Магическим) предметам!',
         };
       }
-      while (prefixes().length < 2) {
-        const p = rollSingleNewAffix(meta, 'prefix', rng);
-        if (!p) break;
-        meta.rolledAffixes.push(p);
-      }
-      if (suffixes().length < 1) {
-        const s = rollSingleNewAffix(meta, 'suffix', rng);
-        if (s) meta.rolledAffixes.push(s);
+      // Guarantee upgrading to Rare produces 3–4 total affixes (never < 3!)
+      const targetMods = rng.chance(0.45) ? 4 : 3;
+      while (meta.rolledAffixes.length < targetMods) {
+        const canP = prefixes().length < 3;
+        const canS = suffixes().length < 3;
+        if (!canP && !canS) break;
+        const kind: 'prefix' | 'suffix' =
+          canP && canS ? (rng.chance(0.5) ? 'prefix' : 'suffix') : canP ? 'prefix' : 'suffix';
+        const added = rollSingleNewAffix(meta, kind, rng);
+        if (!added) break;
+        meta.rolledAffixes.push(added);
       }
       nextRarity = 'rare';
       const nextDef = buildDefinitionFromCraftMeta(currentDef.id, nextRarity, meta, rng);
       return {
         ok: true,
-        message: `Возвышение успешно: предмет стал Редким (${prefixes().length} преф. / ${suffixes().length} суфф.).`,
+        message: `Возвышение: Синий предмет стал Жёлтым (${meta.rolledAffixes.length} свойств: ${prefixes().length}П + ${suffixes().length}С)!`,
         nextDef,
       };
     }
@@ -1601,11 +1653,12 @@ export function applyCraftingStone(
       if (nextRarity === 'normal') {
         return {
           ok: false,
-          message: 'Сначала превратите Обычный предмет в Магический или Редкий!',
+          message: 'Сначала превратите Белую болванку в Синюю (Камень Преображения)!',
         };
       }
-      const maxPref = 2;
-      const maxSuf = nextRarity === 'rare' ? 4 : 1;
+      // Strict PoE Caps: Magic = 1P + 1S (max 2); Rare = 3P + 3S (max 6)!
+      const maxPref = nextRarity === 'magic' ? 1 : 3;
+      const maxSuf = nextRarity === 'magic' ? 1 : 3;
       const canPref = prefixes().length < maxPref;
       const canSuf = suffixes().length < maxSuf;
 
@@ -1614,13 +1667,13 @@ export function applyCraftingStone(
           ok: false,
           message:
             nextRarity === 'magic'
-              ? 'На Магическом предмете заняты все слоты (2 преф. + 1 суфф.). Примените Камень Возвышения!'
-              : 'Достигнут абсолютный максимум Редкого предмета (2 префикса + 4 суффикса)!',
+              ? 'У Синей шмотки потолок 2 свойства (1 преф. + 1 суфф.)! Примените Камень Возвышения для Жёлтой (3–6 свойств).'
+              : 'Достигнут потолок Редкого предмета Path of Exile: 6 свойств (3 префикса + 3 суффикса)!',
         };
       }
 
       const chosenKind: 'prefix' | 'suffix' =
-        canPref && canSuf ? (rng.chance(0.45) ? 'prefix' : 'suffix') : canPref ? 'prefix' : 'suffix';
+        canPref && canSuf ? (rng.chance(0.5) ? 'prefix' : 'suffix') : canPref ? 'prefix' : 'suffix';
 
       let added = rollSingleNewAffix(meta, chosenKind, rng);
       if (!added) {
@@ -1638,14 +1691,14 @@ export function applyCraftingStone(
       const nextDef = buildDefinitionFromCraftMeta(currentDef.id, nextRarity, meta, rng);
       return {
         ok: true,
-        message: `Насыщение [+T${added.tier}]: ${tpl ? tpl.formatLabel(added.value, added.secondaryValue) : added.modGroup}`,
+        message: `Насыщение [+T${added.tier}]: ${tpl ? tpl.formatLabel(added.value, added.secondaryValue) : added.modGroup} (всего ${meta.rolledAffixes.length})`,
         nextDef,
       };
     }
 
     case 'distort': {
       if (meta.rolledAffixes.length === 0) {
-        return { ok: false, message: 'На предмете нет аффиксов для искажения!' };
+        return { ok: false, message: 'На предмете нет добавленных свойств для искажения!' };
       }
       const rmIdx = Math.floor(rng.range(0, meta.rolledAffixes.length));
       const removed = meta.rolledAffixes.splice(rmIdx, 1)[0]!;
@@ -1653,19 +1706,18 @@ export function applyCraftingStone(
       if (replacement) {
         meta.rolledAffixes.push(replacement);
       }
-      const rmTpl = TEMPLATE_BY_ID.get(removed.templateId);
       const addTpl = replacement ? TEMPLATE_BY_ID.get(replacement.templateId) : null;
       const nextDef = buildDefinitionFromCraftMeta(currentDef.id, nextRarity, meta);
       return {
         ok: true,
-        message: `Искажение: убрано «${rmTpl?.modGroup ?? removed.modGroup}» → получено [T${replacement?.tier ?? '?'}] ${addTpl && replacement ? addTpl.formatLabel(replacement.value, replacement.secondaryValue) : ''}`,
+        message: `Искажение → [T${replacement?.tier ?? '?'}] ${addTpl && replacement ? addTpl.formatLabel(replacement.value, replacement.secondaryValue) : ''}`,
         nextDef,
       };
     }
 
     case 'sever': {
       if (meta.rolledAffixes.length === 0) {
-        return { ok: false, message: 'На предмете больше нет не-встроенных свойств для удаления!' };
+        return { ok: false, message: 'На предмете нет не-встроенных свойств для удаления!' };
       }
       const rmIdx = Math.floor(rng.range(0, meta.rolledAffixes.length));
       const removed = meta.rolledAffixes.splice(rmIdx, 1)[0]!;
@@ -1676,14 +1728,14 @@ export function applyCraftingStone(
       const nextDef = buildDefinitionFromCraftMeta(currentDef.id, nextRarity, meta);
       return {
         ok: true,
-        message: `Отсечение: удалено свойство «${rmTpl ? rmTpl.formatLabel(removed.value, removed.secondaryValue) : removed.modGroup}».`,
+        message: `Отсечение: удалено «${rmTpl ? rmTpl.formatLabel(removed.value, removed.secondaryValue) : removed.modGroup}».`,
         nextDef,
       };
     }
 
     case 'calibrate': {
       if (meta.rolledAffixes.length === 0) {
-        return { ok: false, message: 'Нет числовых аффиксов для калибровки!' };
+        return { ok: false, message: 'Нет числовых свойств для калибровки!' };
       }
       for (const af of meta.rolledAffixes) {
         const tpl = TEMPLATE_BY_ID.get(af.templateId);
@@ -1696,7 +1748,7 @@ export function applyCraftingStone(
       const nextDef = buildDefinitionFromCraftMeta(currentDef.id, nextRarity, meta);
       return {
         ok: true,
-        message: `Калибровка завершена: переброшены числовые значения всех (${meta.rolledAffixes.length}) свойств в их тирах!`,
+        message: `Калибровка завершена: переброшены роллы всех (${meta.rolledAffixes.length}) свойств в их тирах!`,
         nextDef,
       };
     }

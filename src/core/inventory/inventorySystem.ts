@@ -1,6 +1,7 @@
 import {
   BaseAttributes,
   ComputedManualSheet,
+  DynamicCombatBuffState,
   UNARMED_WEAPON_TEMPLATE,
   computeManualCharacterSheet,
 } from '../combat/arpgManualStats';
@@ -11,6 +12,7 @@ import {
   generateProceduralItem,
 } from '../crafting/craftingAndGenerator';
 import {
+  ArmorBaseArchetypeId,
   EquipmentSlotId,
   ITEM_DEFINITIONS,
   ItemAudioMaterial,
@@ -21,6 +23,21 @@ import {
 } from '../items/itemDefinitions';
 import { SeededRandom } from '../math/random';
 import { clamp } from '../math/vec2';
+import {
+  ComputedSkillModifiers,
+  SkillTreeClassId,
+  createZeroSkillModifiers,
+  getSkillTreeForClass,
+} from '../skills/classSkillTree';
+import {
+  ACTIVE_SKILLS_BY_CLASS,
+  ActiveSkillDefinition,
+  ComputedActiveSkillStats,
+  HotbarSlotId,
+  SkillSocketInstanceState,
+  SupportGemId,
+  computeActiveSkillWithSockets,
+} from '../skills/activeSkillsAndSockets';
 
 export interface ItemInstance {
   instanceId: string;
@@ -43,8 +60,18 @@ export interface CharacterVisualEquipment {
   hasCloak: boolean;
   hasBeltLantern: boolean;
   hasShield: boolean;
-  mainHandDefId: string | null;
+  mainHandVisual: 'none' | 'sword' | 'quarterstaff';
 }
+
+/**
+ * Class Starting 30 Attribute Points (Manual Section 1 & 10):
+ * - Wanderer: 10 STR / 10 DEX / 10 INT (= 30)
+ * - Leva Jr (PoE 2 Monk): 6 STR / 14 DEX / 10 INT (= 30)
+ */
+export const CLASS_STARTING_ATTRIBUTES: Record<SkillTreeClassId, BaseAttributes> = {
+  wanderer: { str: 10, dex: 10, int: 10 },
+  leva_junior: { str: 6, dex: 14, int: 10 },
+};
 
 export class SpatialItemGrid {
   private readonly placements = new Map<string, GridPlacement>();
@@ -206,14 +233,93 @@ export class InventorySystem {
   private readonly equipped = new Map<EquipmentSlotId, ItemInstance>();
   private craftSlotItem: ItemInstance | null = null;
 
-  // Manual Section 1: 30 base points (10/10/10) + +3 points per level gained
+  private activeClassId: SkillTreeClassId = 'wanderer';
   private characterLevel = 1;
-  private allocatedAttrs: BaseAttributes = { str: 10, dex: 10, int: 10 };
+  /** Bonus attribute points spent OVER the class's starting 30 points */
+  private bonusAttrs: BaseAttributes = { str: 0, dex: 0, int: 0 };
   private unallocatedAttrPoints = 3;
+
+  /** Allocated passive node ranks per class in Window 1 ([P] Passive Tree) */
+  private readonly skillRanksByClass: Record<SkillTreeClassId, Record<string, number>> = {
+    wanderer: {},
+    leva_junior: {},
+  };
+  private bonusSandboxSkillPoints = 0;
+
+  /** Window 2 ([K] Active Skill Tree) & Window 3 ([G] Skills & Sockets PoE 2) state per class */
+  private readonly activeSkillStatesByClass: Record<
+    SkillTreeClassId,
+    Record<string, SkillSocketInstanceState>
+  > = {
+    wanderer: {},
+    leva_junior: {},
+  };
+  private readonly hotbarBindingsByClass: Record<
+    SkillTreeClassId,
+    Record<HotbarSlotId, string | null>
+  > = {
+    wanderer: {
+      LMB: 'wanderer_strike',
+      MMB: null,
+      RMB: 'heavy_cleave',
+      KeyQ: null,
+      KeyE: null,
+      KeyR: null,
+      KeyT: null,
+      KeyV: null,
+    },
+    leva_junior: {
+      LMB: 'monk_combo_strike',
+      MMB: null,
+      RMB: 'wind_palm_dash',
+      KeyQ: null,
+      KeyE: null,
+      KeyR: null,
+      KeyT: null,
+      KeyV: null,
+    },
+  };
+  private bonusSandboxActiveSkillPoints = 0;
 
   private readonly craftRng = new SeededRandom(0x7a11ce);
   private nextIdCounter = 1;
   private version = 0;
+
+  constructor() {
+    this.initDefaultActiveSkills();
+  }
+
+  private initDefaultActiveSkills(): void {
+    // Starter LMB & RMB skills unlocked at Rank 1 with 2–3 sockets ready in [G]!
+    this.activeSkillStatesByClass.wanderer = {
+      wanderer_strike: {
+        skillId: 'wanderer_strike',
+        rank: 1,
+        socketCount: 2,
+        sockets: [null, null, null, null],
+      },
+      heavy_cleave: {
+        skillId: 'heavy_cleave',
+        rank: 1,
+        socketCount: 3,
+        sockets: [null, null, null, null],
+      },
+    };
+    this.activeSkillStatesByClass.leva_junior = {
+      monk_combo_strike: {
+        skillId: 'monk_combo_strike',
+        rank: 1,
+        socketCount: 3,
+        sockets: [null, null, null, null],
+      },
+      wind_palm_dash: {
+        skillId: 'wind_palm_dash',
+        rank: 1,
+        socketCount: 3,
+        sockets: [null, null, null, null],
+      },
+    };
+  }
 
   public bumpVersion(): void {
     this.version++;
@@ -223,13 +329,20 @@ export class InventorySystem {
     return this.version;
   }
 
+  public getActiveClassId(): SkillTreeClassId {
+    return this.activeClassId;
+  }
+
+  public setActiveClassId(classId: SkillTreeClassId): void {
+    if (this.activeClassId === classId) return;
+    this.activeClassId = classId;
+    this.version++;
+  }
+
   public getLevel(): number {
     return this.characterLevel;
   }
 
-  /**
-   * Adjusts character level (1..100) per Manual Section 1, granting +3 attribute points per level up!
-   */
   public setCharacterLevel(targetLevel: number): void {
     const nextLvl = clamp(Math.floor(targetLevel), 1, 100);
     if (nextLvl === this.characterLevel) return;
@@ -237,25 +350,14 @@ export class InventorySystem {
     this.characterLevel = nextLvl;
     if (diff > 0) {
       this.unallocatedAttrPoints += diff * 3;
-    } else {
-      // On level reset to 1, reset attributes cleanly to baseline + 3 test points
-      if (nextLvl === 1) {
-        this.allocatedAttrs = { str: 10, dex: 10, int: 10 };
-        this.unallocatedAttrPoints = 3;
-      } else {
-        const totalExpected = 3 + (nextLvl - 1) * 3;
-        const spent =
-          this.allocatedAttrs.str -
-          10 +
-          (this.allocatedAttrs.dex - 10) +
-          (this.allocatedAttrs.int - 10);
-        if (spent > totalExpected) {
-          this.allocatedAttrs = { str: 10, dex: 10, int: 10 };
-          this.unallocatedAttrPoints = totalExpected;
-        } else {
-          this.unallocatedAttrPoints = Math.max(0, totalExpected - spent);
-        }
-      }
+    } else if (nextLvl === 1) {
+      this.bonusAttrs = { str: 0, dex: 0, int: 0 };
+      this.unallocatedAttrPoints = 3;
+      this.bonusSandboxSkillPoints = 0;
+      this.bonusSandboxActiveSkillPoints = 0;
+      this.skillRanksByClass.wanderer = {};
+      this.skillRanksByClass.leva_junior = {};
+      this.initDefaultActiveSkills();
     }
     this.version++;
   }
@@ -263,6 +365,291 @@ export class InventorySystem {
   public addLevels(delta: number): void {
     this.setCharacterLevel(this.characterLevel + delta);
   }
+
+  // =========================================================================
+  // UNIFIED CLASS SKILL TREE MANAGEMENT (1 point at Lvl 1 + 1 per level!)
+  // =========================================================================
+
+  public getSkillRanks(classId: SkillTreeClassId = this.activeClassId): Readonly<Record<string, number>> {
+    return this.skillRanksByClass[classId];
+  }
+
+  public getNodeRank(nodeId: string, classId: SkillTreeClassId = this.activeClassId): number {
+    return this.skillRanksByClass[classId][nodeId] ?? 0;
+  }
+
+  public getTotalSkillPointsBudget(): number {
+    // 2 starting points at Level 1 so the player can immediately try BOTH Hollow Palm & Qi Flow! + 1 per level up
+    return 2 + (this.characterLevel - 1) + this.bonusSandboxSkillPoints;
+  }
+
+  public getSpentSkillPoints(classId: SkillTreeClassId = this.activeClassId): number {
+    const map = this.skillRanksByClass[classId];
+    let sum = 0;
+    for (const v of Object.values(map)) sum += v;
+    return sum;
+  }
+
+  public getAvailableSkillPoints(classId: SkillTreeClassId = this.activeClassId): number {
+    return Math.max(0, this.getTotalSkillPointsBudget() - this.getSpentSkillPoints(classId));
+  }
+
+  public grantSandboxSkillPoints(amount = 3): void {
+    this.bonusSandboxSkillPoints += amount;
+    this.version++;
+  }
+
+  public checkSkillNodeUnlockState(
+    nodeId: string,
+    classId: SkillTreeClassId = this.activeClassId
+  ): { canAllocate: boolean; reason?: string } {
+    const tree = getSkillTreeForClass(classId);
+    const node = tree.nodes.find((n) => n.id === nodeId);
+    if (!node) return { canAllocate: false, reason: 'Узел не найден' };
+
+    const curRank = this.getNodeRank(nodeId, classId);
+    if (curRank >= node.maxRank) {
+      return { canAllocate: false, reason: 'Достигнут максимальный ранг умения' };
+    }
+    if (this.getAvailableSkillPoints(classId) <= 0) {
+      return { canAllocate: false, reason: 'Нет свободных очков умений' };
+    }
+    if (this.characterLevel < node.reqLevel) {
+      return { canAllocate: false, reason: `Требуется ${node.reqLevel} уровень героя` };
+    }
+    for (const reqId of node.prerequisites) {
+      if (this.getNodeRank(reqId, classId) <= 0) {
+        const reqNode = tree.nodes.find((n) => n.id === reqId);
+        return {
+          canAllocate: false,
+          reason: `Требуется умение: «${reqNode?.name ?? reqId}»`,
+        };
+      }
+    }
+    return { canAllocate: true };
+  }
+
+  public allocateSkillNode(
+    nodeId: string,
+    classId: SkillTreeClassId = this.activeClassId
+  ): boolean {
+    const check = this.checkSkillNodeUnlockState(nodeId, classId);
+    if (!check.canAllocate) return false;
+    const ranks = this.skillRanksByClass[classId];
+    ranks[nodeId] = (ranks[nodeId] ?? 0) + 1;
+    this.version++;
+    return true;
+  }
+
+  public respecSkillTree(classId: SkillTreeClassId = this.activeClassId): void {
+    this.skillRanksByClass[classId] = {};
+    this.version++;
+  }
+
+  // =========================================================================
+  // WINDOW 2 ([K] ACTIVE SKILL TREE) & WINDOW 3 ([G] POE 2 SOCKETS & HOTBAR)
+  // =========================================================================
+
+  public getClassActiveSkillDefs(
+    classId: SkillTreeClassId = this.activeClassId
+  ): readonly ActiveSkillDefinition[] {
+    return ACTIVE_SKILLS_BY_CLASS[classId];
+  }
+
+  public getActiveSkillState(
+    skillId: string,
+    classId: SkillTreeClassId = this.activeClassId
+  ): SkillSocketInstanceState | null {
+    return this.activeSkillStatesByClass[classId][skillId] ?? null;
+  }
+
+  public getActiveSkillRank(
+    skillId: string,
+    classId: SkillTreeClassId = this.activeClassId
+  ): number {
+    return this.activeSkillStatesByClass[classId][skillId]?.rank ?? 0;
+  }
+
+  public getTotalActiveSkillPointsBudget(): number {
+    // 2 starter skills pre-invested (2 pts) + 2 free active skill points at Lvl 1 + 1 per level!
+    return 4 + (this.characterLevel - 1) + this.bonusSandboxActiveSkillPoints;
+  }
+
+  public getSpentActiveSkillPoints(classId: SkillTreeClassId = this.activeClassId): number {
+    let sum = 0;
+    for (const st of Object.values(this.activeSkillStatesByClass[classId])) {
+      sum += st.rank;
+    }
+    return sum;
+  }
+
+  public getAvailableActiveSkillPoints(classId: SkillTreeClassId = this.activeClassId): number {
+    return Math.max(
+      0,
+      this.getTotalActiveSkillPointsBudget() - this.getSpentActiveSkillPoints(classId)
+    );
+  }
+
+  public grantSandboxActiveSkillPoints(amount = 3): void {
+    this.bonusSandboxActiveSkillPoints += amount;
+    this.version++;
+  }
+
+  public checkActiveSkillUnlockState(
+    skillId: string,
+    classId: SkillTreeClassId = this.activeClassId
+  ): { canAllocate: boolean; reason?: string } {
+    const defs = ACTIVE_SKILLS_BY_CLASS[classId];
+    const def = defs.find((d) => d.id === skillId);
+    if (!def) return { canAllocate: false, reason: 'Скилл не найден' };
+
+    const curRank = this.getActiveSkillRank(skillId, classId);
+    if (curRank >= def.maxRank) {
+      return { canAllocate: false, reason: 'Максимальный уровень умения' };
+    }
+    if (this.getAvailableActiveSkillPoints(classId) <= 0) {
+      return { canAllocate: false, reason: 'Нет свободных очков активных скиллов' };
+    }
+    if (this.characterLevel < def.reqLevel) {
+      return { canAllocate: false, reason: `Требуется ${def.reqLevel} уровень героя` };
+    }
+    for (const pre of def.prerequisites) {
+      if (this.getActiveSkillRank(pre, classId) <= 0) {
+        const pDef = defs.find((d) => d.id === pre);
+        return { canAllocate: false, reason: `Требуется скилл: «${pDef?.name ?? pre}»` };
+      }
+    }
+    return { canAllocate: true };
+  }
+
+  public allocateActiveSkillRank(
+    skillId: string,
+    classId: SkillTreeClassId = this.activeClassId
+  ): boolean {
+    const chk = this.checkActiveSkillUnlockState(skillId, classId);
+    if (!chk.canAllocate) return false;
+
+    const map = this.activeSkillStatesByClass[classId];
+    const def = ACTIVE_SKILLS_BY_CLASS[classId].find((d) => d.id === skillId)!;
+    if (!map[skillId]) {
+      map[skillId] = {
+        skillId,
+        rank: 1,
+        socketCount: 2,
+        sockets: [null, null, null, null],
+      };
+      // Auto-bind to its default hotbar slot if that slot is currently empty!
+      if (def.defaultHotbarSlot && !this.hotbarBindingsByClass[classId][def.defaultHotbarSlot]) {
+        this.hotbarBindingsByClass[classId][def.defaultHotbarSlot] = skillId;
+      }
+    } else {
+      map[skillId]!.rank += 1;
+    }
+    this.version++;
+    return true;
+  }
+
+  public respecActiveSkills(classId: SkillTreeClassId = this.activeClassId): void {
+    this.initDefaultActiveSkills();
+    if (classId === 'leva_junior') {
+      this.hotbarBindingsByClass.leva_junior = {
+        LMB: 'monk_combo_strike',
+        MMB: null,
+        RMB: 'wind_palm_dash',
+        KeyQ: null,
+        KeyE: null,
+        KeyR: null,
+        KeyT: null,
+        KeyV: null,
+      };
+    } else {
+      this.hotbarBindingsByClass.wanderer = {
+        LMB: 'wanderer_strike',
+        MMB: null,
+        RMB: 'heavy_cleave',
+        KeyQ: null,
+        KeyE: null,
+        KeyR: null,
+        KeyT: null,
+        KeyV: null,
+      };
+    }
+    this.version++;
+  }
+
+  /** Rerolls PoE 2 socket count (1–4) on a learned skill in Window 3 [G] for testing! */
+  public rollSkillSockets(skillId: string, classId: SkillTreeClassId = this.activeClassId): number {
+    const st = this.activeSkillStatesByClass[classId][skillId];
+    if (!st) return 0;
+    // Cycle 1 -> 2 -> 3 -> 4 -> 2 so every click visibly tests more/fewer PoE 2 sockets!
+    const nextCount = (st.socketCount >= 4 ? 1 : st.socketCount + 1) as 1 | 2 | 3 | 4;
+    st.socketCount = nextCount;
+    for (let i = nextCount; i < 4; i++) {
+      st.sockets[i] = null;
+    }
+    this.version++;
+    return nextCount;
+  }
+
+  public socketSupportGem(
+    skillId: string,
+    socketIdx: number,
+    gemId: SupportGemId | null,
+    classId: SkillTreeClassId = this.activeClassId
+  ): { ok: boolean; reason?: string } {
+    const st = this.activeSkillStatesByClass[classId][skillId];
+    if (!st || socketIdx < 0 || socketIdx >= st.socketCount) {
+      return { ok: false, reason: 'Гнездо недоступно' };
+    }
+    if (gemId !== null) {
+      // PoE 2 rule: cannot put two identical Support Gems into the same Active Skill!
+      for (let i = 0; i < st.socketCount; i++) {
+        if (i !== socketIdx && st.sockets[i] === gemId) {
+          st.sockets[i] = null;
+        }
+      }
+    }
+    st.sockets[socketIdx] = gemId;
+    this.version++;
+    return { ok: true };
+  }
+
+  public bindSkillToHotbar(
+    slot: HotbarSlotId,
+    skillId: string | null,
+    classId: SkillTreeClassId = this.activeClassId
+  ): void {
+    const bar = this.hotbarBindingsByClass[classId];
+    if (skillId !== null) {
+      for (const k of Object.keys(bar) as HotbarSlotId[]) {
+        if (bar[k] === skillId && k !== slot) {
+          bar[k] = null;
+        }
+      }
+    }
+    bar[slot] = skillId;
+    this.version++;
+  }
+
+  public getHotbarBindings(
+    classId: SkillTreeClassId = this.activeClassId
+  ): Readonly<Record<HotbarSlotId, string | null>> {
+    return this.hotbarBindingsByClass[classId];
+  }
+
+  public getComputedActiveSkill(
+    skillId: string,
+    classId: SkillTreeClassId = this.activeClassId
+  ): ComputedActiveSkillStats | null {
+    const def = ACTIVE_SKILLS_BY_CLASS[classId].find((d) => d.id === skillId);
+    const st = this.activeSkillStatesByClass[classId][skillId];
+    if (!def || !st || st.rank <= 0) return null;
+    return computeActiveSkillWithSockets(def, st);
+  }
+
+  // =========================================================================
+  // INVENTORY, CRAFTING & PROCEDURAL ITEM GENERATOR
+  // =========================================================================
 
   public getBagPlacements(): GridPlacement[] {
     return this.bag.getPlacements();
@@ -311,24 +698,24 @@ export class InventorySystem {
     return { ok: true, audioMaterial: item.def.audioMaterial };
   }
 
-  /**
-   * Generates a procedural test item for any slot/iLvl/rarity and places it into
-   * the Crafting Altar Slot (if empty and requested) or into the Backpack!
-   */
   public generateTestItem(
-    slot: EquipmentSlotId,
+    presetOrSlot: string,
     itemLevel: number,
     rarity: ItemRarity,
-    preferCraftSlot = false
+    preferCraftSlot = false,
+    explicitArchetype?: ArmorBaseArchetypeId
   ): { ok: boolean; item?: ItemInstance; placedIn?: 'craft' | 'bag' } {
     const seq = this.nextIdCounter++;
-    const defId = `proc_${slot}_${seq}`;
+    const defId = `proc_${presetOrSlot}_${seq}`;
+    const defaultArch: ArmorBaseArchetypeId =
+      this.activeClassId === 'leva_junior' ? 'dex_int_monk' : 'str_armor';
     const { def, craftMeta } = generateProceduralItem(
       defId,
-      slot,
+      presetOrSlot,
       itemLevel,
       rarity,
-      this.craftRng
+      this.craftRng,
+      explicitArchetype ?? defaultArch
     );
     const instance: ItemInstance = {
       instanceId: `item_${seq}`,
@@ -357,9 +744,6 @@ export class InventorySystem {
     return { ok: false };
   }
 
-  /**
-   * Ensures static starter items can ALSO be crafted on the workbench by lazily deriving CraftableItemMeta!
-   */
   private ensureItemCraftMeta(item: ItemInstance): CraftableItemMeta {
     if (item.craftMeta) return item.craftMeta;
     const d = item.def;
@@ -368,7 +752,8 @@ export class InventorySystem {
       d.slot,
       d.itemLevel,
       d.rarity,
-      this.craftRng
+      this.craftRng,
+      this.activeClassId === 'leva_junior' ? 'dex_int_monk' : 'str_armor'
     );
     item.craftMeta = generated.craftMeta;
     return item.craftMeta;
@@ -391,9 +776,6 @@ export class InventorySystem {
     return { ok: res.ok, message: res.message };
   }
 
-  /**
-   * Deletes an item from Bag, Craft Slot, Equipped Slot, or Chest (for the Test Item Disintegrator!).
-   */
   public deleteItemById(instanceId: string, chestGrid?: SpatialItemGrid): boolean {
     if (this.bag.remove(instanceId)) {
       this.version++;
@@ -427,7 +809,7 @@ export class InventorySystem {
 
   public allocateAttribute(attr: keyof BaseAttributes): boolean {
     if (this.unallocatedAttrPoints <= 0) return false;
-    this.allocatedAttrs[attr] += 1;
+    this.bonusAttrs[attr] += 1;
     this.unallocatedAttrPoints -= 1;
     this.version++;
     return true;
@@ -439,13 +821,9 @@ export class InventorySystem {
   }
 
   public respecAttributes(): void {
-    const spentOverBase =
-      this.allocatedAttrs.str -
-      10 +
-      (this.allocatedAttrs.dex - 10) +
-      (this.allocatedAttrs.int - 10);
-    this.allocatedAttrs = { str: 10, dex: 10, int: 10 };
-    this.unallocatedAttrPoints += Math.max(0, spentOverBase);
+    const spent = this.bonusAttrs.str + this.bonusAttrs.dex + this.bonusAttrs.int;
+    this.bonusAttrs = { str: 0, dex: 0, int: 0 };
+    this.unallocatedAttrPoints += Math.max(0, spent);
     this.version++;
   }
 
@@ -473,18 +851,13 @@ export class InventorySystem {
     return { ok: true, item: instance };
   }
 
-  /**
-   * Equips the starter set using ALREADY EXISTING items without spawning duplicate copies!
-   */
   public equipStarterSetWithoutDuplicates(chestGrid: SpatialItemGrid): void {
     for (const defId of STARTER_CHEST_LOOT_IDS) {
       const def = ITEM_DEFINITIONS[defId];
       if (!def) continue;
 
       const curEq = this.equipped.get(def.slot);
-      if (curEq && curEq.defId === defId) {
-        continue;
-      }
+      if (curEq && curEq.defId === defId) continue;
 
       const inBag = this.bag.findByDefId(defId);
       if (inBag) {
@@ -564,6 +937,22 @@ export class InventorySystem {
     if (!this.isCompatibleSlot(item.def, slot)) {
       return { ok: false, swappedOut: null };
     }
+    // Two-handed quarterstaff unequips offHand shield automatically if bag has room!
+    if (slot === 'mainHand' && item.def.visualWeaponKind === 'quarterstaff') {
+      const curShield = this.equipped.get('offHand');
+      if (curShield && !this.bag.putFirstFree(curShield)) {
+        return { ok: false, swappedOut: null };
+      }
+      if (curShield) this.equipped.delete('offHand');
+    }
+    if (slot === 'offHand') {
+      const curMain = this.equipped.get('mainHand');
+      if (curMain?.def.visualWeaponKind === 'quarterstaff') {
+        if (!this.bag.putFirstFree(curMain)) return { ok: false, swappedOut: null };
+        this.equipped.delete('mainHand');
+      }
+    }
+
     const prev = this.equipped.get(slot) ?? null;
     this.equipped.set(slot, item);
     this.version++;
@@ -596,6 +985,21 @@ export class InventorySystem {
     const item = entry.item;
     const slot = explicitSlot ?? item.def.slot;
     if (!this.isCompatibleSlot(item.def, slot)) return { ok: false };
+
+    // Handle 2H quarterstaff <-> shield interaction cleanly
+    if (slot === 'mainHand' && item.def.visualWeaponKind === 'quarterstaff') {
+      const curShield = this.equipped.get('offHand');
+      if (curShield) {
+        if (!this.bag.putFirstFree(curShield)) return { ok: false };
+        this.equipped.delete('offHand');
+      }
+    } else if (slot === 'offHand') {
+      const curMain = this.equipped.get('mainHand');
+      if (curMain?.def.visualWeaponKind === 'quarterstaff') {
+        if (!this.bag.putFirstFree(curMain)) return { ok: false };
+        this.equipped.delete('mainHand');
+      }
+    }
 
     const prevEquipped = this.equipped.get(slot) ?? null;
     sourceGrid.remove(instanceId);
@@ -638,19 +1042,42 @@ export class InventorySystem {
     return { ok: true, audioMaterial: eqItem.def.audioMaterial };
   }
 
-  public computeManualSheet(): ComputedManualSheet {
+  public computeManualSheet(
+    combatBuffs: DynamicCombatBuffState = { activeQiCharges: 0, windStepActive: false }
+  ): ComputedManualSheet {
     const defs: ItemDefinition[] = [];
     for (const inst of this.equipped.values()) {
       defs.push(inst.def);
     }
     const bonuses = accumulateEquipmentBonuses(defs);
     const weapon = this.equipped.get('mainHand')?.def.weapon ?? UNARMED_WEAPON_TEMPLATE;
+
+    // Accumulate Unified Class Skill Tree bonuses & modifiers!
+    const skillMods: ComputedSkillModifiers = createZeroSkillModifiers();
+    const tree = getSkillTreeForClass(this.activeClassId);
+    const allocatedRanks = this.skillRanksByClass[this.activeClassId];
+    for (const node of tree.nodes) {
+      const rank = allocatedRanks[node.id] ?? 0;
+      if (rank > 0) {
+        node.applyEffect(rank, allocatedRanks, bonuses, skillMods, weapon.isUnarmed);
+      }
+    }
+
+    const baseStart = CLASS_STARTING_ATTRIBUTES[this.activeClassId];
+    const totalAllocatedAttrs: BaseAttributes = {
+      str: baseStart.str + this.bonusAttrs.str,
+      dex: baseStart.dex + this.bonusAttrs.dex,
+      int: baseStart.int + this.bonusAttrs.int,
+    };
+
     return computeManualCharacterSheet(
       this.characterLevel,
-      this.allocatedAttrs,
+      totalAllocatedAttrs,
       this.unallocatedAttrPoints,
       bonuses,
-      weapon
+      weapon,
+      skillMods,
+      combatBuffs
     );
   }
 
@@ -658,6 +1085,11 @@ export class InventorySystem {
     const mainWeapon = this.equipped.get('mainHand');
     const offHand = this.equipped.get('offHand');
     const sheet = this.computeManualSheet();
+    const mainHandVisual = mainWeapon
+      ? mainWeapon.def.visualWeaponKind === 'quarterstaff'
+        ? 'quarterstaff'
+        : 'sword'
+      : 'none';
     return {
       hasHelm: this.equipped.has('helm'),
       hasChest: this.equipped.has('chest'),
@@ -666,7 +1098,7 @@ export class InventorySystem {
       hasCloak: this.equipped.has('cosmeticCloak'),
       hasBeltLantern: sheet.grantsLightRadius,
       hasShield: offHand !== undefined,
-      mainHandDefId: mainWeapon ? 'wooden_sword' : null,
+      mainHandVisual,
     };
   }
 }

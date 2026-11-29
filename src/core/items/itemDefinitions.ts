@@ -23,6 +23,8 @@ export type EquipmentSlotId =
 
 export type ItemRarity = 'normal' | 'magic' | 'rare' | 'unique';
 
+export type ArmorBaseArchetypeId = 'str_armor' | 'dex_evasion' | 'int_es' | 'dex_int_monk';
+
 export type ItemAudioMaterial =
   | 'wood'
   | 'leather'
@@ -41,6 +43,21 @@ export interface ItemAffixDisplay {
   rangeLabel: string;
 }
 
+/**
+ * Explicit Path of Exile-style Local Defense Base shown directly in the header of every
+ * Normal (White), Magic (Blue), and Rare (Yellow) armor/shield piece!
+ */
+export interface ItemDefenseHeaderStats {
+  baseArmor?: number;
+  effectiveArmor?: number;
+  baseEvasion?: number;
+  effectiveEvasion?: number;
+  baseEnergyShield?: number;
+  effectiveEnergyShield?: number;
+  baseBlockChancePct?: number;
+  effectiveBlockChancePct?: number;
+}
+
 export interface ItemDefinition {
   id: string;
   name: string;
@@ -52,10 +69,12 @@ export interface ItemDefinition {
   gridHeight: number;
   audioMaterial: ItemAudioMaterial;
   iconGlyph: string;
+  visualWeaponKind?: 'sword' | 'quarterstaff';
   reqStr?: number;
   reqDex?: number;
   reqInt?: number;
   weapon?: WeaponBaseTemplate;
+  defenseHeader?: ItemDefenseHeaderStats;
   affixes: ItemAffixDisplay[];
   applyBonuses?: (b: EquipmentStatBonuses) => void;
   flavorText: string;
@@ -73,7 +92,8 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 3,
     audioMaterial: 'wood',
     iconGlyph: '🗡',
-    reqStr: 8,
+    visualWeaponKind: 'sword',
+    reqStr: 6,
     reqDex: 8,
     weapon: {
       baseDamage: 11,
@@ -107,10 +127,68 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     flavorText: 'Грубо отёсанный ясеневый клинок. Палка, с которой начинается путь каждого безднаря.',
   },
 
+  monk_quarterstaff: {
+    id: 'monk_quarterstaff',
+    name: 'Окованный боевой шест послушника',
+    typeLine: 'Боевой посох Монаха (DEX / INT)',
+    slot: 'mainHand',
+    rarity: 'magic',
+    itemLevel: 5,
+    gridWidth: 2,
+    gridHeight: 4,
+    audioMaterial: 'wood',
+    iconGlyph: '🥢',
+    visualWeaponKind: 'quarterstaff',
+    reqDex: 12,
+    reqInt: 10,
+    weapon: {
+      baseDamage: 16,
+      baseAttackSpeed: 1.42,
+      baseCritChancePct: 7.5,
+      range: 2.48,
+      cleaveArcDeg: 128,
+      addedDamageEffectiveness: 1.25,
+      isUnarmed: false,
+    },
+    defenseHeader: {
+      baseBlockChancePct: 20,
+      effectiveBlockChancePct: 20,
+    },
+    affixes: [
+      {
+        kind: 'implicit',
+        tier: 5,
+        modGroup: 'implicit_staff_block',
+        label: '+20% шанс блока боевым посохом (Встроенное)',
+        rangeLabel: '20%',
+      },
+      {
+        kind: 'prefix',
+        tier: 5,
+        modGroup: 'wpn_flat_light',
+        label: '+4 к урону Молнией',
+        rangeLabel: '2–4',
+      },
+      {
+        kind: 'suffix',
+        tier: 5,
+        modGroup: 'inc_as',
+        label: '+8% к скорости атаки',
+        rangeLabel: '5–8%',
+      },
+    ],
+    applyBonuses: (b) => {
+      b.blockChancePct += 20;
+      b.addedFlatDamage.lightning += 4;
+      b.incAttackSpeedPct += 8;
+    },
+    flavorText: 'Ясеневый шест с бронзовыми набалдашниками — гудит при каждом вращении.',
+  },
+
   oak_buckler: {
     id: 'oak_buckler',
     name: 'Окованный щит дозорного',
-    typeLine: 'Малый щит (Броня / Уворот)',
+    typeLine: 'Малый щит (Броня)',
     slot: 'offHand',
     rarity: 'magic',
     itemLevel: 4,
@@ -118,22 +196,14 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 2,
     audioMaterial: 'wood',
     iconGlyph: '🛡',
-    reqStr: 10,
+    reqStr: 6,
+    defenseHeader: {
+      baseBlockChancePct: 24,
+      effectiveBlockChancePct: 28,
+      baseArmor: 16,
+      effectiveArmor: 28,
+    },
     affixes: [
-      {
-        kind: 'implicit',
-        tier: 5,
-        modGroup: 'implicit_shield_block',
-        label: '24% базовый шанс блока щитом',
-        rangeLabel: '24%',
-      },
-      {
-        kind: 'prefix',
-        tier: 5,
-        modGroup: 'inc_block',
-        label: '+4% к шансу блока',
-        rangeLabel: '3–4%',
-      },
       {
         kind: 'prefix',
         tier: 5,
@@ -141,10 +211,18 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
         label: '+12 к Броне',
         rangeLabel: '7–14',
       },
+      {
+        kind: 'suffix',
+        tier: 5,
+        modGroup: 'res_fire',
+        label: '+10% к сопротивлению Огню',
+        rangeLabel: '8–12%',
+      },
     ],
     applyBonuses: (b) => {
       b.blockChancePct += 28;
-      b.flatArmor += 12;
+      b.flatArmor += 28;
+      b.resistances.fire += 10;
     },
     flavorText: 'Принимает на себя и ржавые стрелы, и неловкие оправдания.',
   },
@@ -152,7 +230,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
   quilted_brigandine: {
     id: 'quilted_brigandine',
     name: 'Поношенная стёганая куртка',
-    typeLine: 'Нагрудник (Сила / Ловкость)',
+    typeLine: 'Нагрудник (Уклонение / Энерг. щит)',
     slot: 'chest',
     rarity: 'rare',
     itemLevel: 5,
@@ -160,15 +238,21 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 3,
     audioMaterial: 'leather',
     iconGlyph: '🥋',
-    reqStr: 10,
     reqDex: 10,
+    reqInt: 8,
+    defenseHeader: {
+      baseEvasion: 28,
+      effectiveEvasion: 52,
+      baseEnergyShield: 12,
+      effectiveEnergyShield: 22,
+    },
     affixes: [
       {
         kind: 'prefix',
         tier: 5,
-        modGroup: 'hybrid_ar_ev_chest',
-        label: '+20 к Броне / +28 к Увороту',
-        rangeLabel: '10–20 / 15–30',
+        modGroup: 'flat_evasion',
+        label: '+24 к Увороту',
+        rangeLabel: '22–45',
       },
       {
         kind: 'prefix',
@@ -186,8 +270,8 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       },
     ],
     applyBonuses: (b) => {
-      b.flatArmor += 20;
-      b.flatEvasion += 28;
+      b.flatEvasion += 52;
+      b.flatEnergyShield += 22;
       b.flatHp += 14;
       b.resistances.fire += 12;
     },
@@ -197,7 +281,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
   iron_nasal_helm: {
     id: 'iron_nasal_helm',
     name: 'Кованый стальной шлем',
-    typeLine: 'Шлем (Сила / Интеллект)',
+    typeLine: 'Шлем (Броня)',
     slot: 'helm',
     rarity: 'magic',
     itemLevel: 4,
@@ -205,15 +289,18 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 2,
     audioMaterial: 'iron',
     iconGlyph: '🪖',
-    reqStr: 10,
-    reqInt: 10,
+    reqStr: 6,
+    defenseHeader: {
+      baseArmor: 18,
+      effectiveArmor: 30,
+    },
     affixes: [
       {
         kind: 'prefix',
         tier: 5,
-        modGroup: 'flat_ar_es_helm',
-        label: '+14 к Броне / +10 к Энергетическому щиту',
-        rangeLabel: '7–14 / 6–10',
+        modGroup: 'flat_armor',
+        label: '+12 к Броне',
+        rangeLabel: '7–14',
       },
       {
         kind: 'suffix',
@@ -224,8 +311,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       },
     ],
     applyBonuses: (b) => {
-      b.flatArmor += 14;
-      b.flatEnergyShield += 10;
+      b.flatArmor += 30;
       b.resistances.cold += 11;
     },
     flavorText: 'Холодное северное железо с рунической подкладкой под куполом.',
@@ -234,7 +320,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
   leather_vambraces: {
     id: 'leather_vambraces',
     name: 'Кожаные наручи странника',
-    typeLine: 'Перчатки (Ловкость)',
+    typeLine: 'Перчатки (Уклонение)',
     slot: 'gloves',
     rarity: 'rare',
     itemLevel: 4,
@@ -243,6 +329,10 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     audioMaterial: 'leather',
     iconGlyph: '🧤',
     reqDex: 10,
+    defenseHeader: {
+      baseEvasion: 16,
+      effectiveEvasion: 34,
+    },
     affixes: [
       {
         kind: 'prefix',
@@ -250,13 +340,6 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
         modGroup: 'flat_ev_gloves',
         label: '+18 к Увороту',
         rangeLabel: '10–20',
-      },
-      {
-        kind: 'prefix',
-        tier: 5,
-        modGroup: 'flat_light_dmg',
-        label: '+2 к урону Молнией к атакам',
-        rangeLabel: '1–2',
       },
       {
         kind: 'suffix',
@@ -274,8 +357,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       },
     ],
     applyBonuses: (b) => {
-      b.flatEvasion += 18;
-      b.addedFlatDamage.lightning += 2;
+      b.flatEvasion += 34;
       b.incAttackSpeedPct += 8;
       b.resistances.lightning += 10;
     },
@@ -285,7 +367,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
   traveler_boots: {
     id: 'traveler_boots',
     name: 'Подкованные походные сапоги',
-    typeLine: 'Сапоги (Сила / Ловкость)',
+    typeLine: 'Сапоги (Уклонение)',
     slot: 'boots',
     rarity: 'rare',
     itemLevel: 4,
@@ -293,8 +375,11 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 2,
     audioMaterial: 'leather',
     iconGlyph: '🥾',
-    reqStr: 8,
     reqDex: 8,
+    defenseHeader: {
+      baseEvasion: 16,
+      effectiveEvasion: 16,
+    },
     affixes: [
       {
         kind: 'prefix',
@@ -306,9 +391,9 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       {
         kind: 'prefix',
         tier: 5,
-        modGroup: 'flat_ar_boots',
-        label: '+12 к Броне',
-        rangeLabel: '7–14',
+        modGroup: 'flat_hp',
+        label: '+8 к максимуму Здоровья',
+        rangeLabel: '5–9',
       },
       {
         kind: 'suffix',
@@ -319,8 +404,9 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
       },
     ],
     applyBonuses: (b) => {
+      b.flatEvasion += 16;
       b.moveSpeedPct += 14;
-      b.flatArmor += 12;
+      b.flatHp += 8;
       b.cdrPct += 6;
     },
     flavorText: 'Прощайте, отбитые об холодную брусчатку пятки.',

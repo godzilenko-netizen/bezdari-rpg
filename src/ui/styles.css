@@ -567,7 +567,7 @@ select {
 }
 
 /* ==========================================================================
-   PATH OF EXILE 2 SPLIT CORNER HUD
+   MONUMENTAL PATH OF EXILE 2 SPLIT CORNER HUD (SCALED UP ~1.75x)
    ========================================================================== */
 
 .poe-corner-left {
@@ -592,40 +592,40 @@ select {
 
 .corner-orb-shell {
   position: relative;
-  width: 116px;
-  height: 116px;
-  padding: 7px;
-  background: radial-gradient(circle at 50% 50%, #2a241d 0%, #12100e 72%, #08090c 100%);
-  border-top: 2px solid #8a6d43;
-  border-right: 2px solid #6e5534;
-  border-radius: 0 58px 0 0;
-  box-shadow: 0 -4px 22px rgba(0, 0, 0, 0.9);
+  width: 194px;
+  height: 194px;
+  padding: 10px;
+  background: radial-gradient(circle at 50% 50%, #2d261e 0%, #14110f 72%, #08090c 100%);
+  border-top: 3px solid #9c7a4b;
+  border-right: 3px solid #785d38;
+  border-radius: 0 97px 0 0;
+  box-shadow: 0 -6px 32px rgba(0, 0, 0, 0.94);
 }
 
 .poe-corner-right .corner-orb-shell {
   border-right: none;
-  border-left: 2px solid #6e5534;
-  border-radius: 58px 0 0 0;
+  border-left: 3px solid #785d38;
+  border-radius: 97px 0 0 0;
 }
 
 .vital-orb {
   position: relative;
-  width: 100px;
-  height: 100px;
+  width: 172px;
+  height: 172px;
   border-radius: 50%;
   background: radial-gradient(circle at 50% 32%, #1d2029 0%, #07080c 100%);
-  border: 2px solid #9c7948;
+  border: 3px solid #b58d54;
   box-shadow:
-    inset 0 0 20px rgba(0, 0, 0, 0.96),
-    0 0 10px rgba(0, 0, 0, 0.9);
+    inset 0 0 32px rgba(0, 0, 0, 0.96),
+    0 0 16px rgba(0, 0, 0, 0.92);
   overflow: hidden;
 }
 
 .vital-orb.has-es {
   border-color: #63b3ed;
   box-shadow:
-    inset 0 0 18px rgba(0, 0, 0, 0.95),
-    0 0 14px rgba(99, 179, 237, 0.55);
+    inset 0 0 26px rgba(0, 0, 0, 0.95),
+    0 0 22px rgba(99, 179, 237, 0.65);
 }
 
 .vital-orb-fill {
@@ -638,36 +638,40 @@ select {
 }
 
 .vital-orb.hp .vital-orb-fill {
-  background: radial-gradient(circle at 42% 28%, #e03c31 0%, #8f1612 58%, #470707 100%);
-  box-shadow: inset 0 3px 10px rgba(255, 175, 155, 0.42);
+  background: radial-gradient(circle at 42% 28%, #e64035 0%, #941712 58%, #4a0707 100%);
+  box-shadow: inset 0 4px 14px rgba(255, 180, 160, 0.45);
 }
 
 .vital-orb.mp .vital-orb-fill {
-  background: radial-gradient(circle at 42% 28%, #3c88eb 0%, #18448f 58%, #0a1d47 100%);
-  box-shadow: inset 0 3px 10px rgba(170, 215, 255, 0.44);
+  background: radial-gradient(circle at 42% 28%, #408ef0 0%, #194896 58%, #0a1d47 100%);
+  box-shadow: inset 0 4px 14px rgba(175, 220, 255, 0.46);
 }
 
 .vital-orb-gloss {
   position: absolute;
-  top: 9px;
-  left: 15px;
-  width: 32px;
-  height: 19px;
+  top: 16px;
+  left: 24px;
+  width: 56px;
+  height: 32px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 75%);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0) 75%);
   transform: rotate(-28deg);
   pointer-events: none;
 }
 
 .orb-value-tag {
   position: absolute;
-  top: -19px;
+  top: -28px;
   left: 50%;
   transform: translateX(-50%);
-  font-size: 11px;
+  padding: 2px 10px;
+  background: rgba(9, 11, 16, 0.84);
+  border: 1px solid rgba(156, 122, 75, 0.55);
+  border-radius: 3px;
+  font-size: 14px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  color: #dfd4c1;
+  color: #f4ead7;
   text-shadow: 0 1px 4px #000, 0 0 6px #000;
   white-space: nowrap;
   pointer-events: none;
@@ -676,19 +680,19 @@ select {
 .left-flask-console {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 12px 8px 10px;
-  background: linear-gradient(180deg, #1d1f26 0%, #0f1116 100%);
-  border-top: 2px solid #6e5736;
-  border-right: 2px solid #57442a;
-  box-shadow: 4px -4px 18px rgba(0, 0, 0, 0.85);
+  gap: 8px;
+  padding: 10px 14px 12px 12px;
+  background: linear-gradient(180deg, #1e2129 0%, #0e1015 100%);
+  border-top: 2px solid #7d623d;
+  border-right: 2px solid #614c2f;
+  box-shadow: 6px -6px 24px rgba(0, 0, 0, 0.88);
 }
 
 .stamina-bar-track {
   width: 100%;
-  height: 6px;
-  background: #0d0f14;
-  border: 1px solid #4d422d;
+  height: 9px;
+  background: #0b0d12;
+  border: 1px solid #5c4e36;
   overflow: hidden;
 }
 
@@ -702,34 +706,34 @@ select {
 .flask-console-body {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
+  gap: 10px;
 }
 
 .flask-slots-pair {
   display: flex;
-  gap: 5px;
+  gap: 7px;
 }
 
 .poe-flask-slot {
   position: relative;
-  width: 32px;
-  height: 58px;
-  background: linear-gradient(180deg, #161922 0%, #0c0e13 100%);
-  border: 1px solid #6e5738;
+  width: 48px;
+  height: 86px;
+  background: linear-gradient(180deg, #181c26 0%, #0c0e13 100%);
+  border: 1px solid #7a603e;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .flask-glass {
-  width: 18px;
-  height: 40px;
-  margin-top: 8px;
-  border: 1px solid rgba(220, 210, 190, 0.42);
-  border-radius: 4px 4px 6px 6px;
+  width: 28px;
+  height: 60px;
+  margin-top: 10px;
+  border: 1px solid rgba(230, 218, 198, 0.48);
+  border-radius: 5px 5px 8px 8px;
   position: relative;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(0, 0, 0, 0.52);
 }
 
 .flask-glass.life::after {
@@ -751,71 +755,102 @@ select {
 .console-aux-col {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .console-sys-row {
   display: flex;
-  gap: 4px;
+  gap: 6px;
 }
 
 .sys-mini-btn {
-  width: 28px;
-  height: 22px;
-  background: #232630;
-  border: 1px solid #6b5537;
-  color: #dfd2bc;
-  font-size: 12px;
+  width: 40px;
+  height: 40px;
+  background: linear-gradient(180deg, #272b38 0%, #171a23 100%);
+  border: 1px solid #7a603e;
+  color: #efe2cb;
+  font-size: 16px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  position: relative;
+  transition: border-color 0.12s ease, transform 0.1s ease;
+}
+
+.sys-mini-btn .mini-key {
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #cbb899;
+  line-height: 1;
+  margin-top: 2px;
 }
 
 .sys-mini-btn:hover {
   border-color: var(--bronze-bright);
   color: #fff;
-}
-
-.charm-slots-row {
-  display: flex;
-  gap: 4px;
-}
-
-.charm-socket {
-  width: 28px;
-  height: 30px;
-  background: #12141b;
-  border: 1px solid #4a3c29;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: rgba(180, 165, 140, 0.3);
-  font-size: 11px;
+  transform: translateY(-1px);
 }
 
 .right-skill-console {
   display: flex;
   flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px 12px 14px;
+  background: linear-gradient(180deg, #1e2129 0%, #0e1015 100%);
+  border-top: 2px solid #7d623d;
+  border-left: 2px solid #614c2f;
+  box-shadow: -6px -6px 24px rgba(0, 0, 0, 0.88);
+}
+
+.hud-resource-bars-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.qi-spheres-hud-row {
+  display: flex;
+  align-items: center;
   gap: 5px;
-  padding: 7px 10px 8px 12px;
-  background: linear-gradient(180deg, #1d1f26 0%, #0f1116 100%);
-  border-top: 2px solid #6e5736;
-  border-left: 2px solid #57442a;
-  box-shadow: -4px -4px 18px rgba(0, 0, 0, 0.85);
+  padding: 2px 8px;
+  background: rgba(12, 22, 34, 0.85);
+  border: 1px solid rgba(99, 179, 237, 0.45);
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #bee3f8;
+  white-space: nowrap;
+}
+
+.qi-orb-pip {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid #63b3ed;
+  background: rgba(15, 25, 38, 0.9);
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.qi-orb-pip.lit {
+  background: radial-gradient(circle at 38% 35%, #ffffff 0%, #63b3ed 55%, #2b6cb0 100%);
+  box-shadow: 0 0 8px rgba(99, 179, 237, 0.9);
 }
 
 .dodge-pips-clean {
   display: flex;
-  gap: 5px;
-  width: 100%;
+  gap: 6px;
+  flex: 1;
 }
 
 .dodge-pip {
   position: relative;
   flex: 1;
-  height: 6px;
-  background: #0d0f14;
+  height: 9px;
+  background: #0b0d12;
   border: 1px solid #4a5568;
   overflow: hidden;
 }
@@ -835,81 +870,133 @@ select {
 .skill-rows-stack {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 .skill-row {
   display: flex;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 6px;
 }
 
 .poe-skill-slot {
   position: relative;
-  width: 38px;
-  height: 38px;
-  background: linear-gradient(180deg, #1e222e 0%, #101219 100%);
-  border: 1px solid #695235;
+  width: 56px;
+  height: 56px;
+  background: linear-gradient(180deg, #212634 0%, #10131b 100%);
+  border: 1px solid #785e3c;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 17px;
+  font-size: 26px;
   color: #efe2cb;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.poe-skill-slot:hover {
+  border-color: var(--bronze-bright);
 }
 
 .poe-skill-slot.primary-lmb {
   border-color: var(--bronze-bright);
-  box-shadow: inset 0 0 10px rgba(255, 155, 60, 0.22);
+  box-shadow: inset 0 0 14px rgba(255, 155, 60, 0.24);
+}
+
+.poe-skill-slot.has-skill {
+  border-color: #9e7b4b;
+  background: radial-gradient(circle at 50% 36%, #2b3246 0%, #12151f 100%);
+}
+
+.poe-skill-slot.no-mana {
+  border-color: #c53030;
+  filter: saturate(0.55);
 }
 
 .poe-skill-slot.utility-btn {
   cursor: pointer;
-  width: 32px;
+  width: 44px;
   background: #191c25;
-  font-size: 13px;
+  font-size: 18px;
 }
 
 .slot-bind {
   position: absolute;
-  bottom: 1px;
-  right: 3px;
-  font-size: 8.5px;
+  bottom: 2px;
+  right: 4px;
+  font-size: 10.5px;
   font-weight: 700;
-  color: #b8a88f;
-  text-shadow: 0 1px 2px #000;
+  color: #d6c5aa;
+  text-shadow: 0 1px 3px #000, 0 0 4px #000;
+  z-index: 3;
+}
+
+.slot-mana-pill {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  padding: 0 3px;
+  background: rgba(11, 25, 48, 0.88);
+  border: 1px solid rgba(99, 179, 237, 0.45);
+  border-radius: 2px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #90cdf4;
+  z-index: 3;
+}
+
+.slot-cd-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(6, 8, 12, 0.76);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fbd38d;
+  z-index: 2;
 }
 
 .poe-edge-xp {
   position: absolute;
   bottom: 0;
-  left: 304px;
-  right: 334px;
-  height: 8px;
+  left: 462px;
+  right: 526px;
+  height: 11px;
   background: #0b0d12;
-  border-top: 1px solid #6b5333;
-  z-index: 22;
+  border-top: 1px solid #7d613b;
+  z-index: 21;
   pointer-events: auto;
 }
 
 .poe-level-plaque {
   position: absolute;
-  bottom: 9px;
+  bottom: 12px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 3px 16px 4px;
-  background: linear-gradient(180deg, #271f17 0%, #120f0c 100%);
-  border: 1px solid #a8824c;
+  padding: 5px 22px 6px;
+  background: linear-gradient(180deg, #2b2219 0%, #120f0c 100%);
+  border: 1px solid #bd9357;
   border-bottom: none;
-  border-radius: 5px 5px 0 0;
-  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.9);
+  border-radius: 6px 6px 0 0;
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.92);
   font-family: Georgia, 'Times New Roman', serif;
-  font-size: 12.5px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: #ffe6bd;
+  color: #ffe8c2;
   white-space: nowrap;
   z-index: 23;
   pointer-events: auto;
+}
+
+@media (max-width: 1260px) {
+  .poe-edge-xp {
+    left: 440px;
+    right: 495px;
+  }
 }
 
 .xp-bar-fill {
@@ -940,14 +1027,14 @@ select {
   top: 38px;
   left: 12px;
   width: min(770px, 50.5vw);
-  max-height: calc(100vh - 126px);
+  max-height: calc(100vh - 54px);
   overflow-y: auto;
   padding: 15px 20px 16px;
   background: linear-gradient(180deg, rgba(18, 20, 27, 0.98) 0%, rgba(11, 12, 17, 0.99) 100%);
   border: 1px solid #a67f4a;
   box-shadow: 14px 20px 54px rgba(0, 0, 0, 0.92);
   pointer-events: auto;
-  z-index: 27;
+  z-index: 33;
 }
 
 .stats-hero-banner {
@@ -1087,7 +1174,7 @@ select {
   border: 1px solid #a67f4a;
   box-shadow: 12px 18px 48px rgba(0, 0, 0, 0.9);
   pointer-events: auto;
-  z-index: 28;
+  z-index: 33;
 }
 
 /* Left Station Drawers: Crafting Table, Test Generator & Mirror of Incarnations */
@@ -1096,14 +1183,14 @@ select {
   top: 42px;
   left: 12px;
   width: min(670px, 49.5vw);
-  max-height: calc(100vh - 142px);
+  max-height: calc(100vh - 58px);
   overflow-y: auto;
   padding: 18px 22px 20px;
   background: linear-gradient(180deg, rgba(18, 20, 27, 0.98) 0%, rgba(11, 12, 17, 0.99) 100%);
   border: 1px solid #a67f4a;
   box-shadow: 14px 20px 54px rgba(0, 0, 0, 0.92);
   pointer-events: auto;
-  z-index: 28;
+  z-index: 33;
 }
 
 .craft-workbench-split {
@@ -1278,7 +1365,7 @@ select {
   top: 38px;
   right: 12px;
   width: min(624px, 47.5vw);
-  max-height: calc(100vh - 126px);
+  max-height: calc(100vh - 54px);
   overflow-x: hidden;
   overflow-y: auto;
   padding: 15px 21px 16px;
@@ -1286,7 +1373,7 @@ select {
   border: 1px solid #a67f4a;
   box-shadow: -14px 20px 54px rgba(0, 0, 0, 0.92);
   pointer-events: auto;
-  z-index: 28;
+  z-index: 33;
 }
 
 .inv-header {
@@ -1655,4 +1742,414 @@ select {
   border-top: 1px solid rgba(120, 145, 175, 0.25);
   padding-top: 5px;
   color: #93abc7;
+}
+
+
+/* ==========================================================================
+   POE EXPLICIT ARMOR / EVASION / ES BASE DEFENSE HEADER IN TOOLTIP
+   ========================================================================== */
+.tt-defense-block {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(145, 110, 63, 0.34);
+  font-size: 13px;
+  line-height: 1.45;
+  color: #e8dfd1;
+}
+
+.tt-def-num {
+  font-weight: 700;
+  color: #f6ebd9;
+}
+
+.tt-def-num.augmented {
+  color: #8eb4ff;
+}
+
+/* ==========================================================================
+   THREE DEDICATED BUILD WINDOWS:
+   1. [P] Древо Пассивок (Малые, Большие, Особые + Возвышение)
+   2. [K] Древо Активных Скиллов (в стиле Diablo II)
+   3. [G] Скиллы и Сокеты (в стиле Path of Exile 2, 1–4 гнезда поддержки)
+   ========================================================================== */
+
+.build-window-backdrop {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 7, 11, 0.72);
+  backdrop-filter: blur(2px);
+  pointer-events: auto;
+  z-index: 46;
+}
+
+.build-window-panel {
+  width: min(1150px, 94vw);
+  height: min(760px, 85vh);
+  display: flex;
+  flex-direction: column;
+  padding: 16px 22px 18px;
+  background: linear-gradient(180deg, rgba(16, 19, 27, 0.99) 0%, rgba(9, 11, 16, 0.99) 100%);
+  border: 2px solid #a8824c;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.95);
+}
+
+.build-win-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 11px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(168, 130, 76, 0.42);
+}
+
+.build-win-switcher {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.build-switch-pill {
+  padding: 7px 14px;
+  background: #171a24;
+  border: 1px solid #59472e;
+  color: #b8aa96;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.build-switch-pill.active {
+  background: linear-gradient(180deg, #3b2a19 0%, #241910 100%);
+  border-color: #f0c265;
+  color: #fff3de;
+  box-shadow: inset 0 0 12px rgba(240, 194, 101, 0.22);
+}
+
+.build-pts-badge {
+  padding: 5px 13px;
+  background: rgba(58, 42, 22, 0.72);
+  border: 1px solid #e6b467;
+  color: #fff0d1;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.build-tree-split {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 330px;
+  gap: 16px;
+  min-height: 0;
+}
+
+.tree-canvas-board {
+  position: relative;
+  border: 1px solid rgba(145, 110, 63, 0.48);
+  background:
+    radial-gradient(circle at 50% 14%, rgba(99, 179, 237, 0.14) 0%, transparent 48%),
+    radial-gradient(circle at 50% 60%, rgba(62, 45, 28, 0.34) 0%, rgba(8, 10, 15, 0.98) 85%);
+  overflow: hidden;
+}
+
+.ascendancy-locked-altar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 16px;
+  background: linear-gradient(90deg, rgba(24, 28, 40, 0.92) 0%, rgba(46, 36, 24, 0.94) 50%, rgba(24, 28, 40, 0.92) 100%);
+  border: 1px dashed #8a6d43;
+  color: #cbb898;
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  z-index: 4;
+  white-space: nowrap;
+}
+
+.tree-links-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Window 1 [P]: Passive Nodes (Small, Notable, Keystone) */
+.passive-node-btn {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 3;
+  background: radial-gradient(circle at 50% 35%, #242938 0%, #10131c 100%);
+  color: #efe2cb;
+  transition: transform 0.12s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.passive-node-btn.size-small {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 2px solid #5e5343;
+  font-size: 19px;
+}
+
+.passive-node-btn.size-notable {
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  border: 3px solid #9c7945;
+  box-shadow: 0 0 14px rgba(0, 0, 0, 0.85);
+  font-size: 25px;
+}
+
+.passive-node-btn.size-keystone {
+  width: 72px;
+  height: 72px;
+  border-radius: 6px;
+  border: 3px solid #b88e4f;
+  transform: translate(-50%, -50%) rotate(45deg);
+  box-shadow: 0 0 20px rgba(0, 0, 0, 0.9);
+  font-size: 27px;
+}
+
+.passive-node-btn.size-keystone .pnode-glyph {
+  transform: rotate(-45deg);
+}
+
+.passive-node-btn.size-keystone .pnode-rank-pill {
+  transform: rotate(-45deg);
+  bottom: -10px;
+  right: -10px;
+}
+
+.passive-node-btn.state-locked {
+  opacity: 0.52;
+  filter: grayscale(0.45);
+}
+
+.passive-node-btn.state-available {
+  border-color: #d4a45a;
+  box-shadow: 0 0 14px rgba(212, 164, 90, 0.42);
+}
+
+.passive-node-btn.state-allocated {
+  border-color: #ffd57e;
+  background: radial-gradient(circle at 50% 35%, #4a3720 0%, #1d160e 100%);
+  box-shadow: 0 0 20px rgba(255, 198, 92, 0.68);
+}
+
+.passive-node-btn.selected {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 3px;
+}
+
+.pnode-rank-pill {
+  position: absolute;
+  bottom: -7px;
+  padding: 1px 6px;
+  background: #0d1017;
+  border: 1px solid #8a6d43;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffe3b3;
+  white-space: nowrap;
+}
+
+/* Window 2 [K]: Diablo II Active Skill Plaque Nodes */
+.d2-skill-card {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 264px;
+  padding: 9px 11px;
+  background: linear-gradient(180deg, #212534 0%, #11141d 100%);
+  border: 2px solid #5f513d;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  z-index: 3;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.85);
+  transition: border-color 0.12s ease, transform 0.1s ease;
+}
+
+.d2-skill-card.state-locked {
+  opacity: 0.56;
+}
+
+.d2-skill-card.state-available {
+  border-color: #d4a45a;
+}
+
+.d2-skill-card.state-allocated {
+  border-color: #f0c265;
+  background: linear-gradient(180deg, #2e251b 0%, #15120e 100%);
+  box-shadow: 0 0 18px rgba(240, 194, 101, 0.35);
+}
+
+.d2-skill-card.selected {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
+
+.d2-skill-icon-box {
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  background: #0d1017;
+  border: 1px solid #8c6e44;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 25px;
+}
+
+.d2-skill-plus-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  background: #3d2b19;
+  border: 1px solid #f0b860;
+  color: #fff2d6;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tree-inspector-card {
+  padding: 16px 18px;
+  background: radial-gradient(circle at 50% 0%, rgba(56, 42, 26, 0.38) 0%, rgba(10, 12, 17, 0.96) 82%);
+  border: 1px solid #8a6b41;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow-y: auto;
+}
+
+/* Window 3 [G]: Path of Exile 2 Skills & Support Gem Sockets */
+.poe2-skills-scroll {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 6px;
+  min-height: 0;
+}
+
+.poe2-skill-row {
+  display: grid;
+  grid-template-columns: 280px 1fr auto;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+  background: linear-gradient(90deg, rgba(26, 30, 42, 0.95) 0%, rgba(14, 17, 24, 0.96) 100%);
+  border: 1px solid rgba(154, 119, 71, 0.48);
+  border-left: 4px solid var(--bronze-bright);
+}
+
+.poe2-sockets-chain {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.poe2-socket-link {
+  width: 16px;
+  height: 4px;
+  background: linear-gradient(90deg, #8a6c42 0%, #e0b367 50%, #8a6c42 100%);
+}
+
+.poe2-gem-socket {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 40%, #1b202d 0%, #090b10 100%);
+  border: 2px dashed #8a7350;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 21px;
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.1s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.poe2-gem-socket:hover {
+  transform: scale(1.06);
+  border-color: #ffd57e;
+}
+
+.poe2-gem-socket.filled {
+  border-style: solid;
+  box-shadow: 0 0 12px rgba(255, 210, 120, 0.45);
+}
+
+.hotbar-bind-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.hb-pill-btn {
+  padding: 3px 8px;
+  background: #151822;
+  border: 1px solid #544531;
+  color: #b8aa95;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.hb-pill-btn.active {
+  background: #3b2a18;
+  border-color: #f0c265;
+  color: #fff2d9;
+}
+
+.support-palette-dock {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid rgba(168, 130, 76, 0.42);
+}
+
+.support-gems-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+  margin-top: 7px;
+}
+
+.sup-gem-card {
+  padding: 8px 9px;
+  background: linear-gradient(180deg, #1d2230 0%, #10131c 100%);
+  border: 1px solid #594b36;
+  cursor: pointer;
+  text-align: left;
+  color: #efe3cf;
+  transition: border-color 0.12s ease, transform 0.1s ease;
+}
+
+.sup-gem-card:hover {
+  transform: translateY(-1px);
+  border-color: #d4a45a;
+}
+
+.sup-gem-card.active {
+  border: 2px solid #ffd57e;
+  background: linear-gradient(180deg, #33271a 0%, #181410 100%);
+  box-shadow: 0 0 14px rgba(255, 213, 126, 0.3);
 }
