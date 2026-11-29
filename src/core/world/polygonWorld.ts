@@ -7,7 +7,12 @@ import {
   stepEvasionEntropy,
 } from '../combat/arpgManualStats';
 import { InventorySystem, SpatialItemGrid } from '../inventory/inventorySystem';
-import { ArmorVisualId, ItemAudioMaterial } from '../items/itemDefinitions';
+import {
+  ArmorVisualId,
+  ItemAudioMaterial,
+  OffHandVisualKind,
+  WeaponVisualKind,
+} from '../items/itemDefinitions';
 import { DiagnosticLogger } from '../logging/logger';
 import { SeededRandom } from '../math/random';
 import {
@@ -202,6 +207,21 @@ export interface EnemyProjectile {
   angle: number;
   damage: number;
   level: number;
+  radius: number;
+  lifeSec: number;
+  maxLifeSec: number;
+}
+
+export interface PlayerProjectile {
+  id: string;
+  kind: 'bow_arrow' | 'arcane_bolt';
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  angle: number;
+  damageMult: number;
+  extraLightningPct: number;
   radius: number;
   lifeSec: number;
   maxLifeSec: number;
@@ -414,7 +434,8 @@ export interface InterpolatedPlayerView {
   hasCloak: boolean;
   hasBeltLantern: boolean;
   hasShield: boolean;
-  mainHandVisual: 'none' | 'sword' | 'quarterstaff';
+  offHandVisual: OffHandVisualKind;
+  mainHandVisual: WeaponVisualKind;
 }
 
 export interface FlaskHudSlotState {
@@ -457,6 +478,7 @@ export class PolygonWorld {
   public readonly dummies: TrainingDummyState[] = [];
   public readonly enemies: EnemySimState[] = [];
   public readonly projectiles: EnemyProjectile[] = [];
+  public readonly playerProjectiles: PlayerProjectile[] = [];
   public enemiesAggressive = true;
   public lastHitEnemyId: string | null = null;
   public lastHitEnemyTimer = 0;
@@ -1278,6 +1300,7 @@ export class PolygonWorld {
       }
     }
     this.projectiles.length = 0;
+    this.playerProjectiles.length = 0;
     this.logger.info('Combat', 'PLAYER_RESPAWNED', 'Hero respawned at Sanctuary center');
   }
 
@@ -1879,6 +1902,7 @@ export class PolygonWorld {
     }
 
     this.stepEnemyProjectiles(sheet, feedback, dt, isPlayerInvuln);
+    this.stepPlayerProjectiles(sheet, feedback, dt);
   }
 
   private fireEnemyArrow(e: EnemySimState, angle: number): void {
@@ -1957,7 +1981,177 @@ export class PolygonWorld {
           sheet,
           feedback
         );
-        this.projectiles.splice(i, 1);
+    this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  private firePlayerProjectile(
+    kind: 'bow_arrow' | 'arcane_bolt',
+    angle: number,
+    damageMult: number,
+    extraLightningPct: number
+  ): void {
+    const p = this.player;
+    const speed = kind === 'bow_arrow' ? 19.5 : 17.2;
+    this.playerProjectiles.push({
+      id: `pproj_${this.nextProjectileSeq++}`,
+      kind,
+      x: p.position.x + Math.sin(angle) * 0.62,
+      z: p.position.z + Math.cos(angle) * 0.62,
+      vx: Math.sin(angle) * speed,
+      vz: Math.cos(angle) * speed,
+      angle,
+      damageMult,
+      extraLightningPct,
+      radius: kind === 'arcane_bolt' ? 0.3 : 0.24,
+      lifeSec: 0,
+      maxLifeSec: 0.95,
+    });
+  }
+
+  private stepPlayerProjectiles(
+    sheet: ComputedManualSheet,
+    feedback: WorldStepFeedback,
+    dt: number
+  ): void {
+    const p = this.player;
+    for (let i = this.playerProjectiles.length - 1; i >= 0; i--) {
+      const proj = this.playerProjectiles[i]!;
+      proj.x += proj.vx * dt;
+      proj.z += proj.vz * dt;
+      proj.lifeSec += dt;
+
+      if (proj.lifeSec >= proj.maxLifeSec || Math.hypot(proj.x, proj.z) > this.arenaRadius - 0.5) {
+        this.playerProjectiles.splice(i, 1);
+        continue;
+      }
+
+      // Stop on static arena obstacles
+      let hitWall = false;
+      for (const col of this.colliders) {
+        if (col.kind === 'circle') {
+          if (Math.hypot(proj.x - col.x, proj.z - col.z) < col.radius + 0.12) {
+            hitWall = true;
+            break;
+          }
+        } else if (
+          Math.abs(proj.x - col.x) < col.halfWidth + 0.12 &&
+          Math.abs(proj.z - col.z) < col.halfDepth + 0.12
+        ) {
+          hitWall = true;
+          break;
+        }
+      }
+      if (hitWall) {
+        this.playerProjectiles.splice(i, 1);
+        continue;
+      }
+
+      // 1. Check hit against living enemies
+      let consumed = false;
+      for (const e of this.enemies) {
+        if (e.aiState === 'dead') continue;
+        if (Math.hypot(proj.x - e.x, proj.z - e.z) <= e.radius + proj.radius) {
+          const strike = rollStrikeDamage(sheet, this.combatRng, e.armor);
+          let finalDmg = strike.totalDamage * proj.damageMult;
+          if (proj.extraLightningPct > 0) {
+            finalDmg *= 1 + proj.extraLightningPct / 100;
+          }
+          const rounded = Math.max(1, Math.round(finalDmg));
+          e.hp = Math.max(0, e.hp - rounded);
+          e.hitFlash = 1.0;
+          this.lastHitEnemyId = e.id;
+          this.lastHitEnemyTimer = 5.0;
+
+          if (sheet.manaOnHit > 0) {
+            p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
+          }
+
+          let targetKilled = false;
+          if (e.hp <= 0) {
+            e.aiState = 'dead';
+            e.deathTimer = 0;
+            e.deathImpactAngle = proj.angle;
+            e.deathImpulse = strike.isCrit ? 5.2 : 3.8;
+            e.vx = Math.sin(proj.angle) * e.deathImpulse;
+            e.vz = Math.cos(proj.angle) * e.deathImpulse;
+            p.xpRatio = (p.xpRatio + 0.14) % 1;
+            targetKilled = true;
+            this.grantFlaskChargesOnKill(1);
+          } else {
+            e.aiState = 'hitstun';
+            e.stateTimer = 0.16;
+            e.vx = Math.sin(proj.angle) * 2.2;
+            e.vz = Math.cos(proj.angle) * 2.2;
+          }
+
+          const domType =
+            proj.kind === 'arcane_bolt' && strike.dominantType === 'physical'
+              ? 'lightning'
+              : strike.dominantType;
+          feedback.hits.push({
+            dummyId: e.id,
+            targetKind: e.kind,
+            isKill: targetKilled,
+            impactAngle: proj.angle,
+            worldX: e.x,
+            worldZ: e.z,
+            damage: rounded,
+            isCrit: strike.isCrit,
+            isUnarmed: false,
+            dominantType: domType,
+            colorHex:
+              proj.kind === 'arcane_bolt' ? '#7dd3fc' : DAMAGE_TYPE_META[domType].hexColor,
+          });
+          consumed = true;
+          break;
+        }
+      }
+      if (consumed) {
+        this.playerProjectiles.splice(i, 1);
+        continue;
+      }
+
+      // 2. Check hit against training dummies
+      for (const d of this.dummies) {
+        if (Math.hypot(proj.x - d.x, proj.z - d.z) <= d.radius + proj.radius) {
+          const strike = rollStrikeDamage(sheet, this.combatRng, 0);
+          let finalDmg = strike.totalDamage * proj.damageMult;
+          if (proj.extraLightningPct > 0) {
+            finalDmg *= 1 + proj.extraLightningPct / 100;
+          }
+          const rounded = Math.max(1, Math.round(finalDmg));
+          d.hitWobble = 1.0;
+          d.wobblePhase = 0;
+          d.hitAngle = proj.angle;
+          if (sheet.manaOnHit > 0) {
+            p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
+          }
+          const domType =
+            proj.kind === 'arcane_bolt' && strike.dominantType === 'physical'
+              ? 'lightning'
+              : strike.dominantType;
+          feedback.hits.push({
+            dummyId: d.id,
+            targetKind: 'dummy',
+            isKill: false,
+            impactAngle: proj.angle,
+            worldX: d.x,
+            worldZ: d.z,
+            damage: rounded,
+            isCrit: strike.isCrit,
+            isUnarmed: false,
+            dominantType: domType,
+            colorHex:
+              proj.kind === 'arcane_bolt' ? '#7dd3fc' : DAMAGE_TYPE_META[domType].hexColor,
+          });
+          consumed = true;
+          break;
+        }
+      }
+      if (consumed) {
+        this.playerProjectiles.splice(i, 1);
       }
     }
   }
@@ -2153,6 +2347,20 @@ export class PolygonWorld {
       dmgMult *= 1 + consumedQiCount * 0.4;
       p.qiCharges = 0;
       p.qiDurationRemaining = 0;
+    }
+
+    // Ranged Basic Attacks (Bow Arrows & Wand/Mage-Staff Arcane Bolts!) fire physical 3D projectiles!
+    if (
+      pattern === 'basic_combo' &&
+      (sheet.weapon.attackMode === 'bow_arrow' || sheet.weapon.attackMode === 'arcane_bolt')
+    ) {
+      this.firePlayerProjectile(
+        sheet.weapon.attackMode,
+        p.facingAngle,
+        dmgMult,
+        compSkill?.extraLightningPct ?? 0
+      );
+      return;
     }
 
     // Visual 3D Ring Burst for Non-basic skills!
@@ -2605,6 +2813,7 @@ export class PolygonWorld {
       hasCloak: vis.hasCloak,
       hasBeltLantern: vis.hasBeltLantern,
       hasShield: vis.hasShield,
+      offHandVisual: vis.offHandVisual,
       mainHandVisual: vis.mainHandVisual,
     };
   }

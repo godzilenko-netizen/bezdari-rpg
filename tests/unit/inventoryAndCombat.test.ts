@@ -744,4 +744,99 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(t1.def.flask!.recoverAmount).toBeGreaterThan(t3.def.flask!.recoverAmount);
     expect(t3.def.flask!.recoverAmount).toBeGreaterThan(t5.def.flask!.recoverAmount);
   });
+
+  it('supports PoE 2 weapon roster (8 main-hand + 3 off-hand), strict 2H/Quiver rules, and Bow/Arcane Bolt player projectiles', () => {
+    const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
+    const inv = world.inventory;
+
+    // 1. Equip 1H Mace + Shield -> both equipped, offHand NOT locked
+    const mace = inv.generateTestItem('main_mace', 10, 'normal', false).item!;
+    const shield = inv.generateTestItem('off_shield', 10, 'normal', false).item!;
+    expect(inv.equipFromBag(mace.instanceId).ok).toBe(true);
+    expect(inv.equipFromBag(shield.instanceId).ok).toBe(true);
+    expect(inv.getVisualEquipment().mainHandVisual).toBe('mace');
+    expect(inv.getVisualEquipment().offHandVisual).toBe('shield');
+    expect(inv.isOffHandLockedByTwoHanded()).toBe(false);
+
+    // 2. Equip 2H Greathammer -> auto-unequips Shield & locks offHand (2H)
+    const hammer = inv.generateTestItem('main_greathammer', 10, 'normal', false).item!;
+    expect(inv.equipFromBag(hammer.instanceId).ok).toBe(true);
+    expect(inv.getEquipped('offHand')).toBeNull();
+    expect(inv.isOffHandLockedByTwoHanded()).toBe(true);
+    expect(inv.getVisualEquipment().mainHandVisual).toBe('greathammer');
+
+    // 3. Equip Focus (INT offHand) -> auto-unequips 2H Greathammer!
+    const focus = inv.generateTestItem('off_focus', 10, 'normal', false).item!;
+    expect(inv.equipFromBag(focus.instanceId).ok).toBe(true);
+    expect(inv.getEquipped('mainHand')).toBeNull();
+    expect(inv.getVisualEquipment().offHandVisual).toBe('focus');
+
+    // 4. Equip 1H Wand alongside Focus -> both coexist!
+    const wand = inv.generateTestItem('main_wand', 10, 'normal', false).item!;
+    expect(inv.equipFromBag(wand.instanceId).ok).toBe(true);
+    expect(inv.getVisualEquipment().mainHandVisual).toBe('wand');
+    expect(inv.getVisualEquipment().offHandVisual).toBe('focus');
+
+    // 5. Equip 2H Bow -> unequips Focus, does NOT lock offHand, and allows Quiver!
+    const bow = inv.generateTestItem('main_bow', 10, 'normal', false).item!;
+    const quiver = inv.generateTestItem('off_quiver', 10, 'normal', false).item!;
+    expect(inv.equipFromBag(bow.instanceId).ok).toBe(true);
+    expect(inv.getEquipped('offHand')).toBeNull();
+    expect(inv.isOffHandLockedByTwoHanded()).toBe(false);
+    expect(inv.equipFromBag(quiver.instanceId).ok).toBe(true);
+    expect(inv.getVisualEquipment().mainHandVisual).toBe('bow');
+    expect(inv.getVisualEquipment().offHandVisual).toBe('quiver');
+
+    // 6. Bow fires physical 3D arrow projectile and kills distant Goblin in open line of fire!
+    world.setEnemiesAggressive(false);
+    const g1 = world.spawnGoblin(1);
+    g1.x = world.player.position.x;
+    g1.z = world.player.position.z + 4.2;
+    g1.hp = 1;
+    let sawPlayerArrow = false;
+    for (let i = 0; i < 65; i++) {
+      world.step({
+        moveRight: 0,
+        moveForward: 0,
+        cameraAzimuthRad: Math.PI / 4,
+        aimWorldPoint: { x: g1.x, z: g1.z },
+        attackRequested: i === 0,
+      });
+      if (world.playerProjectiles.some((pr) => pr.kind === 'bow_arrow')) sawPlayerArrow = true;
+      if (g1.aiState === 'dead') break;
+    }
+    expect(sawPlayerArrow).toBe(true);
+    expect(g1.aiState).toBe('dead');
+
+    // 7. Equip 2H Mage Staff -> auto-unequips Quiver & fires arcane_bolt hitting distant Goblin!
+    inv.clearBackpack();
+    const staff = inv.generateTestItem('main_mage_staff', 12, 'magic', false).item!;
+    expect(inv.equipFromBag(staff.instanceId).ok).toBe(true);
+    expect(inv.getEquipped('offHand')).toBeNull();
+    expect(inv.getVisualEquipment().mainHandVisual).toBe('staff');
+    expect(inv.isOffHandLockedByTwoHanded()).toBe(true);
+
+    // Wait out cooldown and shoot arcane bolt
+    for (let i = 0; i < 40; i++) {
+      world.step({ moveRight: 0, moveForward: 0, cameraAzimuthRad: Math.PI / 4 });
+    }
+    const g2 = world.spawnGoblin(1);
+    g2.x = world.player.position.x;
+    g2.z = world.player.position.z + 5.0;
+    g2.hp = 1;
+    let sawArcaneBolt = false;
+    for (let i = 0; i < 65; i++) {
+      world.step({
+        moveRight: 0,
+        moveForward: 0,
+        cameraAzimuthRad: Math.PI / 4,
+        aimWorldPoint: { x: g2.x, z: g2.z },
+        attackRequested: i === 0,
+      });
+      if (world.playerProjectiles.some((pr) => pr.kind === 'arcane_bolt')) sawArcaneBolt = true;
+      if (g2.aiState === 'dead') break;
+    }
+    expect(sawArcaneBolt).toBe(true);
+    expect(g2.aiState).toBe('dead');
+  });
 });

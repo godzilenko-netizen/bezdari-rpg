@@ -54,6 +54,7 @@ export class WandererRig {
 
   private readonly leftShoulder = new THREE.Group();
   private readonly leftElbow = new THREE.Group();
+  private readonly leftHandSocket = new THREE.Group();
   private readonly rightShoulder = new THREE.Group();
   private readonly rightElbow = new THREE.Group();
   private readonly rightHandSocket = new THREE.Group();
@@ -95,7 +96,18 @@ export class WandererRig {
 
   private readonly woodenSwordGroup = new THREE.Group();
   private readonly quarterstaffGroup = new THREE.Group();
+  private readonly maceGroup = new THREE.Group();
+  private readonly greathammerGroup = new THREE.Group();
+  private readonly daggerGroup = new THREE.Group();
+  private readonly bowGroup = new THREE.Group();
+  private readonly bowArrowMesh = new THREE.Group();
+  private readonly wandGroup = new THREE.Group();
+  private readonly mageStaffGroup = new THREE.Group();
+  private readonly mageStaffCrystal = new THREE.Group();
   private readonly oakBucklerGroup = new THREE.Group();
+  private readonly focusGroup = new THREE.Group();
+  private readonly focusOrbSpin = new THREE.Group();
+  private readonly quiverGroup = new THREE.Group();
   private readonly slashTrailMesh: THREE.Mesh;
   private readonly slashTrailMat: THREE.MeshBasicMaterial;
   private readonly contactShadow: THREE.Mesh;
@@ -372,16 +384,31 @@ export class WandererRig {
     this.buildLevaJuniorHair(mats);
     this.headPivot.add(this.levaHairGroup);
 
-    // === 5. ARMS, SHIELD, SWORD & MONK QUARTERSTAFF ===
+    // === 5. ARMS, OFF-HANDS (SHIELD / FOCUS / QUIVER) & ALL 8 WEAPON CLASSES ===
     const leftArmParts = this.buildArm(mats, this.leftShoulder, this.leftElbow, 1);
     this.leftUpperArmMesh = leftArmParts.upperArm;
     this.leftForearmMesh = leftArmParts.forearm;
     this.leftHandMesh = leftArmParts.hand;
 
+    this.leftHandSocket.position.set(0, -0.26, 0.03);
+    this.leftElbow.add(this.leftHandSocket);
+
     this.buildOakBucklerMesh(mats);
     this.oakBucklerGroup.position.set(0.085, -0.14, 0.03);
     this.oakBucklerGroup.rotation.z = Math.PI * 0.5;
     this.leftElbow.add(this.oakBucklerGroup);
+
+    this.buildFocusMesh(mats);
+    this.focusGroup.position.set(0.08, -0.02, 0.09);
+    this.leftHandSocket.add(this.focusGroup);
+
+    this.buildBowMesh(mats);
+    this.leftHandSocket.add(this.bowGroup);
+
+    this.buildQuiverMesh(mats);
+    this.quiverGroup.position.set(-0.08, 0.24, -0.22);
+    this.quiverGroup.rotation.set(0.14, 0.05, -0.44);
+    this.spine.add(this.quiverGroup);
 
     const rightArmParts = this.buildArm(mats, this.rightShoulder, this.rightElbow, -1);
     this.rightUpperArmMesh = rightArmParts.upperArm;
@@ -392,7 +419,20 @@ export class WandererRig {
     this.rightElbow.add(this.rightHandSocket);
     this.buildWoodenSwordMesh(mats);
     this.buildMonkQuarterstaffMesh(mats);
-    this.rightHandSocket.add(this.woodenSwordGroup, this.quarterstaffGroup);
+    this.buildMaceMesh(mats);
+    this.buildGreathammerMesh(mats);
+    this.buildDaggerMesh(mats);
+    this.buildWandMesh(mats);
+    this.buildMageStaffMesh(mats);
+    this.rightHandSocket.add(
+      this.woodenSwordGroup,
+      this.quarterstaffGroup,
+      this.maceGroup,
+      this.greathammerGroup,
+      this.daggerGroup,
+      this.wandGroup,
+      this.mageStaffGroup
+    );
 
     this.slashTrailMat = new THREE.MeshBasicMaterial({
       color: '#ffdf9e',
@@ -852,6 +892,219 @@ export class WandererRig {
     this.quarterstaffGroup.add(holder);
   }
 
+  private buildMaceMesh(mats: PixelMaterialSet): void {
+    const holder = new THREE.Group();
+    holder.rotation.x = Math.PI * 0.5;
+
+    const pommel = this.castMesh(new THREE.OctahedronGeometry(0.036, 0), mats.agedBronze);
+    pommel.position.y = -0.12;
+    const haft = this.castMesh(new THREE.CylinderGeometry(0.022, 0.025, 0.62, 8), mats.roughTimber);
+    haft.position.y = 0.2;
+    const grip = this.castMesh(new THREE.CylinderGeometry(0.026, 0.026, 0.22, 8), mats.darkBootsLeather);
+    grip.position.y = 0.02;
+    const collar = this.castMesh(new THREE.CylinderGeometry(0.04, 0.03, 0.07, 8), mats.agedBronze);
+    collar.position.y = 0.5;
+    const core = this.castMesh(new THREE.CylinderGeometry(0.055, 0.048, 0.22, 8), mats.hammeredIron);
+    core.position.y = 0.64;
+
+    const flangeGeo = new THREE.BoxGeometry(0.02, 0.2, 0.16);
+    for (let i = 0; i < 3; i++) {
+      const f = this.castMesh(flangeGeo, mats.hammeredIron);
+      f.position.y = 0.64;
+      f.rotation.y = (i * Math.PI) / 3;
+      holder.add(f);
+    }
+    const spike = this.castMesh(new THREE.ConeGeometry(0.035, 0.11, 6), mats.hammeredIron);
+    spike.position.y = 0.8;
+
+    holder.add(pommel, haft, grip, collar, core, spike);
+    this.maceGroup.add(holder);
+  }
+
+  private buildGreathammerMesh(mats: PixelMaterialSet): void {
+    const holder = new THREE.Group();
+    holder.rotation.x = Math.PI * 0.5;
+
+    const pommel = this.castMesh(new THREE.CylinderGeometry(0.032, 0.038, 0.09, 8), mats.agedBronze);
+    pommel.position.y = -0.46;
+    const haft = this.castMesh(new THREE.CylinderGeometry(0.026, 0.028, 1.32, 8), mats.roughTimber);
+    haft.position.y = 0.18;
+    const grip = this.castMesh(new THREE.CylinderGeometry(0.032, 0.032, 0.4, 8), mats.darkBootsLeather);
+    grip.position.y = 0.0;
+    const collar = this.castMesh(new THREE.CylinderGeometry(0.048, 0.036, 0.1, 8), mats.agedBronze);
+    collar.position.y = 0.74;
+
+    // Massive beveled forged warhammer head
+    const headBody = this.castMesh(new THREE.BoxGeometry(0.15, 0.17, 0.34), mats.hammeredIron);
+    headBody.position.set(0, 0.86, 0.02);
+    const faceFront = this.castMesh(new THREE.BoxGeometry(0.17, 0.19, 0.06), mats.agedBronze);
+    faceFront.position.set(0, 0.86, 0.19);
+    const backSpike = this.castMesh(new THREE.ConeGeometry(0.056, 0.17, 4), mats.hammeredIron);
+    backSpike.rotation.x = -Math.PI * 0.5;
+    backSpike.rotation.y = Math.PI * 0.25;
+    backSpike.position.set(0, 0.86, -0.21);
+    const crownSpike = this.castMesh(new THREE.ConeGeometry(0.042, 0.11, 4), mats.agedBronze);
+    crownSpike.position.set(0, 0.99, 0.02);
+
+    holder.add(pommel, haft, grip, collar, headBody, faceFront, backSpike, crownSpike);
+    this.greathammerGroup.add(holder);
+  }
+
+  private buildDaggerMesh(mats: PixelMaterialSet): void {
+    const holder = new THREE.Group();
+    holder.rotation.x = Math.PI * 0.5;
+
+    const pommel = this.castMesh(new THREE.OctahedronGeometry(0.03, 0), mats.agedBronze);
+    pommel.position.y = -0.1;
+    const grip = this.castMesh(new THREE.CylinderGeometry(0.018, 0.02, 0.15, 6), mats.darkBootsLeather);
+    grip.position.y = -0.01;
+    const guard = this.castMesh(new THREE.BoxGeometry(0.16, 0.028, 0.038), mats.agedBronze);
+    guard.position.y = 0.075;
+    const blade = this.castMesh(new THREE.BoxGeometry(0.052, 0.38, 0.018), mats.hammeredIron);
+    blade.position.y = 0.28;
+    const tip = this.castMesh(new THREE.ConeGeometry(0.038, 0.14, 4), mats.hammeredIron);
+    tip.position.y = 0.54;
+    tip.rotation.y = Math.PI * 0.25;
+    tip.scale.set(1, 1, 0.38);
+
+    holder.add(pommel, grip, guard, blade, tip);
+    this.daggerGroup.add(holder);
+  }
+
+  private buildBowMesh(mats: PixelMaterialSet): void {
+    const holder = new THREE.Group();
+    // Held vertically in left hand along Y, curving backward (-Z) toward archer
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -0.62, -0.18),
+      new THREE.Vector3(0, -0.34, 0.04),
+      new THREE.Vector3(0, 0, 0.09),
+      new THREE.Vector3(0, 0.34, 0.04),
+      new THREE.Vector3(0, 0.62, -0.18),
+    ]);
+    const limbs = this.castMesh(new THREE.TubeGeometry(curve, 18, 0.024, 7, false), mats.roughTimber);
+    const grip = this.castMesh(new THREE.CylinderGeometry(0.03, 0.03, 0.16, 8), mats.darkBootsLeather);
+    grip.position.set(0, 0, 0.09);
+
+    const tipTop = this.castMesh(new THREE.ConeGeometry(0.022, 0.07, 6), mats.agedBronze);
+    tipTop.position.set(0, 0.64, -0.2);
+    tipTop.rotation.x = -0.5;
+    const tipBot = this.castMesh(new THREE.ConeGeometry(0.022, 0.07, 6), mats.agedBronze);
+    tipBot.position.set(0, -0.64, -0.2);
+    tipBot.rotation.x = Math.PI + 0.5;
+
+    const bowstring = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.005, 0.005, 1.24, 5),
+      mats.linenUnderwear
+    );
+    bowstring.position.set(0, 0, -0.18);
+
+    // Nocked arrow shown during bow draw
+    const arrowShaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.008, 0.72, 5),
+      mats.roughTimber
+    );
+    arrowShaft.rotation.x = Math.PI * 0.5;
+    arrowShaft.position.set(0.028, 0.02, 0.16);
+    const arrowHead = new THREE.Mesh(
+      new THREE.ConeGeometry(0.022, 0.08, 4),
+      mats.hammeredIron
+    );
+    arrowHead.rotation.x = Math.PI * 0.5;
+    arrowHead.position.set(0.028, 0.02, 0.54);
+    this.bowArrowMesh.add(arrowShaft, arrowHead);
+
+    holder.add(limbs, grip, tipTop, tipBot, bowstring, this.bowArrowMesh);
+    this.bowGroup.add(holder);
+  }
+
+  private buildWandMesh(mats: PixelMaterialSet): void {
+    const holder = new THREE.Group();
+    holder.rotation.x = Math.PI * 0.5;
+
+    const rod = this.castMesh(new THREE.CylinderGeometry(0.012, 0.022, 0.56, 7), mats.agedBone);
+    rod.position.y = 0.2;
+    const grip = this.castMesh(new THREE.CylinderGeometry(0.024, 0.024, 0.14, 7), mats.darkBootsLeather);
+    grip.position.y = -0.01;
+    const ring = this.castMesh(new THREE.TorusGeometry(0.036, 0.009, 6, 12), mats.agedBronze);
+    ring.position.y = 0.49;
+    ring.rotation.x = Math.PI * 0.5;
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.044, 0), mats.arcaneCrystal);
+    crystal.position.y = 0.55;
+    crystal.scale.set(0.75, 1.35, 0.75);
+
+    holder.add(rod, grip, ring, crystal);
+    this.wandGroup.add(holder);
+  }
+
+  private buildMageStaffMesh(mats: PixelMaterialSet): void {
+    const holder = new THREE.Group();
+    holder.rotation.x = Math.PI * 0.5;
+
+    const shaft = this.castMesh(new THREE.CylinderGeometry(0.024, 0.03, 1.52, 8), mats.roughTimber);
+    shaft.position.y = -0.02;
+    const grip = this.castMesh(new THREE.CylinderGeometry(0.032, 0.032, 0.34, 8), mats.t5AshCloth);
+    grip.position.y = 0.0;
+    const collar = this.castMesh(new THREE.CylinderGeometry(0.045, 0.032, 0.12, 8), mats.agedBronze);
+    collar.position.y = 0.72;
+
+    // Twin curved bronze prongs holding a floating rune crystal
+    const prongCurveL = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.025, 0.76, 0),
+      new THREE.Vector3(-0.095, 0.88, 0),
+      new THREE.Vector3(-0.045, 1.02, 0),
+    ]);
+    const prongCurveR = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.025, 0.76, 0),
+      new THREE.Vector3(0.095, 0.88, 0),
+      new THREE.Vector3(0.045, 1.02, 0),
+    ]);
+    const prongL = this.castMesh(new THREE.TubeGeometry(prongCurveL, 10, 0.015, 6, false), mats.agedBronze);
+    const prongR = this.castMesh(new THREE.TubeGeometry(prongCurveR, 10, 0.015, 6, false), mats.agedBronze);
+
+    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.068, 0), mats.arcaneCrystal);
+    gem.scale.set(0.84, 1.3, 0.84);
+    const haloRing = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.011, 6, 16), mats.agedBronze);
+    haloRing.rotation.x = Math.PI * 0.35;
+    this.mageStaffCrystal.position.set(0, 0.91, 0);
+    this.mageStaffCrystal.add(gem, haloRing);
+
+    holder.add(shaft, grip, collar, prongL, prongR, this.mageStaffCrystal);
+    this.mageStaffGroup.add(holder);
+  }
+
+  private buildFocusMesh(mats: PixelMaterialSet): void {
+    const outerRing = this.castMesh(new THREE.TorusGeometry(0.145, 0.016, 8, 18), mats.agedBronze);
+    const innerRing = this.castMesh(new THREE.TorusGeometry(0.105, 0.011, 6, 16), mats.hammeredIron);
+    innerRing.rotation.y = Math.PI * 0.5;
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.072, 0), mats.arcaneCrystal);
+    this.focusOrbSpin.add(outerRing, innerRing, core);
+    this.focusGroup.add(this.focusOrbSpin);
+  }
+
+  private buildQuiverMesh(mats: PixelMaterialSet): void {
+    const body = this.castMesh(new THREE.CylinderGeometry(0.078, 0.056, 0.44, 9), mats.quiverLeather);
+    const rim = this.castMesh(new THREE.TorusGeometry(0.078, 0.013, 6, 12), mats.agedBronze);
+    rim.rotation.x = Math.PI * 0.5;
+    rim.position.y = 0.215;
+
+    const fletchMat = new THREE.MeshStandardMaterial({ color: '#e5ddd0', roughness: 0.85 });
+    const offsets: Array<[number, number]> = [
+      [-0.028, -0.02],
+      [0.028, -0.015],
+      [0, 0.028],
+      [-0.012, 0.005],
+    ];
+    for (const [ox, oz] of offsets) {
+      const sh = this.castMesh(new THREE.CylinderGeometry(0.007, 0.007, 0.22, 5), mats.roughTimber);
+      sh.position.set(ox, 0.28, oz);
+      const fl = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.068, 0.008), fletchMat);
+      fl.position.set(ox, 0.36, oz);
+      fl.rotation.y = ox * 14;
+      this.quiverGroup.add(sh, fl);
+    }
+    this.quiverGroup.add(body, rim);
+  }
+
   private buildLeg(
     mats: PixelMaterialSet,
     hip: THREE.Group,
@@ -980,6 +1233,7 @@ export class WandererRig {
       hasCloak: false,
       hasBeltLantern: false,
       hasShield: withGear && activeArmor === 't4_str',
+      offHandVisual: withGear && activeArmor === 't4_str' ? 'shield' : 'none',
       mainHandVisual: withGear && activeArmor === 't4_str' ? 'sword' : 'none',
     });
 
@@ -1095,7 +1349,28 @@ export class WandererRig {
     this.capeRoot.visible = view.hasCloak;
     this.woodenSwordGroup.visible = view.mainHandVisual === 'sword';
     this.quarterstaffGroup.visible = view.mainHandVisual === 'quarterstaff';
-    this.oakBucklerGroup.visible = view.hasShield;
+    this.maceGroup.visible = view.mainHandVisual === 'mace';
+    this.greathammerGroup.visible = view.mainHandVisual === 'greathammer';
+    this.daggerGroup.visible = view.mainHandVisual === 'dagger';
+    this.bowGroup.visible = view.mainHandVisual === 'bow';
+    this.wandGroup.visible = view.mainHandVisual === 'wand';
+    this.mageStaffGroup.visible = view.mainHandVisual === 'staff';
+
+    this.oakBucklerGroup.visible = view.offHandVisual === 'shield' || (view.hasShield && !view.offHandVisual);
+    this.focusGroup.visible = view.offHandVisual === 'focus';
+    this.quiverGroup.visible = view.offHandVisual === 'quiver';
+
+    if (this.focusGroup.visible) {
+      this.focusOrbSpin.rotation.y = this.idleClock * 2.2;
+      this.focusOrbSpin.rotation.x = Math.sin(this.idleClock * 1.6) * 0.35;
+    }
+    if (this.mageStaffGroup.visible) {
+      this.mageStaffCrystal.rotation.y = this.idleClock * 2.6;
+      this.mageStaffCrystal.position.y = 0.91 + Math.sin(this.idleClock * 3.2) * 0.016;
+    }
+    if (this.bowGroup.visible) {
+      this.bowArrowMesh.visible = !view.isAttacking || view.attackProgress < 0.42;
+    }
 
     // Update 3D Orbiting Qi Resonance Spheres!
     const activeOrbs = clamp(view.qiCharges, 0, this.qiSphereMeshes.length);
@@ -1176,6 +1451,7 @@ export class WandererRig {
     this.pelvis.rotation.set(0, 0, 0);
     this.spine.scale.set(1, 1, 1);
     this.leftElbow.rotation.set(0, 0, 0);
+    this.leftHandSocket.rotation.set(0, 0, 0);
     this.rightElbow.rotation.set(0, 0, 0);
     this.rightHandSocket.rotation.set(0, 0, 0);
     this.slashTrailMat.opacity = 0;
@@ -1430,6 +1706,29 @@ export class WandererRig {
       }
     }
 
+    if (!view.isAttacking && view.activeFidget !== 'scratch_butt') {
+      const carryWeight = 1 - runClamped * 0.42;
+      if (view.mainHandVisual === 'bow') {
+        this.leftElbow.rotation.x -= 0.45;
+        this.leftHandSocket.rotation.set(0.58, 0.14, 0.16);
+      } else if (view.mainHandVisual === 'staff' || view.mainHandVisual === 'quarterstaff') {
+        // Proud upright caster / monk staff stance: glowing crystal rises cleanly beside right shoulder
+        this.rightShoulder.rotation.x -= 0.12 * carryWeight;
+        this.rightShoulder.rotation.z -= 0.06 * carryWeight;
+        this.rightElbow.rotation.x -= 0.3 * carryWeight;
+        this.rightHandSocket.rotation.set(-1.02 * carryWeight, 0, 0.34 * carryWeight);
+      } else if (view.mainHandVisual === 'greathammer') {
+        // Heavy upright-outward warrior carry: massive warhammer head held cleanly outside right shoulder
+        this.rightShoulder.rotation.x -= 0.14 * carryWeight;
+        this.rightShoulder.rotation.z -= 0.1 * carryWeight;
+        this.rightElbow.rotation.x -= 0.28 * carryWeight;
+        this.rightHandSocket.rotation.set(-0.98 * carryWeight, 0, 0.44 * carryWeight);
+      } else if (view.mainHandVisual === 'wand') {
+        this.rightElbow.rotation.x -= 0.18 * carryWeight;
+        this.rightHandSocket.rotation.set(-0.34 * carryWeight, 0, 0.08 * carryWeight);
+      }
+    }
+
     // === STATE C: UNIVERSAL 3-HIT KINETIC LMB & ACTIVE SKILL ANIMATIONS ===
     if (view.isAttacking) {
       this.applyUniversalAttackPose(view, runClamped);
@@ -1567,11 +1866,50 @@ export class WandererRig {
       return;
     }
 
-    // === WEIGHTY 3-HIT 1H SWORD / QUARTERSTAFF MARTIAL COMBO ===
+    // === BOW DRAW & RELEASE ANIMATION ===
+    if (view.mainHandVisual === 'bow' && pat === 'basic_combo') {
+      const draw = t < 0.42 ? Math.sin((t / 0.42) * Math.PI * 0.5) : Math.max(0, 1 - (t - 0.42) / 0.25);
+      const release = t >= 0.42 ? Math.sin(Math.min(1, (t - 0.42) / 0.58) * Math.PI) : 0;
+      this.pelvis.rotation.y = -0.35 * draw;
+      this.spine.rotation.y = -0.58 * draw - 0.18 * release;
+      this.headPivot.rotation.y = 0.52 * draw + 0.14 * release;
+      // Left arm aims bow straight forward toward target
+      this.leftShoulder.rotation.set(-1.54, 0.24 * draw, 0.08);
+      this.leftElbow.rotation.x = -0.14;
+      this.leftHandSocket.rotation.set(1.42, 0, 0);
+      // Right hand pulls string to cheek then snaps back on release
+      this.rightShoulder.rotation.set(-1.35 * draw - 0.85 * release, -0.38 * draw, -0.68 * draw - 0.4 * release);
+      this.rightElbow.rotation.x = -1.65 * draw - 0.6 * release;
+      return;
+    }
+
+    // === WAND / MAGE STAFF ARCANE BOLT CAST ANIMATION ===
+    if ((view.mainHandVisual === 'wand' || view.mainHandVisual === 'staff') && pat === 'basic_combo') {
+      this.pelvis.rotation.y = -0.22 * coil + 0.28 * ext;
+      this.spine.rotation.y = -0.38 * coil + 0.5 * ext;
+      this.spine.rotation.x += -0.08 * coil + 0.16 * ext;
+      this.headPivot.rotation.y = 0.28 * coil - 0.36 * ext;
+      this.rightShoulder.rotation.set(-1.95 * coil - 1.48 * ext, 0.12 * ext, -0.32 * coil + 0.12 * ext);
+      this.rightElbow.rotation.x = -0.78 * coil - 0.08 * ext;
+      this.rightHandSocket.rotation.set(-0.28 * coil + 0.52 * ext, 0, 0);
+      // Off-hand Focus rises during arcane cast
+      this.leftShoulder.rotation.set(-0.85 * Math.max(coil, ext), 0.18, 0.28);
+      this.leftElbow.rotation.x = -0.95 * Math.max(coil, ext);
+      if (t >= 0.3 && t <= 0.58) {
+        const a = Math.sin(((t - 0.3) / 0.28) * Math.PI);
+        this.slashTrailMat.color.set('#7dd3fc');
+        this.slashTrailMat.opacity = a * 0.42;
+        this.slashTrailMesh.scale.set(0.72, 0.72, 0.72);
+      }
+      return;
+    }
+
+    // === WEIGHTY 3-HIT MELEE WEAPON COMBO (1H Sword / Mace / Dagger / 2H Quarterstaff / 2H Greathammer) ===
     // NOTE: rightShoulder is at -X, so -Z = outward right, +Z = inward left across chest;
     // spine.y -Y = wind up right shoulder back, +Y = drive right shoulder forward across left.
     const wHit = view.comboIndex;
-    const isStaff = view.mainHandVisual === 'quarterstaff';
+    const isStaff =
+      view.mainHandVisual === 'quarterstaff' || view.mainHandVisual === 'greathammer';
     const active = Math.max(coil, ext);
 
     if (wHit === 0) {

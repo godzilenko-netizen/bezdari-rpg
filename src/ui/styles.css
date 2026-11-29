@@ -1765,6 +1765,18 @@ select {
   border-color: #8a6940;
 }
 
+.eq-slot.locked-2h-slot {
+  border-style: dashed;
+  border-color: rgba(160, 72, 62, 0.55);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(22, 16, 18, 0.85),
+    rgba(22, 16, 18, 0.85) 8px,
+    rgba(38, 22, 24, 0.72) 8px,
+    rgba(38, 22, 24, 0.72) 16px
+  );
+}
+
 .eq-slot:hover {
   border-color: var(--bronze-bright);
 }

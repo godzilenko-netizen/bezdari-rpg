@@ -3362,8 +3362,10 @@ export class GameUiController {
       const flaskKind: 'life' | 'mana' = spec.slot === 'flaskLife' ? 'life' : 'mana';
       const flaskKey = spec.slot === 'flaskLife' ? '1' : '2';
 
+      const isOffHand2HLocked =
+        spec.slot === 'offHand' && !equipped && inv.isOffHandLockedByTwoHanded();
       const slotEl = document.createElement('div');
-      slotEl.className = `eq-slot${spec.cosmetic ? ' cosmetic-slot' : ''}${isFlaskSlot ? ` paperdoll-flask-slot ${flaskKind}` : ''}${equipped && !isHeld ? ' filled' : ''}`;
+      slotEl.className = `eq-slot${spec.cosmetic ? ' cosmetic-slot' : ''}${isFlaskSlot ? ` paperdoll-flask-slot ${flaskKind}` : ''}${isOffHand2HLocked ? ' locked-2h-slot' : ''}${equipped && !isHeld ? ' filled' : ''}`;
       slotEl.dataset.slot = spec.slot;
       slotEl.style.left = `${spec.left}px`;
       slotEl.style.top = `${spec.top}px`;
@@ -3424,9 +3426,14 @@ export class GameUiController {
         });
         slotEl.addEventListener('contextmenu', (e) => e.preventDefault());
       } else {
+        const emptyText = isOffHand2HLocked
+          ? 'Занято (2H)'
+          : spec.slot === 'offHand' && inv.getEquipped('mainHand')?.def.allowsQuiverOffHand
+            ? 'Колчан'
+            : spec.label;
         slotEl.innerHTML = isFlaskSlot
           ? `<span class="eq-slot-placeholder">${spec.label}</span><span class="pd-flask-bind">${flaskKey}</span>`
-          : `<span class="eq-slot-placeholder">${spec.label}</span>`;
+          : `<span class="eq-slot-placeholder">${emptyText}</span>`;
       }
 
       this.paperdollStageEl.appendChild(slotEl);

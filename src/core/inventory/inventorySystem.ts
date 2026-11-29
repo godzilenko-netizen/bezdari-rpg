@@ -19,7 +19,9 @@ import {
   ItemAudioMaterial,
   ItemDefinition,
   ItemRarity,
+  OffHandVisualKind,
   STARTER_CHEST_LOOT_IDS,
+  WeaponVisualKind,
   accumulateEquipmentBonuses,
 } from '../items/itemDefinitions';
 import { SeededRandom } from '../math/random';
@@ -65,7 +67,8 @@ export interface CharacterVisualEquipment {
   hasCloak: boolean;
   hasBeltLantern: boolean;
   hasShield: boolean;
-  mainHandVisual: 'none' | 'sword' | 'quarterstaff';
+  offHandVisual: OffHandVisualKind;
+  mainHandVisual: WeaponVisualKind;
 }
 
 /**
@@ -955,6 +958,76 @@ export class InventorySystem {
     return false;
   }
 
+  private isWeaponTwoHanded(def: ItemDefinition): boolean {
+    return (
+      Boolean(def.isTwoHanded) ||
+      def.visualWeaponKind === 'quarterstaff' ||
+      def.visualWeaponKind === 'greathammer' ||
+      def.visualWeaponKind === 'bow' ||
+      def.visualWeaponKind === 'staff'
+    );
+  }
+
+  private getOffHandKind(def: ItemDefinition): Exclude<OffHandVisualKind, 'none'> {
+    return def.offHandKind ?? 'shield';
+  }
+
+  /**
+   * Canonical PoE 2 Two-Handed & Quiver rules:
+   * - Non-bow 2H weapon (Quarterstaff, Greathammer, Mage Staff) blocks offHand (auto-unequips offHand to bag).
+   * - Bow (2H with allowsQuiverOffHand) allows ONLY Quiver in offHand (auto-unequips Shield/Focus to bag).
+   * - Equipping Shield or Focus auto-unequips ANY 2H weapon (including Bow) to bag.
+   * - Equipping Quiver auto-unequips any non-Bow mainHand weapon to bag (Quiver works with Bow or empty hand).
+   */
+  private resolveHandConflictsForEquip(
+    incoming: ItemDefinition,
+    slot: EquipmentSlotId
+  ): boolean {
+    if (slot === 'mainHand') {
+      const curOff = this.equipped.get('offHand');
+      if (!curOff) return true;
+      const curOffKind = this.getOffHandKind(curOff.def);
+      const is2H = this.isWeaponTwoHanded(incoming);
+      const isBow = Boolean(incoming.allowsQuiverOffHand || incoming.visualWeaponKind === 'bow');
+
+      // Conflict if: (2H non-bow with any offHand) OR (Bow with non-quiver) OR (non-bow with quiver)
+      const conflicts = (is2H && !isBow) || (isBow && curOffKind !== 'quiver') || (!isBow && curOffKind === 'quiver');
+      if (conflicts) {
+        if (!this.bag.putFirstFree(curOff)) return false;
+        this.equipped.delete('offHand');
+      }
+      return true;
+    }
+
+    if (slot === 'offHand') {
+      const curMain = this.equipped.get('mainHand');
+      if (!curMain) return true;
+      const incomingOffKind = this.getOffHandKind(incoming);
+      const mainIs2H = this.isWeaponTwoHanded(curMain.def);
+      const mainIsBow = Boolean(
+        curMain.def.allowsQuiverOffHand || curMain.def.visualWeaponKind === 'bow'
+      );
+
+      const conflicts =
+        (incomingOffKind === 'quiver' && !mainIsBow) ||
+        (incomingOffKind !== 'quiver' && mainIs2H);
+      if (conflicts) {
+        if (!this.bag.putFirstFree(curMain)) return false;
+        this.equipped.delete('mainHand');
+      }
+      return true;
+    }
+
+    return true;
+  }
+
+  public isOffHandLockedByTwoHanded(): boolean {
+    const main = this.equipped.get('mainHand');
+    if (!main) return false;
+    const isBow = Boolean(main.def.allowsQuiverOffHand || main.def.visualWeaponKind === 'bow');
+    return this.isWeaponTwoHanded(main.def) && !isBow;
+  }
+
   public equipItemInstance(
     item: ItemInstance,
     explicitSlot?: EquipmentSlotId
@@ -963,20 +1036,8 @@ export class InventorySystem {
     if (!this.isCompatibleSlot(item.def, slot)) {
       return { ok: false, swappedOut: null };
     }
-    // Two-handed quarterstaff unequips offHand shield automatically if bag has room!
-    if (slot === 'mainHand' && item.def.visualWeaponKind === 'quarterstaff') {
-      const curShield = this.equipped.get('offHand');
-      if (curShield && !this.bag.putFirstFree(curShield)) {
-        return { ok: false, swappedOut: null };
-      }
-      if (curShield) this.equipped.delete('offHand');
-    }
-    if (slot === 'offHand') {
-      const curMain = this.equipped.get('mainHand');
-      if (curMain?.def.visualWeaponKind === 'quarterstaff') {
-        if (!this.bag.putFirstFree(curMain)) return { ok: false, swappedOut: null };
-        this.equipped.delete('mainHand');
-      }
+    if (!this.resolveHandConflictsForEquip(item.def, slot)) {
+      return { ok: false, swappedOut: null };
     }
 
     const prev = this.equipped.get(slot) ?? null;
@@ -1012,23 +1073,14 @@ export class InventorySystem {
     const slot = explicitSlot ?? item.def.slot;
     if (!this.isCompatibleSlot(item.def, slot)) return { ok: false };
 
-    // Handle 2H quarterstaff <-> shield interaction cleanly
-    if (slot === 'mainHand' && item.def.visualWeaponKind === 'quarterstaff') {
-      const curShield = this.equipped.get('offHand');
-      if (curShield) {
-        if (!this.bag.putFirstFree(curShield)) return { ok: false };
-        this.equipped.delete('offHand');
-      }
-    } else if (slot === 'offHand') {
-      const curMain = this.equipped.get('mainHand');
-      if (curMain?.def.visualWeaponKind === 'quarterstaff') {
-        if (!this.bag.putFirstFree(curMain)) return { ok: false };
-        this.equipped.delete('mainHand');
-      }
-    }
-
     const prevEquipped = this.equipped.get(slot) ?? null;
     sourceGrid.remove(instanceId);
+
+    // Resolve 2H & Quiver conflicts after vacating item's own bag footprint so bag has room!
+    if (!this.resolveHandConflictsForEquip(item.def, slot)) {
+      sourceGrid.putAt(item, entry.col, entry.row);
+      return { ok: false };
+    }
 
     if (prevEquipped) {
       const placedOld =
@@ -1120,10 +1172,11 @@ export class InventorySystem {
     const chestVisual = resolveVis(chest);
     const glovesVisual = resolveVis(gloves);
     const bootsVisual = resolveVis(boots);
-    const mainHandVisual = mainWeapon
-      ? mainWeapon.def.visualWeaponKind === 'quarterstaff'
-        ? 'quarterstaff'
-        : 'sword'
+    const mainHandVisual: WeaponVisualKind = mainWeapon
+      ? (mainWeapon.def.visualWeaponKind ?? 'sword')
+      : 'none';
+    const offHandVisual: OffHandVisualKind = offHand
+      ? (offHand.def.offHandKind ?? 'shield')
       : 'none';
     return {
       hasHelm: helmVisual !== 'none',
@@ -1136,7 +1189,8 @@ export class InventorySystem {
       bootsVisual,
       hasCloak: this.equipped.has('cosmeticCloak'),
       hasBeltLantern: false,
-      hasShield: offHand !== undefined,
+      hasShield: offHandVisual === 'shield',
+      offHandVisual,
       mainHandVisual,
     };
   }

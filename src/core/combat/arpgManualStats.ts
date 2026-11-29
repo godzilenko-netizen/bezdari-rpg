@@ -163,6 +163,8 @@ export function createZeroBonuses(): EquipmentStatBonuses {
   };
 }
 
+export type WeaponAttackMode = 'melee' | 'bow_arrow' | 'arcane_bolt';
+
 export interface WeaponBaseTemplate {
   baseDamage: number;
   baseAttackSpeed: number;
@@ -171,6 +173,7 @@ export interface WeaponBaseTemplate {
   cleaveArcDeg: number;
   addedDamageEffectiveness: number;
   isUnarmed: boolean;
+  attackMode?: WeaponAttackMode;
 }
 
 export const UNARMED_WEAPON_TEMPLATE: WeaponBaseTemplate = {
@@ -181,6 +184,7 @@ export const UNARMED_WEAPON_TEMPLATE: WeaponBaseTemplate = {
   cleaveArcDeg: 88,
   addedDamageEffectiveness: 1.0,
   isUnarmed: true,
+  attackMode: 'melee',
 };
 
 export interface DynamicCombatBuffState {

@@ -517,6 +517,36 @@ export class WorldRenderer {
     return g;
   }
 
+  private createArcaneBoltMesh(): THREE.Group {
+    const g = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.11, 1),
+      new THREE.MeshBasicMaterial({ color: '#c4f1ff' })
+    );
+    const halo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 10, 8),
+      new THREE.MeshBasicMaterial({
+        color: '#4ea8ff',
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+      })
+    );
+    const tail = new THREE.Mesh(
+      new THREE.ConeGeometry(0.11, 0.72, 6),
+      new THREE.MeshBasicMaterial({
+        color: '#6bb8ff',
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      })
+    );
+    tail.rotation.x = -Math.PI * 0.5;
+    tail.position.z = -0.4;
+    g.add(core, halo, tail);
+    return g;
+  }
+
   private syncProjectiles(): void {
     const activeIds = new Set<string>();
     for (const proj of this.world.projectiles) {
@@ -529,6 +559,21 @@ export class WorldRenderer {
       }
       mesh.position.set(proj.x, 1.08, proj.z);
       mesh.rotation.y = proj.angle;
+    }
+
+    for (const proj of this.world.playerProjectiles) {
+      activeIds.add(proj.id);
+      let mesh = this.projectileMeshes.get(proj.id);
+      if (!mesh) {
+        mesh = proj.kind === 'arcane_bolt' ? this.createArcaneBoltMesh() : this.createArrowMesh();
+        this.projectileMeshes.set(proj.id, mesh);
+        this.scene.add(mesh);
+      }
+      mesh.position.set(proj.x, 1.16, proj.z);
+      mesh.rotation.y = proj.angle;
+      if (proj.kind === 'arcane_bolt') {
+        mesh.rotation.z = proj.lifeSec * 14;
+      }
     }
 
     for (const [id, mesh] of this.projectileMeshes.entries()) {

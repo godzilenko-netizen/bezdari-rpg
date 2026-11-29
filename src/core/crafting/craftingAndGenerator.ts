@@ -1,4 +1,4 @@
-import { EquipmentStatBonuses, ResistanceType } from '../combat/arpgManualStats';
+import { EquipmentStatBonuses, ResistanceType, WeaponAttackMode } from '../combat/arpgManualStats';
 import {
   AffixSlotKind,
   ArmorBaseArchetypeId,
@@ -11,6 +11,8 @@ import {
   ItemDefenseHeaderStats,
   ItemDefinition,
   ItemRarity,
+  OffHandVisualKind,
+  WeaponVisualKind,
   resolveArmorBaseTemplate,
   resolveFlaskBaseForIlvl,
 } from '../items/itemDefinitions';
@@ -114,7 +116,11 @@ export interface CraftableItemMeta {
   visualArmorId?: ArmorVisualId;
   armorTier?: 1 | 2 | 3 | 4 | 5;
   customFlavorText?: string;
-  visualWeaponKind?: 'sword' | 'quarterstaff';
+  visualWeaponKind?: Exclude<WeaponVisualKind, 'none'>;
+  offHandKind?: Exclude<OffHandVisualKind, 'none'>;
+  isTwoHanded?: boolean;
+  allowsQuiverOffHand?: boolean;
+  weaponAttackMode?: WeaponAttackMode;
   flask?: FlaskSpec;
   baseTypeLine: string;
   baseName: string;
@@ -943,7 +949,10 @@ export interface GeneratorSlotPreset {
   baseName: string;
   typeLine: string;
   iconGlyph: string;
-  visualWeaponKind?: 'sword' | 'quarterstaff';
+  visualWeaponKind?: Exclude<WeaponVisualKind, 'none'>;
+  offHandKind?: Exclude<OffHandVisualKind, 'none'>;
+  isTwoHanded?: boolean;
+  allowsQuiverOffHand?: boolean;
   gridWidth: number;
   gridHeight: number;
   audioMaterial: ItemAudioMaterial;
@@ -953,25 +962,102 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
   {
     id: 'main_sword',
     slot: 'mainHand',
-    buttonLabel: '🗡 Меч',
+    buttonLabel: '🗡 Меч (1H)',
     baseName: 'Клинок Безднаря',
-    typeLine: 'Одноручный меч',
+    typeLine: 'Одноручный меч (STR / DEX)',
     iconGlyph: '🗡',
     visualWeaponKind: 'sword',
+    gridWidth: 1,
+    gridHeight: 3,
+    audioMaterial: 'iron',
+  },
+  {
+    id: 'main_mace',
+    slot: 'mainHand',
+    buttonLabel: '🔨 Булава (1H)',
+    baseName: 'Шипастая Булава',
+    typeLine: 'Одноручная булава (STR)',
+    iconGlyph: '🔨',
+    visualWeaponKind: 'mace',
+    gridWidth: 2,
+    gridHeight: 3,
+    audioMaterial: 'iron',
+  },
+  {
+    id: 'main_greathammer',
+    slot: 'mainHand',
+    buttonLabel: '⚒ Молот (2H)',
+    baseName: 'Кузнечный Боевой Молот',
+    typeLine: 'Двуручный молот (STR • 2H)',
+    iconGlyph: '⚒',
+    visualWeaponKind: 'greathammer',
+    isTwoHanded: true,
+    gridWidth: 2,
+    gridHeight: 4,
+    audioMaterial: 'iron',
+  },
+  {
+    id: 'main_dagger',
+    slot: 'mainHand',
+    buttonLabel: '🔪 Кинжал (1H)',
+    baseName: 'Ржавый Стилет',
+    typeLine: 'Кинжал (DEX / INT)',
+    iconGlyph: '🔪',
+    visualWeaponKind: 'dagger',
+    gridWidth: 1,
+    gridHeight: 3,
+    audioMaterial: 'iron',
+  },
+  {
+    id: 'main_staff',
+    slot: 'mainHand',
+    buttonLabel: '🥢 Шест (2H)',
+    baseName: 'Боевой Шест Монаха',
+    typeLine: 'Боевой посох (DEX / INT • 2H)',
+    iconGlyph: '🥢',
+    visualWeaponKind: 'quarterstaff',
+    isTwoHanded: true,
+    gridWidth: 2,
+    gridHeight: 4,
+    audioMaterial: 'wood',
+  },
+  {
+    id: 'main_bow',
+    slot: 'mainHand',
+    buttonLabel: '🏹 Лук (2H)',
+    baseName: 'Ясеневый Охотничий Лук',
+    typeLine: 'Лук (DEX • 2H + Колчан)',
+    iconGlyph: '🏹',
+    visualWeaponKind: 'bow',
+    isTwoHanded: true,
+    allowsQuiverOffHand: true,
+    gridWidth: 2,
+    gridHeight: 4,
+    audioMaterial: 'wood',
+  },
+  {
+    id: 'main_wand',
+    slot: 'mainHand',
+    buttonLabel: '🪄 Жезл (1H)',
+    baseName: 'Резной Костяной Жезл',
+    typeLine: 'Жезл (INT • Дальний бой)',
+    iconGlyph: '🪄',
+    visualWeaponKind: 'wand',
     gridWidth: 1,
     gridHeight: 3,
     audioMaterial: 'wood',
   },
   {
-    id: 'main_staff',
+    id: 'main_mage_staff',
     slot: 'mainHand',
-    buttonLabel: '🥢 Посох Монаха',
-    baseName: 'Боевой Шест Монаха',
-    typeLine: 'Боевой посох (DEX / INT)',
-    iconGlyph: '🥢',
-    visualWeaponKind: 'quarterstaff',
+    buttonLabel: '🔮 Посох Мага (2H)',
+    baseName: 'Витой Посох Чародея',
+    typeLine: 'Магический посох (INT • 2H)',
+    iconGlyph: '🔮',
+    visualWeaponKind: 'staff',
+    isTwoHanded: true,
     gridWidth: 2,
-    gridHeight: 3,
+    gridHeight: 4,
     audioMaterial: 'wood',
   },
   {
@@ -979,11 +1065,36 @@ export const GENERATOR_SLOT_PRESETS: readonly GeneratorSlotPreset[] = [
     slot: 'offHand',
     buttonLabel: '🛡 Щит',
     baseName: 'Окованный Щит',
-    typeLine: 'Щит',
+    typeLine: 'Щит (STR)',
     iconGlyph: '🛡',
+    offHandKind: 'shield',
     gridWidth: 2,
     gridHeight: 2,
     audioMaterial: 'wood',
+  },
+  {
+    id: 'off_focus',
+    slot: 'offHand',
+    buttonLabel: '💠 Фокус',
+    baseName: 'Рунический Фокус',
+    typeLine: 'Фокус (INT • Энерг. щит)',
+    iconGlyph: '💠',
+    offHandKind: 'focus',
+    gridWidth: 2,
+    gridHeight: 2,
+    audioMaterial: 'jewelry',
+  },
+  {
+    id: 'off_quiver',
+    slot: 'offHand',
+    buttonLabel: '🎯 Колчан',
+    baseName: 'Кожаный Колчан',
+    typeLine: 'Колчан (DEX • с Луком)',
+    iconGlyph: '🎯',
+    offHandKind: 'quiver',
+    gridWidth: 2,
+    gridHeight: 3,
+    audioMaterial: 'leather',
   },
   {
     id: 'helm',
@@ -1338,8 +1449,16 @@ export function buildDefinitionFromCraftMeta(
           baseCritChancePct: meta.baseCritChancePct ?? 6.5,
           range: meta.weaponRange ?? 2.18,
           cleaveArcDeg: meta.weaponArcDeg ?? 112,
-          addedDamageEffectiveness: meta.visualWeaponKind === 'quarterstaff' ? 1.25 : 1.0,
+          addedDamageEffectiveness:
+            meta.visualWeaponKind === 'greathammer'
+              ? 1.5
+              : meta.visualWeaponKind === 'quarterstaff' ||
+                  meta.visualWeaponKind === 'staff' ||
+                  meta.visualWeaponKind === 'bow'
+                ? 1.25
+                : 1.0,
           isUnarmed: false,
+          attackMode: meta.weaponAttackMode ?? 'melee',
         }
       : undefined;
 
@@ -1355,6 +1474,9 @@ export function buildDefinitionFromCraftMeta(
     audioMaterial: meta.audioMaterial,
     iconGlyph: meta.iconGlyph,
     visualWeaponKind: meta.visualWeaponKind,
+    offHandKind: meta.offHandKind,
+    isTwoHanded: meta.isTwoHanded,
+    allowsQuiverOffHand: meta.allowsQuiverOffHand,
     visualArmorId: meta.visualArmorId,
     armorTier: meta.armorTier,
     reqStr: meta.reqStr,
@@ -1381,8 +1503,34 @@ export function buildDefinitionFromCraftMeta(
       if (meta.baseSlot === 'cosmeticCloak') {
         return 'Потёртый походный плащ, защищающий плечи от сырого ветра руин.';
       }
-      if (meta.baseSlot === 'mainHand' && meta.visualWeaponKind === 'quarterstaff') {
-        return 'Окованный бронзой ясень, послушный любому движению кисти.';
+      if (meta.baseSlot === 'mainHand') {
+        switch (meta.visualWeaponKind) {
+          case 'quarterstaff':
+            return 'Окованный бронзой ясень, послушный любому движению кисти.';
+          case 'mace':
+            return 'Тяжёлые стальные грани проминают доспех даже без заточки.';
+          case 'greathammer':
+            return 'Двуручный кузнечный молот — медленный замах, но сокрушительный удар.';
+          case 'dagger':
+            return 'Узкое жало, созданное находить слабые сочленения брони.';
+          case 'bow':
+            return 'Упругий тисовый лук с вощёной тетивой, бьющий без промаха сквозь туман.';
+          case 'wand':
+            return 'Вырезанный из выбеленной кости жезл, искрящий на конце тайным светом.';
+          case 'staff':
+            return 'Древний чародейский посох, сжимающий в бронзовых когтях синий кристалл.';
+          default:
+            return 'Закалённый клинок, не раз выручавший в темноте подземелий.';
+        }
+      }
+      if (meta.baseSlot === 'offHand') {
+        if (meta.offHandKind === 'focus') {
+          return 'Парящий бронзовый обод вокруг кристалла, плетущий вокруг хозяина Энергетический щит.';
+        }
+        if (meta.offHandKind === 'quiver') {
+          return 'Жёсткий охотничий колчан с тяжёлыми оперенными стрелами за спиной.';
+        }
+        return 'Обитый железом щит со следами старых ударов.';
       }
       const slotFlavors: Record<EquipmentSlotId, string> = {
         mainHand: 'Закалённое оружие, не раз выручавшее в темноте подземелий.',
@@ -1396,8 +1544,8 @@ export function buildDefinitionFromCraftMeta(
         ring1: 'Потускневшее кольцо, хранящее отголосок древних чар.',
         ring2: 'Потускневшее кольцо, хранящее отголосок древних чар.',
         cosmeticCloak: 'Потёртый походный плащ, защищающий плечи от сырого ветра руин.',
-        flaskLife: 'Густая багровая жижка, быстро затягивающая раны в разгаре боя.',
-        flaskMana: 'Холодная лазурная настойка, возвращающая ясность ума и поток Ци.',
+        flaskLife: 'Густой багровый отвар, быстро затягивающий раны в разгаре боя.',
+        flaskMana: 'Холодная лазурная настойка, возвращающая ясность ума и поток маны.',
       };
       return slotFlavors[meta.baseSlot];
     })(),
@@ -1531,7 +1679,9 @@ export function generateProceduralItem(
   }
 
   const reqVal = ilvl <= 5 ? 6 : Math.min(110, 6 + Math.floor(ilvl * 1.1));
-  const isArmorOrShield = ARMOR_SLOTS.includes(slot);
+  const offHandKind = preset.offHandKind;
+  const isArmorOrShield =
+    ARMOR_SLOTS.includes(slot) && (slot !== 'offHand' || offHandKind === 'shield' || !offHandKind);
 
   const archLabels: Record<ArmorBaseArchetypeId, string> = {
     str_armor: 'Броня',
@@ -1551,11 +1701,18 @@ export function generateProceduralItem(
   const meta: CraftableItemMeta = {
     presetId: preset.id,
     baseSlot: slot,
-    armorArchetype: isArmorOrShield ? armorArchetype : undefined,
+    armorArchetype: isArmorOrShield
+      ? armorArchetype
+      : offHandKind === 'focus'
+        ? 'int_es'
+        : undefined,
     visualArmorId: armorBase?.visualArmorId,
     armorTier: armorBase?.tier,
     customFlavorText: armorBase?.flavorText,
     visualWeaponKind: preset.visualWeaponKind,
+    offHandKind,
+    isTwoHanded: preset.isTwoHanded,
+    allowsQuiverOffHand: preset.allowsQuiverOffHand,
     baseTypeLine: armorBase
       ? armorBase.typeLine
       : isArmorOrShield
@@ -1570,8 +1727,34 @@ export function generateProceduralItem(
     rolledAffixes: [],
   };
 
-  // Explicit PoE Base Numbers & Attribute Requirements for Armor / Shield!
-  if (isArmorOrShield) {
+  // Explicit PoE Base Numbers & Attribute Requirements for Armor / Shield / Focus / Quiver!
+  if (slot === 'offHand' && offHandKind === 'focus') {
+    const focusEs = Math.round(24 + ilvl * 2.1);
+    const critSpellPct = 10 + Math.floor(ilvl / 12) * 3;
+    meta.baseEnergyShield = focusEs;
+    meta.reqInt = reqVal;
+    meta.implicitAffix = {
+      modGroup: 'implicit_focus_crit',
+      label: `+${critSpellPct}% к шансу крита заклинаний и атак (Встроенное)`,
+      rangeLabel: `${critSpellPct}%`,
+      apply: (b) => {
+        b.incCritChancePct += critSpellPct;
+      },
+    };
+  } else if (slot === 'offHand' && offHandKind === 'quiver') {
+    const quiverDmg = Math.max(2, Math.round(2 + ilvl * 0.45));
+    const quiverAs = 6 + Math.floor(ilvl / 20) * 2;
+    meta.reqDex = reqVal;
+    meta.implicitAffix = {
+      modGroup: 'implicit_quiver_bow',
+      label: `+${quiverDmg} к физ. урону и +${quiverAs}% к скорости атаки (Встроенное)`,
+      rangeLabel: `${quiverDmg} / ${quiverAs}%`,
+      apply: (b) => {
+        b.addedFlatDamage.physical += quiverDmg;
+        b.incAttackSpeedPct += quiverAs;
+      },
+    };
+  } else if (isArmorOrShield) {
     const slotFactor = slot === 'chest' ? 1.65 : slot === 'offHand' ? 1.15 : 1.0;
     const rawAr = Math.round((16 + ilvl * 2.2) * slotFactor);
     const rawEv = Math.round((20 + ilvl * 2.5) * slotFactor);
@@ -1608,12 +1791,14 @@ export function generateProceduralItem(
       meta.baseBlockChancePct = 24;
     }
   } else if (slot === 'mainHand') {
-    if (preset.visualWeaponKind === 'quarterstaff') {
+    const wKind = preset.visualWeaponKind ?? 'sword';
+    if (wKind === 'quarterstaff') {
       meta.baseWeaponDamage = Math.round(15 + (ilvl - 1) * 1.75);
       meta.baseAttackSpeed = 1.42;
       meta.baseCritChancePct = 7.5;
       meta.weaponRange = 2.48;
       meta.weaponArcDeg = 128;
+      meta.weaponAttackMode = 'melee';
       meta.reqDex = reqVal;
       meta.reqInt = Math.max(6, Math.round(reqVal * 0.8));
       meta.baseBlockChancePct = 20;
@@ -1625,12 +1810,120 @@ export function generateProceduralItem(
           b.blockChancePct += 20;
         },
       };
+    } else if (wKind === 'mace') {
+      meta.baseWeaponDamage = Math.round(14 + (ilvl - 1) * 1.55);
+      meta.baseAttackSpeed = 1.25;
+      meta.baseCritChancePct = 5.5;
+      meta.weaponRange = 2.05;
+      meta.weaponArcDeg = 108;
+      meta.weaponAttackMode = 'melee';
+      meta.reqStr = reqVal;
+      const impPhys = 10 + Math.floor(ilvl / 10) * 3;
+      meta.implicitAffix = {
+        modGroup: 'implicit_mace_phys',
+        label: `+${impPhys}% к физическому урону (Встроенное)`,
+        rangeLabel: `${impPhys}%`,
+        apply: (b) => {
+          b.incDamagePct.physical += impPhys;
+        },
+      };
+    } else if (wKind === 'greathammer') {
+      meta.baseWeaponDamage = Math.round(22 + (ilvl - 1) * 2.35);
+      meta.baseAttackSpeed = 1.02;
+      meta.baseCritChancePct = 5.5;
+      meta.weaponRange = 2.55;
+      meta.weaponArcDeg = 136;
+      meta.weaponAttackMode = 'melee';
+      meta.reqStr = Math.round(reqVal * 1.15);
+      const impPhys = 18 + Math.floor(ilvl / 8) * 4;
+      meta.implicitAffix = {
+        modGroup: 'implicit_hammer_phys',
+        label: `+${impPhys}% к физическому урону (Встроенное)`,
+        rangeLabel: `${impPhys}%`,
+        apply: (b) => {
+          b.incDamagePct.physical += impPhys;
+        },
+      };
+    } else if (wKind === 'dagger') {
+      meta.baseWeaponDamage = Math.round(9 + (ilvl - 1) * 1.15);
+      meta.baseAttackSpeed = 1.72;
+      meta.baseCritChancePct = 10.5;
+      meta.weaponRange = 1.85;
+      meta.weaponArcDeg = 96;
+      meta.weaponAttackMode = 'melee';
+      meta.reqDex = reqVal;
+      meta.reqInt = Math.max(6, Math.round(reqVal * 0.65));
+      const impCrit = 25 + Math.floor(ilvl / 12) * 5;
+      meta.implicitAffix = {
+        modGroup: 'implicit_dagger_crit',
+        label: `+${impCrit}% к шансу критического удара (Встроенное)`,
+        rangeLabel: `${impCrit}%`,
+        apply: (b) => {
+          b.incCritChancePct += impCrit;
+        },
+      };
+    } else if (wKind === 'bow') {
+      meta.baseWeaponDamage = Math.round(13 + (ilvl - 1) * 1.55);
+      meta.baseAttackSpeed = 1.38;
+      meta.baseCritChancePct = 7.0;
+      meta.weaponRange = 12.5;
+      meta.weaponArcDeg = 35;
+      meta.weaponAttackMode = 'bow_arrow';
+      meta.reqDex = reqVal;
+      const impAcc = 45 + Math.floor(ilvl * 2);
+      meta.implicitAffix = {
+        modGroup: 'implicit_bow_acc',
+        label: `+${impAcc} к Меткости стрельбы (Встроенное)`,
+        rangeLabel: `${impAcc}`,
+        apply: (b) => {
+          b.flatAccuracy += impAcc;
+        },
+      };
+    } else if (wKind === 'wand') {
+      meta.baseWeaponDamage = Math.round(10 + (ilvl - 1) * 1.3);
+      meta.baseAttackSpeed = 1.52;
+      meta.baseCritChancePct = 8.5;
+      meta.weaponRange = 11.2;
+      meta.weaponArcDeg = 35;
+      meta.weaponAttackMode = 'arcane_bolt';
+      meta.reqInt = reqVal;
+      const impLight = Math.max(3, Math.round(3 + ilvl * 0.5));
+      meta.implicitAffix = {
+        modGroup: 'implicit_wand_arcane',
+        label: `+${impLight} к урону Молнией (Встроенное)`,
+        rangeLabel: `${impLight}`,
+        apply: (b) => {
+          b.addedFlatDamage.lightning += impLight;
+        },
+      };
+    } else if (wKind === 'staff') {
+      meta.baseWeaponDamage = Math.round(17 + (ilvl - 1) * 1.95);
+      meta.baseAttackSpeed = 1.24;
+      meta.baseCritChancePct = 8.0;
+      meta.weaponRange = 12.0;
+      meta.weaponArcDeg = 35;
+      meta.weaponAttackMode = 'arcane_bolt';
+      meta.reqInt = Math.round(reqVal * 1.1);
+      const impEs = Math.round(16 + ilvl * 1.1);
+      const impEle = 14 + Math.floor(ilvl / 10) * 3;
+      meta.implicitAffix = {
+        modGroup: 'implicit_mage_staff',
+        label: `+${impEs} к Энерг. щиту и +${impEle}% к урону стихиями (Встроенное)`,
+        rangeLabel: `${impEs} / ${impEle}%`,
+        apply: (b) => {
+          b.flatEnergyShield += impEs;
+          b.incDamagePct.fire += impEle;
+          b.incDamagePct.cold += impEle;
+          b.incDamagePct.lightning += impEle;
+        },
+      };
     } else {
       meta.baseWeaponDamage = Math.round(11 + (ilvl - 1) * 1.35);
       meta.baseAttackSpeed = 1.5;
       meta.baseCritChancePct = 6.5;
       meta.weaponRange = 2.18;
       meta.weaponArcDeg = 112;
+      meta.weaponAttackMode = 'melee';
       meta.reqStr = Math.max(6, Math.round(reqVal * 0.7));
       meta.reqDex = reqVal;
       const impAcc = 30 + Math.floor(ilvl * 1.5);

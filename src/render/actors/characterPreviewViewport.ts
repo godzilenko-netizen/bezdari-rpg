@@ -110,6 +110,8 @@ export class CharacterPreviewViewport {
       isDodging: false,
       isAttacking: false,
       isSprinting: false,
+      activeFidget: 'none',
+      fidgetProgress: 0,
     };
 
     this.rig.update(studioView, dt, 0.6);

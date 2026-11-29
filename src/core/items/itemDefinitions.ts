@@ -201,6 +201,19 @@ export function resolveFlaskBaseForIlvl(
 
 export type ItemRarity = 'normal' | 'magic' | 'rare' | 'unique';
 
+export type WeaponVisualKind =
+  | 'none'
+  | 'sword'
+  | 'quarterstaff'
+  | 'mace'
+  | 'greathammer'
+  | 'dagger'
+  | 'bow'
+  | 'wand'
+  | 'staff';
+
+export type OffHandVisualKind = 'none' | 'shield' | 'focus' | 'quiver';
+
 export type ArmorBaseArchetypeId =
   | 'str_armor'
   | 'dex_evasion'
@@ -623,7 +636,10 @@ export interface ItemDefinition {
   gridHeight: number;
   audioMaterial: ItemAudioMaterial;
   iconGlyph: string;
-  visualWeaponKind?: 'sword' | 'quarterstaff';
+  visualWeaponKind?: Exclude<WeaponVisualKind, 'none'>;
+  offHandKind?: Exclude<OffHandVisualKind, 'none'>;
+  isTwoHanded?: boolean;
+  allowsQuiverOffHand?: boolean;
   visualArmorId?: ArmorVisualId;
   armorTier?: 1 | 2 | 3 | 4 | 5;
   reqStr?: number;
@@ -696,6 +712,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     audioMaterial: 'wood',
     iconGlyph: '🥢',
     visualWeaponKind: 'quarterstaff',
+    isTwoHanded: true,
     reqDex: 12,
     reqInt: 10,
     weapon: {
@@ -753,6 +770,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     gridHeight: 2,
     audioMaterial: 'wood',
     iconGlyph: '🛡',
+    offHandKind: 'shield',
     reqStr: 6,
     defenseHeader: {
       baseBlockChancePct: 24,

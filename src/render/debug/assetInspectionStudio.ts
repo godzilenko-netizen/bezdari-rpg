@@ -89,6 +89,7 @@ function makeStudioPlayerView(
     hasCloak: false,
     hasBeltLantern: false,
     hasShield: withGear && activeArmor === 't4_str',
+    offHandVisual: withGear && activeArmor === 't4_str' ? 'shield' : 'none',
     mainHandVisual: withGear && activeArmor === 't4_str' ? 'sword' : 'none',
   };
 }
