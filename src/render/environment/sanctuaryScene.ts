@@ -19,9 +19,25 @@ interface TransientParticle {
   vx: number;
   vy: number;
   vz: number;
+  rotVx?: number;
+  rotVy?: number;
+  rotVz?: number;
+  bounce?: number;
+  sharedMat?: boolean;
   gravity: number;
   age: number;
   maxAge: number;
+}
+
+interface BloodPoolNode {
+  group: THREE.Group;
+  mainMat: THREE.MeshStandardMaterial;
+  coreMat: THREE.MeshStandardMaterial;
+  age: number;
+  delaySec: number;
+  targetScaleX: number;
+  targetScaleZ: number;
+  lifeSec: number;
 }
 
 interface DummyVisualNode {
@@ -46,6 +62,8 @@ export class SanctuaryEnvironment {
   private readonly dustMotes: THREE.Points;
   public readonly interactiveFog: InteractiveFogField;
   private readonly particles: TransientParticle[] = [];
+  private readonly bloodPools: BloodPoolNode[] = [];
+  private bloodPoolLayerSeq = 0;
 
   private readonly chestLidPivot = new THREE.Group();
   private readonly chestGlowLight: THREE.PointLight;
@@ -57,9 +75,43 @@ export class SanctuaryEnvironment {
 
   private readonly puffGeo = new THREE.DodecahedronGeometry(0.082, 0);
   private readonly splinterGeo = new THREE.BoxGeometry(0.035, 0.14, 0.035);
+  private readonly bloodDropGeo = new THREE.DodecahedronGeometry(0.048, 0);
+  private readonly boneShardGeo = new THREE.BoxGeometry(0.042, 0.145, 0.032);
+  private readonly boneChunkGeo = new THREE.DodecahedronGeometry(0.052, 0);
+  private readonly bloodMatBright = new THREE.MeshBasicMaterial({ color: '#a8121d' });
+  private readonly bloodMatDark = new THREE.MeshBasicMaterial({ color: '#61070e' });
+  private readonly boneDustMat = new THREE.MeshBasicMaterial({
+    color: '#d8d2c5',
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+  });
+  private readonly bloodPuddleGeoms: THREE.ShapeGeometry[];
+  private readonly bloodCoreGeo: THREE.CircleGeometry;
+  private readonly bloodSatGeo = new THREE.CircleGeometry(0.075, 8);
   private clock = 0;
 
   constructor(private readonly world: PolygonWorld, private readonly mats: PixelMaterialSet) {
+    // Pre-build 3 organic irregular multi-lobe blood puddle geometries (shared across all pools!)
+    this.bloodPuddleGeoms = [0, 1, 2].map((variant) => {
+      const shape = new THREE.Shape();
+      const segs = 28;
+      for (let i = 0; i <= segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const r =
+          0.62 +
+          Math.sin(a * 3 + variant * 2.1) * 0.13 +
+          Math.cos(a * 5 - variant * 1.4) * 0.08 +
+          Math.sin(a * 7 + variant * 0.9) * 0.045;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) shape.moveTo(px, py);
+        else shape.lineTo(px, py);
+      }
+      return new THREE.ShapeGeometry(shape);
+    });
+    this.bloodCoreGeo = new THREE.CircleGeometry(0.36, 16);
+
     // 1. Courtyard Flagstone Floor
     const floorGeom = new THREE.CircleGeometry(world.arenaRadius + 1.2, 48);
     const floorMesh = new THREE.Mesh(floorGeom, mats.stoneFloor);
@@ -548,6 +600,17 @@ export class SanctuaryEnvironment {
     this.dummyNodes.set(id, { id, springPivot });
   }
 
+  private pushParticle(p: TransientParticle): void {
+    if (this.particles.length >= 140) {
+      const oldest = this.particles.shift()!;
+      this.group.remove(oldest.mesh);
+      if (!oldest.sharedMat) {
+        (oldest.mesh.material as THREE.Material).dispose();
+      }
+    }
+    this.particles.push(p);
+  }
+
   public spawnDummyHitSplinters(worldX: number, worldZ: number, isCrit: boolean): void {
     const count = isCrit ? 12 : 7;
     for (let i = 0; i < count; i++) {
@@ -564,14 +627,199 @@ export class SanctuaryEnvironment {
       );
       mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
       this.group.add(mesh);
-      this.particles.push({
+      this.pushParticle({
         mesh,
         vx: (Math.random() - 0.5) * 3.4,
         vy: 1.8 + Math.random() * 2.4,
         vz: (Math.random() - 0.5) * 3.4,
+        rotVx: (Math.random() - 0.5) * 10,
+        rotVy: (Math.random() - 0.5) * 10,
         gravity: 9.2,
         age: 0,
         maxAge: 0.52,
+      });
+    }
+  }
+
+  /**
+   * Arterial crimson blood droplet spray when striking or killing fleshy enemies (Goblins).
+   */
+  public spawnBloodImpact(
+    worldX: number,
+    worldZ: number,
+    impactAngle: number,
+    isCrit: boolean,
+    isKill: boolean
+  ): void {
+    const count = isKill ? 18 : isCrit ? 13 : 8;
+    const dirX = Math.sin(impactAngle);
+    const dirZ = Math.cos(impactAngle);
+    for (let i = 0; i < count; i++) {
+      const mat = i % 3 === 0 ? this.bloodMatDark : this.bloodMatBright;
+      const mesh = new THREE.Mesh(this.bloodDropGeo, mat);
+      const s = 0.55 + Math.random() * (isKill ? 1.15 : 0.78);
+      mesh.scale.set(s, s * 0.85, s * 1.15);
+      mesh.position.set(
+        worldX + (Math.random() - 0.5) * 0.26,
+        0.78 + (Math.random() - 0.5) * 0.32,
+        worldZ + (Math.random() - 0.5) * 0.26
+      );
+      this.group.add(mesh);
+
+      const spread = (Math.random() - 0.5) * 1.6;
+      const spd = (isKill ? 2.2 : 1.4) + Math.random() * (isKill ? 3.2 : 2.3);
+      const ang = impactAngle + spread;
+      this.pushParticle({
+        mesh,
+        vx: Math.sin(ang) * spd + dirX * 0.6,
+        vy: 1.4 + Math.random() * (isKill ? 3.1 : 2.2),
+        vz: Math.cos(ang) * spd + dirZ * 0.6,
+        bounce: 0.08,
+        sharedMat: true,
+        gravity: 13.5,
+        age: 0,
+        maxAge: 0.55 + Math.random() * 0.28,
+      });
+    }
+  }
+
+  /**
+   * Immersive simulative expanding glossy wet blood pool on Goblin death!
+   * Creeps organically outward across the flagstones via a viscous fluid curve (1 - exp(-t)),
+   * glistens under torchlight, and gradually dries & fades out (capped at 24 active pools).
+   */
+  public spawnBloodPool(worldX: number, worldZ: number, impactAngle: number): void {
+    if (this.bloodPools.length >= 24) {
+      const oldest = this.bloodPools.shift()!;
+      this.group.remove(oldest.group);
+      oldest.mainMat.dispose();
+      oldest.coreMat.dispose();
+    }
+
+    const variant = this.bloodPoolLayerSeq % this.bloodPuddleGeoms.length;
+    const yOffset = 0.014 + (this.bloodPoolLayerSeq % 16) * 0.0005;
+    this.bloodPoolLayerSeq++;
+
+    const mainMat = new THREE.MeshStandardMaterial({
+      color: '#6e0710',
+      emissive: '#260306',
+      emissiveIntensity: 0.5,
+      roughness: 0.14,
+      metalness: 0.18,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: '#340307',
+      emissive: '#140103',
+      emissiveIntensity: 0.35,
+      roughness: 0.1,
+      metalness: 0.22,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+    });
+
+    const poolGroup = new THREE.Group();
+    const ox = worldX + Math.sin(impactAngle) * 0.34;
+    const oz = worldZ + Math.cos(impactAngle) * 0.34;
+    poolGroup.position.set(ox, yOffset, oz);
+    poolGroup.rotation.y = impactAngle + (Math.random() - 0.5) * 0.9;
+    poolGroup.scale.set(0.08, 1, 0.08);
+
+    const puddleMesh = new THREE.Mesh(this.bloodPuddleGeoms[variant]!, mainMat);
+    puddleMesh.rotation.x = -Math.PI / 2;
+    const coreMesh = new THREE.Mesh(this.bloodCoreGeo, coreMat);
+    coreMesh.rotation.x = -Math.PI / 2;
+    coreMesh.position.y = 0.002;
+    poolGroup.add(puddleMesh, coreMesh);
+
+    // 4 organic satellite micro-splatter droplets around the main pool
+    for (let s = 0; s < 4; s++) {
+      const a = (s / 4) * Math.PI * 2 + Math.random() * 0.9;
+      const dist = 0.66 + Math.random() * 0.34;
+      const drop = new THREE.Mesh(this.bloodSatGeo, mainMat);
+      drop.rotation.x = -Math.PI / 2;
+      drop.position.set(Math.cos(a) * dist, 0.001, Math.sin(a) * dist);
+      drop.scale.setScalar(0.55 + Math.random() * 0.85);
+      poolGroup.add(drop);
+    }
+
+    this.group.add(poolGroup);
+    this.bloodPools.push({
+      group: poolGroup,
+      mainMat,
+      coreMat,
+      age: 0,
+      delaySec: 0.22,
+      targetScaleX: 0.92 + Math.random() * 0.36,
+      targetScaleZ: 0.95 + Math.random() * 0.42,
+      lifeSec: 20.0,
+    });
+  }
+
+  /**
+   * Tumbling ivory bone shards & rib chunks bouncing across flagstones for Skeleton Archers (ZERO blood!).
+   */
+  public spawnBoneShatter(
+    worldX: number,
+    worldZ: number,
+    impactAngle: number,
+    isCrit: boolean,
+    isKill: boolean
+  ): void {
+    const count = isKill ? 18 : isCrit ? 12 : 7;
+    for (let i = 0; i < count; i++) {
+      const geo = i % 3 === 0 ? this.boneChunkGeo : this.boneShardGeo;
+      const mesh = new THREE.Mesh(geo, this.mats.agedBone);
+      const s = 0.72 + Math.random() * (isKill ? 0.75 : 0.45);
+      mesh.scale.setScalar(s);
+      mesh.position.set(
+        worldX + (Math.random() - 0.5) * 0.3,
+        0.95 + (Math.random() - 0.5) * 0.4,
+        worldZ + (Math.random() - 0.5) * 0.3
+      );
+      mesh.rotation.set(Math.random() * 4, Math.random() * 4, Math.random() * 4);
+      this.group.add(mesh);
+
+      const ang = impactAngle + (Math.random() - 0.5) * 2.1;
+      const spd = (isKill ? 2.1 : 1.4) + Math.random() * (isKill ? 3.1 : 2.2);
+      this.pushParticle({
+        mesh,
+        vx: Math.sin(ang) * spd,
+        vy: 1.8 + Math.random() * (isKill ? 3.4 : 2.3),
+        vz: Math.cos(ang) * spd,
+        rotVx: (Math.random() - 0.5) * 16,
+        rotVy: (Math.random() - 0.5) * 16,
+        rotVz: (Math.random() - 0.5) * 14,
+        bounce: 0.42,
+        sharedMat: true,
+        gravity: 12.8,
+        age: 0,
+        maxAge: isKill ? 1.15 + Math.random() * 0.45 : 0.65 + Math.random() * 0.25,
+      });
+    }
+
+    // Subtle pale bone-dust puff on hit/kill
+    const puffCount = isKill ? 4 : 2;
+    for (let i = 0; i < puffCount; i++) {
+      const mesh = new THREE.Mesh(this.puffGeo, this.boneDustMat);
+      mesh.position.set(
+        worldX + (Math.random() - 0.5) * 0.35,
+        0.85 + Math.random() * 0.35,
+        worldZ + (Math.random() - 0.5) * 0.35
+      );
+      this.group.add(mesh);
+      this.pushParticle({
+        mesh,
+        vx: (Math.random() - 0.5) * 1.1,
+        vy: 0.45 + Math.random() * 0.5,
+        vz: (Math.random() - 0.5) * 1.1,
+        sharedMat: true,
+        gravity: 0,
+        age: 0,
+        maxAge: 0.55,
       });
     }
   }
@@ -755,12 +1003,9 @@ export class SanctuaryEnvironment {
 
     const light = new THREE.PointLight('#ff8c32', 4.2, 14.5, 1.65);
     light.position.set(0, 1.75, 0);
-    const isInnerBrazier = Math.hypot(worldX, worldZ) < 8.2;
-    light.castShadow = isInnerBrazier;
-    if (isInnerBrazier) {
-      light.shadow.mapSize.set(512, 512);
-      light.shadow.bias = -0.002;
-    }
+    // PointLight cubemap shadows cost 6 full-scene render passes per brazier (24 passes total!).
+    // Keep warm flickering PointLight illumination while directionalMoon handles crisp shadows.
+    light.castShadow = false;
 
     this.flames.push({
       light,
@@ -955,13 +1200,15 @@ export class SanctuaryEnvironment {
     this.dustMotes.rotation.y += dt * 0.025;
     this.interactiveFog.update(dt, heroPos, hasLantern, fogDensitySetting, torchMultiplier);
 
-    // 4. Transient Dust & Splinter Particles
+    // 4. Transient Dust, Blood, Bone & Splinter Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i]!;
       p.age += dt;
       if (p.age >= p.maxAge) {
         this.group.remove(p.mesh);
-        (p.mesh.material as THREE.Material).dispose();
+        if (!p.sharedMat) {
+          (p.mesh.material as THREE.Material).dispose();
+        }
         this.particles.splice(i, 1);
         continue;
       }
@@ -970,14 +1217,68 @@ export class SanctuaryEnvironment {
       p.mesh.position.x += p.vx * dt;
       this.meshClampAndMove(p, dt, k);
     }
+
+    // 5. Simulative Expanding Glossy Blood Pools (Goblin Deaths)
+    for (let i = this.bloodPools.length - 1; i >= 0; i--) {
+      const bp = this.bloodPools[i]!;
+      bp.age += dt;
+      if (bp.age >= bp.lifeSec) {
+        this.group.remove(bp.group);
+        bp.mainMat.dispose();
+        bp.coreMat.dispose();
+        this.bloodPools.splice(i, 1);
+        continue;
+      }
+      const t = Math.max(0, bp.age - bp.delaySec);
+      const spread = 1 - Math.exp(-t * 1.25);
+      const sx = 0.08 + spread * (bp.targetScaleX - 0.08);
+      const sz = 0.08 + spread * (bp.targetScaleZ - 0.08);
+      bp.group.scale.set(sx, 1, sz);
+
+      // Dry & fade gracefully during final 4 seconds
+      const fadeStart = bp.lifeSec - 4.0;
+      if (bp.age > fadeStart) {
+        const fade = Math.max(0, 1 - (bp.age - fadeStart) / 4.0);
+        bp.mainMat.opacity = 0.92 * fade;
+        bp.coreMat.opacity = 0.94 * fade;
+        bp.mainMat.roughness = 0.14 + (1 - fade) * 0.72;
+      }
+    }
   }
 
   private meshClampAndMove(p: TransientParticle, dt: number, k: number): void {
-    p.mesh.position.y = Math.max(0.03, p.mesh.position.y + p.vy * dt);
+    const nextY = p.mesh.position.y + p.vy * dt;
+    if (nextY <= 0.032 && p.gravity > 0) {
+      p.mesh.position.y = 0.032;
+      if (p.bounce && Math.abs(p.vy) > 0.65) {
+        p.vy = -p.vy * p.bounce;
+        p.vx *= 0.64;
+        p.vz *= 0.64;
+        if (p.rotVx) p.rotVx *= 0.55;
+        if (p.rotVy) p.rotVy *= 0.55;
+      } else {
+        p.vy = 0;
+        p.vx *= 0.75;
+        p.vz *= 0.75;
+        p.rotVx = 0;
+        p.rotVy = 0;
+        p.rotVz = 0;
+      }
+    } else {
+      p.mesh.position.y = Math.max(0.03, nextY);
+    }
     p.mesh.position.z += p.vz * dt;
+    if (p.rotVx) p.mesh.rotation.x += p.rotVx * dt;
+    if (p.rotVy) p.mesh.rotation.y += p.rotVy * dt;
+    if (p.rotVz) p.mesh.rotation.z += p.rotVz * dt;
     if (p.gravity === 0) {
       p.mesh.scale.setScalar(0.65 + k * 1.1);
     }
-    (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.65;
+    if (!p.sharedMat) {
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.65;
+    } else if (k > 0.72) {
+      const shrink = Math.max(0.01, (1 - k) / 0.28);
+      p.mesh.scale.multiplyScalar(0.92 + 0.08 * shrink);
+    }
   }
 }

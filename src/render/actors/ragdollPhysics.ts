@@ -59,6 +59,7 @@ function makeJoint(
  */
 export class ArticulatedRagdoll {
   public active = false;
+  public isSettled = false;
   public elapsed = 0;
   public bounces = 0;
 
@@ -96,6 +97,7 @@ export class ArticulatedRagdoll {
 
   public reset(): void {
     this.active = false;
+    this.isSettled = false;
     this.elapsed = 0;
     this.bounces = 0;
     this.settledBasin = 'none';
@@ -202,7 +204,7 @@ export class ArticulatedRagdoll {
   }
 
   public step(dt: number, floorY = 0.2): void {
-    if (!this.active) return;
+    if (!this.active || this.isSettled) return;
     const stepDt = Math.min(dt, 0.04);
     this.elapsed += stepDt;
 
@@ -308,5 +310,34 @@ export class ArticulatedRagdoll {
         j.vrz = -Math.abs(j.vrz) * 0.18;
       }
     });
+
+    // 3. Sleep settled corpse ragdoll so dead mobs consume 0.00ms CPU!
+    if (
+      onFloor &&
+      this.bounces > 0 &&
+      this.settledBasin !== 'none' &&
+      this.elapsed > 0.65 &&
+      Math.abs(this.vx) + Math.abs(this.vz) + Math.abs(this.vy) < 0.015 &&
+      Math.abs(this.avx) + Math.abs(this.avy) + Math.abs(this.avz) < 0.02
+    ) {
+      let maxJointVel = 0;
+      for (const j of Object.values(this.joints)) {
+        const v = Math.abs(j.vrx) + Math.abs(j.vrz);
+        if (v > maxJointVel) maxJointVel = v;
+      }
+      if (maxJointVel < 0.025) {
+        this.vx = 0;
+        this.vy = 0;
+        this.vz = 0;
+        this.avx = 0;
+        this.avy = 0;
+        this.avz = 0;
+        for (const j of Object.values(this.joints)) {
+          j.vrx = 0;
+          j.vrz = 0;
+        }
+        this.isSettled = true;
+      }
+    }
   }
 }

@@ -2481,7 +2481,9 @@ select {
 
 .enemy-overhead-bar {
   position: absolute;
-  transform: translate(-50%, -100%);
+  left: 0;
+  top: 0;
+  will-change: transform;
   display: flex;
   flex-direction: column;
   align-items: center;

@@ -235,7 +235,18 @@ export class GameUiController {
   private deathOverlayEl!: HTMLElement;
   private deathKillerTextEl!: HTMLElement;
   private respawnBtnEl!: HTMLButtonElement;
-  private readonly enemyOverheadEls = new Map<string, HTMLElement>();
+  private readonly enemyOverheadEls = new Map<
+    string,
+    {
+      el: HTMLElement;
+      nameEl: HTMLElement;
+      fillEl: HTMLElement;
+      lastName: string;
+      lastPct: string;
+      lastHovered: boolean;
+    }
+  >();
+  private lastTopEnemyKey = '';
   private debugOverlayEl!: HTMLElement;
   private debugStatsEl!: HTMLElement;
   private debugLogsEl!: HTMLElement;
@@ -4185,28 +4196,36 @@ export class GameUiController {
   ): void {
     const hud = this.settings.hud;
 
-    // 5a. Top-Center Enemy Nameplate
+    // 5a. Top-Center Enemy Nameplate (memoized — zero DOM thrash when HP/target unchanged!)
     const focusId = hoveredEnemyId ?? this.world.lastHitEnemyId;
     const focusEnemy = focusId ? this.world.getEnemyById(focusId) : null;
     if (hud.topEnemyBar && focusEnemy && focusEnemy.aiState !== 'dead') {
-      const pct = Math.max(0, Math.min(100, (focusEnemy.hp / Math.max(1, focusEnemy.maxHp)) * 100));
-      this.topEnemyBarEl.innerHTML = `
-        <div class="top-enemy-header">
-          <span class="top-enemy-name">${focusEnemy.name}</span>
-          <span class="top-enemy-lvl">Ур. ${focusEnemy.level}</span>
-        </div>
-        <div class="top-enemy-hp-track">
-          <div class="top-enemy-hp-fill" style="width:${pct.toFixed(1)}%;"></div>
-          <div class="top-enemy-hp-text">${Math.ceil(focusEnemy.hp)} / ${focusEnemy.maxHp}</div>
-        </div>
-        <div class="top-enemy-sub">${focusEnemy.subtitle}</div>
-      `;
+      const hpCeil = Math.ceil(focusEnemy.hp);
+      const topKey = `${focusEnemy.id}|${hpCeil}|${focusEnemy.maxHp}`;
+      if (this.lastTopEnemyKey !== topKey) {
+        this.lastTopEnemyKey = topKey;
+        const pct = Math.max(0, Math.min(100, (focusEnemy.hp / Math.max(1, focusEnemy.maxHp)) * 100));
+        this.topEnemyBarEl.innerHTML = `
+          <div class="top-enemy-header">
+            <span class="top-enemy-name">${focusEnemy.name}</span>
+            <span class="top-enemy-lvl">Ур. ${focusEnemy.level}</span>
+          </div>
+          <div class="top-enemy-hp-track">
+            <div class="top-enemy-hp-fill" style="width:${pct.toFixed(1)}%;"></div>
+            <div class="top-enemy-hp-text">${hpCeil} / ${focusEnemy.maxHp}</div>
+          </div>
+          <div class="top-enemy-sub">${focusEnemy.subtitle}</div>
+        `;
+      }
       this.topEnemyBarEl.classList.remove('hidden');
+    } else if (this.lastTopEnemyKey !== '') {
+      this.lastTopEnemyKey = '';
+      this.topEnemyBarEl.classList.add('hidden');
     } else {
       this.topEnemyBarEl.classList.add('hidden');
     }
 
-    // 5b. Floating Overhead HP Bars
+    // 5b. Floating Overhead HP Bars (GPU translate3d + cached nodes -> ZERO layout reflow!)
     const activeIds = new Set<string>();
     for (const enemy of this.world.enemies) {
       if (enemy.aiState === 'dead') continue;
@@ -4218,35 +4237,52 @@ export class GameUiController {
 
       if (!shouldShow) continue;
 
-      const proj = projectFn(enemy.x, 1.52, enemy.z);
+      const barY = enemy.kind === 'skeleton_archer' ? 1.88 : 1.52;
+      const proj = projectFn(enemy.x, barY, enemy.z);
       if (!proj.visible) continue;
 
       activeIds.add(enemy.id);
-      let barEl = this.enemyOverheadEls.get(enemy.id);
-      if (!barEl) {
-        barEl = document.createElement('div');
-        barEl.className = 'enemy-overhead-bar';
-        barEl.innerHTML = `
+      let rec = this.enemyOverheadEls.get(enemy.id);
+      if (!rec) {
+        const el = document.createElement('div');
+        el.className = 'enemy-overhead-bar';
+        el.innerHTML = `
           <div class="enemy-overhead-name"></div>
           <div class="enemy-overhead-track"><div class="enemy-overhead-fill"></div></div>
         `;
-        this.enemyBarsLayerEl.appendChild(barEl);
-        this.enemyOverheadEls.set(enemy.id, barEl);
+        this.enemyBarsLayerEl.appendChild(el);
+        rec = {
+          el,
+          nameEl: el.firstElementChild as HTMLElement,
+          fillEl: el.lastElementChild!.firstElementChild as HTMLElement,
+          lastName: '',
+          lastPct: '',
+          lastHovered: false,
+        };
+        this.enemyOverheadEls.set(enemy.id, rec);
       }
 
-      const pct = Math.max(0, Math.min(100, (enemy.hp / Math.max(1, enemy.maxHp)) * 100));
-      barEl.classList.toggle('hovered', isHovered);
-      barEl.style.left = `${proj.x}px`;
-      barEl.style.top = `${proj.y}px`;
-      const nameEl = barEl.firstElementChild as HTMLElement;
-      nameEl.textContent = isHovered ? `${enemy.name} (${enemy.level})` : '';
-      const fillEl = barEl.lastElementChild?.firstElementChild as HTMLElement | null;
-      if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+      rec.el.style.transform = `translate3d(${Math.round(proj.x)}px, ${Math.round(proj.y)}px, 0) translate(-50%, -100%)`;
+
+      if (rec.lastHovered !== isHovered) {
+        rec.lastHovered = isHovered;
+        rec.el.classList.toggle('hovered', isHovered);
+      }
+      const nextName = isHovered ? `${enemy.name} (${enemy.level})` : '';
+      if (rec.lastName !== nextName) {
+        rec.lastName = nextName;
+        rec.nameEl.textContent = nextName;
+      }
+      const nextPct = `${Math.max(0, Math.min(100, (enemy.hp / Math.max(1, enemy.maxHp)) * 100)).toFixed(1)}%`;
+      if (rec.lastPct !== nextPct) {
+        rec.lastPct = nextPct;
+        rec.fillEl.style.width = nextPct;
+      }
     }
 
-    for (const [id, el] of this.enemyOverheadEls.entries()) {
+    for (const [id, rec] of this.enemyOverheadEls.entries()) {
       if (!activeIds.has(id)) {
-        el.remove();
+        rec.el.remove();
         this.enemyOverheadEls.delete(id);
       }
     }

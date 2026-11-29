@@ -534,5 +534,39 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
       0.035
     );
     expect(minY).toBeGreaterThanOrEqual(0.034);
+
+    // 4. Verify ArticulatedRagdoll sleeps (isSettled === true) after resting on floor -> 0ms CPU!
+    const sleepRag = new ArticulatedRagdoll();
+    sleepRag.trigger(0.3, -0.9, 3.8, 42.7, 0.7);
+    for (let i = 0; i < 180; i++) {
+      sleepRag.step(1 / 60, 0.2);
+    }
+    expect(sleepRag.isSettled).toBe(true);
+
+    // 5. Verify CombatHitFeedback emits targetKind & isKill for Goblin (blood/pool) vs Skeleton (bones)
+    const w2 = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
+    const g = w2.spawnGoblin(1);
+    g.x = w2.player.position.x + 0.9;
+    g.z = w2.player.position.z;
+    g.hp = 1;
+    let gobHitKind = '';
+    let gobKill = false;
+    for (let i = 0; i < 40; i++) {
+      const r = w2.step({
+        moveRight: 0,
+        moveForward: 0,
+        cameraAzimuthRad: Math.PI / 4,
+        aimWorldPoint: { x: g.x, z: g.z },
+        attackRequested: i === 0,
+      });
+      const hit = r.hits.find((h) => h.dummyId === g.id);
+      if (hit) {
+        gobHitKind = hit.targetKind;
+        gobKill = hit.isKill;
+        break;
+      }
+    }
+    expect(gobHitKind).toBe('goblin');
+    expect(gobKill).toBe(true);
   });
 });

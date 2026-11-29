@@ -3,27 +3,177 @@ import { clamp } from '../../core/math/vec2';
 import { EnemySimState } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 import { computeMobHeadLookAt } from './headTracking';
+import { bakePart, getSharedMobOverlayMaterials, mergeBakedParts } from './mobRigShared';
 import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
 import { ArticulatedRagdoll } from './ragdollPhysics';
 
+interface SharedSkeletonGeoms {
+  pelvisBone: THREE.BufferGeometry;
+  pelvisBelt: THREE.BufferGeometry;
+  pelvisCloak: THREE.BufferGeometry;
+  ribcageBone: THREE.BufferGeometry;
+  mantleCloak: THREE.BufferGeometry;
+  quiverLeather: THREE.BufferGeometry;
+  quiverShafts: THREE.BufferGeometry;
+  quiverFletch: THREE.BufferGeometry;
+  skullBone: THREE.BufferGeometry;
+  sockets: THREE.BufferGeometry;
+  hoodCloak: THREE.BufferGeometry;
+  eye: THREE.BufferGeometry;
+  upperArmBone: THREE.BufferGeometry;
+  forearmBone: THREE.BufferGeometry;
+  bowWood: THREE.BufferGeometry;
+  bowGrip: THREE.BufferGeometry;
+  bowString: THREE.BufferGeometry;
+  nockedShaft: THREE.BufferGeometry;
+  nockedHead: THREE.BufferGeometry;
+  nockedFletch: THREE.BufferGeometry;
+  femurBone: THREE.BufferGeometry;
+  tibiaFootBone: THREE.BufferGeometry;
+  eyeMatAlive: THREE.MeshStandardMaterial;
+  eyeMatDead: THREE.MeshStandardMaterial;
+  socketMat: THREE.MeshStandardMaterial;
+  stringMat: THREE.MeshBasicMaterial;
+  fletchMat: THREE.MeshStandardMaterial;
+}
+
+let _skeletonCache: SharedSkeletonGeoms | null = null;
+
+function getSharedSkeletonGeoms(): SharedSkeletonGeoms {
+  if (_skeletonCache) return _skeletonCache;
+
+  const quiverMat = new THREE.Matrix4().compose(
+    new THREE.Vector3(0.06, 0.28, -0.175),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.34)),
+    new THREE.Vector3(1, 1, 1)
+  );
+  const bakeInQuiver = (raw: THREE.BufferGeometry, lx: number, ly: number, lz: number) => {
+    const g = bakePart(raw, lx, ly, lz);
+    g.applyMatrix4(quiverMat);
+    return g;
+  };
+
+  const quiverShaftParts: THREE.BufferGeometry[] = [];
+  const quiverFletchParts: THREE.BufferGeometry[] = [];
+  for (let a = 0; a < 4; a++) {
+    const ox = ((a % 2) - 0.5) * 0.048;
+    const oz = (Math.floor(a / 2) - 0.5) * 0.042;
+    quiverShaftParts.push(bakeInQuiver(new THREE.CylinderGeometry(0.009, 0.009, 0.2, 4), ox, 0.28, oz));
+    quiverFletchParts.push(bakeInQuiver(new THREE.BoxGeometry(0.036, 0.075, 0.014), ox, 0.35, oz));
+  }
+
+  const ribParts: THREE.BufferGeometry[] = [
+    bakePart(new THREE.CylinderGeometry(0.046, 0.052, 0.48, 6), 0, 0.24, 0),
+    bakePart(new THREE.BoxGeometry(0.055, 0.24, 0.045), 0, 0.32, 0.115),
+    bakePart(new THREE.BoxGeometry(0.42, 0.042, 0.055), 0, 0.44, 0.03),
+  ];
+  for (let i = 0; i < 3; i++) {
+    const y = 0.22 + i * 0.095;
+    const w = 0.145 + i * 0.018;
+    ribParts.push(
+      bakePart(new THREE.CylinderGeometry(w, w * 0.94, 0.042, 8), 0, y, 0.01, 0, 0, 0, 1.12, 1, 0.72)
+    );
+  }
+
+  _skeletonCache = {
+    pelvisBone: bakePart(new THREE.CylinderGeometry(0.16, 0.135, 0.14, 7), 0, 0, 0),
+    pelvisBelt: bakePart(new THREE.CylinderGeometry(0.175, 0.175, 0.055, 8), 0, 0.05, 0),
+    pelvisCloak: mergeBakedParts([
+      bakePart(new THREE.BoxGeometry(0.18, 0.3, 0.04), 0, -0.15, 0.12),
+      bakePart(new THREE.BoxGeometry(0.22, 0.34, 0.04), 0, -0.17, -0.12),
+    ]),
+    ribcageBone: mergeBakedParts(ribParts),
+    mantleCloak: mergeBakedParts([
+      bakePart(new THREE.CylinderGeometry(0.18, 0.26, 0.16, 8), 0, 0.43, -0.01, 0, 0, 0, 1.18, 1, 0.82),
+      bakePart(new THREE.BoxGeometry(0.32, 0.42, 0.035), 0, 0.22, -0.14, 0.08, 0, 0),
+    ]),
+    quiverLeather: bakeInQuiver(new THREE.CylinderGeometry(0.065, 0.05, 0.44, 7), 0, 0, 0),
+    quiverShafts: mergeBakedParts(quiverShaftParts),
+    quiverFletch: mergeBakedParts(quiverFletchParts),
+    skullBone: mergeBakedParts([
+      bakePart(new THREE.CylinderGeometry(0.036, 0.042, 0.09, 6), 0, 0.03, 0),
+      bakePart(new THREE.DodecahedronGeometry(0.145, 0), 0, 0.165, 0.01, 0, 0, 0, 0.92, 1.04, 1.02),
+      bakePart(new THREE.BoxGeometry(0.125, 0.068, 0.115), 0, 0.065, 0.06),
+    ]),
+    sockets: mergeBakedParts([
+      bakePart(new THREE.BoxGeometry(0.052, 0.048, 0.035), -0.048, 0.175, 0.13),
+      bakePart(new THREE.BoxGeometry(0.052, 0.048, 0.035), 0.048, 0.175, 0.13),
+    ]),
+    hoodCloak: mergeBakedParts([
+      bakePart(new THREE.DodecahedronGeometry(0.178, 0), 0, 0.195, -0.028, 0, 0, 0, 1.06, 1.04, 1.08),
+      bakePart(new THREE.ConeGeometry(0.115, 0.24, 5), 0, 0.21, -0.17, -Math.PI * 0.42, 0, 0),
+    ]),
+    eye: new THREE.BoxGeometry(0.028, 0.026, 0.02),
+    upperArmBone: mergeBakedParts([
+      bakePart(new THREE.OctahedronGeometry(0.046, 0), 0, 0, 0),
+      bakePart(new THREE.CylinderGeometry(0.034, 0.028, 0.29, 6), 0, -0.145, 0),
+    ]),
+    forearmBone: mergeBakedParts([
+      bakePart(new THREE.OctahedronGeometry(0.038, 0), 0, 0, 0),
+      bakePart(new THREE.CylinderGeometry(0.03, 0.024, 0.27, 6), 0, -0.135, 0),
+      bakePart(new THREE.BoxGeometry(0.06, 0.072, 0.068), 0, -0.285, 0),
+    ]),
+    bowWood: mergeBakedParts([
+      bakePart(new THREE.CylinderGeometry(0.016, 0.022, 0.44, 5), 0, 0.28, -0.06, -0.28, 0, 0),
+      bakePart(new THREE.CylinderGeometry(0.011, 0.016, 0.18, 5), 0, 0.54, -0.14, -0.52, 0, 0),
+      bakePart(new THREE.CylinderGeometry(0.022, 0.016, 0.44, 5), 0, -0.28, -0.06, 0.28, 0, 0),
+      bakePart(new THREE.CylinderGeometry(0.016, 0.011, 0.18, 5), 0, -0.54, -0.14, 0.52, 0, 0),
+    ]),
+    bowGrip: bakePart(new THREE.CylinderGeometry(0.022, 0.022, 0.16, 5), 0, 0, 0),
+    bowString: bakePart(new THREE.CylinderGeometry(0.004, 0.004, 1.18, 4), 0, 0, -0.18),
+    nockedShaft: bakePart(new THREE.CylinderGeometry(0.01, 0.01, 0.74, 5), 0, 0, 0.08, Math.PI * 0.5, 0, 0),
+    nockedHead: bakePart(new THREE.ConeGeometry(0.024, 0.095, 4), 0, 0, 0.46, Math.PI * 0.5, 0, 0),
+    nockedFletch: bakePart(new THREE.BoxGeometry(0.045, 0.014, 0.09), 0, 0, -0.26),
+    femurBone: bakePart(new THREE.CylinderGeometry(0.042, 0.034, 0.36, 6), 0, -0.18, 0),
+    tibiaFootBone: mergeBakedParts([
+      bakePart(new THREE.OctahedronGeometry(0.042, 0), 0, 0, 0.03),
+      bakePart(new THREE.CylinderGeometry(0.034, 0.026, 0.36, 6), 0, -0.18, 0),
+      bakePart(new THREE.BoxGeometry(0.088, 0.052, 0.19), 0, -0.375, 0.045),
+    ]),
+    eyeMatAlive: new THREE.MeshStandardMaterial({
+      color: '#9bf2ff',
+      emissive: '#38d9f5',
+      emissiveIntensity: 2.1,
+      roughness: 0.2,
+      flatShading: true,
+    }),
+    eyeMatDead: new THREE.MeshStandardMaterial({
+      color: '#1b2730',
+      roughness: 0.9,
+      flatShading: true,
+    }),
+    socketMat: new THREE.MeshStandardMaterial({
+      color: '#121318',
+      roughness: 0.95,
+      flatShading: true,
+    }),
+    stringMat: new THREE.MeshBasicMaterial({ color: '#d8d2c5' }),
+    fletchMat: new THREE.MeshStandardMaterial({
+      color: '#b83232',
+      roughness: 0.85,
+      flatShading: true,
+    }),
+  };
+
+  return _skeletonCache;
+}
+
 /**
- * Low-Poly Dark-Fantasy Skeleton Archer Rig («Скелет-Лучник»):
- * - Articulated skeletal anatomy: pelvic bone, vertebrae, 3-rib ribcage, skull + jaw + soul-fire eyes,
- *   tattered dark ranger hood/mantle, leather quiver packed with feathered arrows on the back,
- *   curved dark yew recurve bow + bowstring in left hand, and nocked arrow in right hand during draw
- * - Universal head-tracking (eyes locked onto hero without side-to-side head shaking)
- * - 4-point dynamic sole ground-clamp so skeletal feet never sink below y = 0
+ * High-Performance ARPG Skeleton Archer Rig («Скелет-Лучник»):
+ * - Shared merged GPU geometries (~15 meshes vs ~44) & zero per-mob material cloning
+ * - Undead soul-fire eye-blinking animation
+ * - Analytical living foot height (zero updateMatrixWorld per frame) + sleeping settled death ragdoll
  * - 2 distinct ranged attack animations (Aimed Power Shot + Low Crouched Quick-Shot)
- * - Free-body multi-joint death ragdoll with zero-clipping floor clamp!
  */
 export class SkeletonArcherRig {
   public readonly root = new THREE.Group();
-  public readonly pickHitbox: THREE.Mesh;
 
   private readonly bodyPivot = new THREE.Group();
   private readonly pelvis = new THREE.Group();
   private readonly spine = new THREE.Group();
   private readonly headGroup = new THREE.Group();
+  private readonly eyeL: THREE.Mesh;
+  private readonly eyeR: THREE.Mesh;
 
   private readonly armL = new THREE.Group();
   private readonly elbowL = new THREE.Group();
@@ -42,293 +192,156 @@ export class SkeletonArcherRig {
   private readonly tmpWorldPos = new THREE.Vector3();
 
   private readonly targetRing: THREE.Mesh;
-  private readonly highlightMats: THREE.MeshStandardMaterial[] = [];
-  private readonly eyeMat: THREE.MeshStandardMaterial;
-  private readonly socketMat: THREE.MeshStandardMaterial;
-  private readonly stringMat: THREE.MeshBasicMaterial;
-  private readonly fletchMat: THREE.MeshStandardMaterial;
+  private readonly tintableMeshes: Array<{ mesh: THREE.Mesh; baseMat: THREE.Material }> = [];
+  private visualState: 'normal' | 'hover' | 'flash' = 'normal';
 
   private readonly ragdoll = new ArticulatedRagdoll();
+  private settledPivotY = 0.22;
   private readonly seedHash: number;
   private idleClock = 0;
   private headYaw = 0;
   private headPitch = -0.06;
+  private blinkCooldown: number;
+  private blinkTimer = 0;
+  private eyesDead = false;
 
-  constructor(enemyId: string, mats: PixelMaterialSet) {
+  constructor(enemyId: string, mats: PixelMaterialSet, castDynamicShadows = false) {
     let h = 31;
     for (let i = 0; i < enemyId.length; i++) h = (h * 37 + enemyId.charCodeAt(i)) | 0;
     this.seedHash = Math.abs(h) + 7;
+    this.blinkCooldown = 1.8 + (this.seedHash % 42) * 0.1;
 
-    const boneMat = mats.agedBone.clone();
-    const cloakMat = mats.skeletonCloak.clone();
-    const quiverMat = mats.quiverLeather.clone();
-    const bowWoodMat = mats.roughTimber.clone();
-    const ironMat = mats.hammeredIron.clone();
-    this.highlightMats.push(boneMat, cloakMat, quiverMat, bowWoodMat, ironMat);
+    const g = getSharedSkeletonGeoms();
+    const overlay = getSharedMobOverlayMaterials();
 
-    this.eyeMat = new THREE.MeshStandardMaterial({
-      color: '#9bf2ff',
-      emissive: '#38d9f5',
-      emissiveIntensity: 2.1,
-      roughness: 0.2,
-      flatShading: true,
-    });
-    this.socketMat = new THREE.MeshStandardMaterial({
-      color: '#121318',
-      roughness: 0.95,
-      flatShading: true,
-    });
-    this.stringMat = new THREE.MeshBasicMaterial({ color: '#d8d2c5' });
-    this.fletchMat = new THREE.MeshStandardMaterial({
-      color: '#b83232',
-      roughness: 0.85,
-      flatShading: true,
-    });
-
-    const addShadowMesh = (geom: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh => {
+    const addPart = (
+      geom: THREE.BufferGeometry,
+      mat: THREE.Material,
+      castShadow: boolean,
+      tintable = true
+    ): THREE.Mesh => {
       const m = new THREE.Mesh(geom, mat);
-      m.castShadow = true;
-      m.receiveShadow = true;
+      m.castShadow = castDynamicShadows && castShadow;
+      m.receiveShadow = false;
+      if (tintable) this.tintableMeshes.push({ mesh: m, baseMat: mat });
       return m;
     };
 
-    // Ground Crimson Target Ring (shown on hover)
-    this.targetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.46, 0.64, 24),
-      new THREE.MeshBasicMaterial({
-        color: '#e53e3e',
-        transparent: true,
-        opacity: 0.9,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
+    // Lightweight Ground Contact Shadow (0 shadow-map draw calls in ARPG crowds!)
+    if (!castDynamicShadows) {
+      const contactShadow = new THREE.Mesh(overlay.contactShadowGeo, overlay.contactShadowMat);
+      contactShadow.rotation.x = -Math.PI / 2;
+      contactShadow.position.y = 0.015;
+      this.root.add(contactShadow);
+    }
+
+    // Shared Ground Crimson Target Ring
+    this.targetRing = new THREE.Mesh(overlay.targetRingGeo, overlay.targetRingMat);
     this.targetRing.rotation.x = -Math.PI / 2;
     this.targetRing.position.y = 0.03;
     this.targetRing.visible = false;
     this.root.add(this.targetRing);
 
-    // Forgiving picking hitbox
-    this.pickHitbox = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.5, 0.5, 1.72, 10),
-      new THREE.MeshBasicMaterial({ visible: false })
-    );
-    this.pickHitbox.position.y = 0.86;
-    this.pickHitbox.userData['enemyId'] = enemyId;
-    this.root.add(this.pickHitbox);
-
-    // Body Hierarchy (~0.92 human height, exact pelvis Y = 0.84 to match bony leg length 0.83)
+    // Body Hierarchy
     this.root.add(this.bodyPivot);
     this.pelvis.position.y = 0.84;
     this.bodyPivot.add(this.pelvis);
 
-    const pelvisBone = addShadowMesh(new THREE.CylinderGeometry(0.16, 0.135, 0.14, 7), boneMat);
-    const belt = addShadowMesh(new THREE.CylinderGeometry(0.175, 0.175, 0.055, 8), quiverMat);
-    belt.position.y = 0.05;
-    const loinFront = addShadowMesh(new THREE.BoxGeometry(0.18, 0.3, 0.04), cloakMat);
-    loinFront.position.set(0, -0.15, 0.12);
-    const loinBack = addShadowMesh(new THREE.BoxGeometry(0.22, 0.34, 0.04), cloakMat);
-    loinBack.position.set(0, -0.17, -0.12);
-    this.pelvis.add(pelvisBone, belt, loinFront, loinBack);
+    this.pelvis.add(
+      addPart(g.pelvisBone, mats.agedBone, true),
+      addPart(g.pelvisBelt, mats.quiverLeather, false),
+      addPart(g.pelvisCloak, mats.skeletonCloak, false)
+    );
 
-    // === SPINE, RIBCAGE, TATTERED SHOULDER MANTLE & BACK QUIVER ===
+    // Spine, Ribcage, Mantle & Back Quiver
     this.spine.position.y = 0.08;
     this.pelvis.add(this.spine);
+    this.spine.add(
+      addPart(g.ribcageBone, mats.agedBone, true),
+      addPart(g.mantleCloak, mats.skeletonCloak, true),
+      addPart(g.quiverLeather, mats.quiverLeather, false),
+      addPart(g.quiverShafts, mats.roughTimber, false, false),
+      addPart(g.quiverFletch, g.fletchMat, false, false)
+    );
 
-    const spineCol = addShadowMesh(new THREE.CylinderGeometry(0.046, 0.052, 0.48, 6), boneMat);
-    spineCol.position.y = 0.24;
-    this.spine.add(spineCol);
-
-    // 3 Sculpted Rib Arcs + Sternum
-    for (let i = 0; i < 3; i++) {
-      const y = 0.22 + i * 0.095;
-      const w = 0.145 + i * 0.018;
-      const rib = addShadowMesh(new THREE.CylinderGeometry(w, w * 0.94, 0.042, 8), boneMat);
-      rib.position.set(0, y, 0.01);
-      rib.scale.set(1.12, 1, 0.72);
-      this.spine.add(rib);
-    }
-    const sternum = addShadowMesh(new THREE.BoxGeometry(0.055, 0.24, 0.045), boneMat);
-    sternum.position.set(0, 0.32, 0.115);
-    const clavicle = addShadowMesh(new THREE.BoxGeometry(0.42, 0.042, 0.055), boneMat);
-    clavicle.position.set(0, 0.44, 0.03);
-    this.spine.add(sternum, clavicle);
-
-    // Tattered Dark Ranger Shoulder Mantle & Back Scarf
-    const mantle = addShadowMesh(new THREE.CylinderGeometry(0.18, 0.26, 0.16, 8), cloakMat);
-    mantle.position.set(0, 0.43, -0.01);
-    mantle.scale.set(1.18, 1, 0.82);
-    const backTatter = addShadowMesh(new THREE.BoxGeometry(0.32, 0.42, 0.035), cloakMat);
-    backTatter.position.set(0, 0.22, -0.14);
-    backTatter.rotation.x = 0.08;
-    this.spine.add(mantle, backTatter);
-
-    // Diagonal Leather Quiver + 4 Feathered Arrows on Back
-    const quiverGroup = new THREE.Group();
-    quiverGroup.position.set(0.06, 0.28, -0.175);
-    quiverGroup.rotation.z = -0.34;
-    const quiverTube = addShadowMesh(new THREE.CylinderGeometry(0.065, 0.05, 0.44, 7), quiverMat);
-    quiverGroup.add(quiverTube);
-    for (let a = 0; a < 4; a++) {
-      const ox = ((a % 2) - 0.5) * 0.048;
-      const oz = (Math.floor(a / 2) - 0.5) * 0.042;
-      const shaft = addShadowMesh(new THREE.CylinderGeometry(0.009, 0.009, 0.2, 4), bowWoodMat);
-      shaft.position.set(ox, 0.28, oz);
-      const fletch = addShadowMesh(new THREE.BoxGeometry(0.036, 0.075, 0.014), this.fletchMat);
-      fletch.position.set(ox, 0.35, oz);
-      quiverGroup.add(shaft, fletch);
-    }
-    this.spine.add(quiverGroup);
-
-    // === SKULL, GLOWING SOUL-FIRE EYES & RANGER HOOD ===
+    // Skull, Sockets, Soul-Fire Blinking Eyes & Ranger Hood
     this.headGroup.position.set(0, 0.52, 0.02);
     this.spine.add(this.headGroup);
+    this.headGroup.add(
+      addPart(g.skullBone, mats.agedBone, true),
+      addPart(g.sockets, g.socketMat, false, false),
+      addPart(g.hoodCloak, mats.skeletonCloak, true)
+    );
 
-    const neckBone = addShadowMesh(new THREE.CylinderGeometry(0.036, 0.042, 0.09, 6), boneMat);
-    neckBone.position.y = 0.03;
-    const cranium = addShadowMesh(new THREE.DodecahedronGeometry(0.145, 0), boneMat);
-    cranium.position.set(0, 0.165, 0.01);
-    cranium.scale.set(0.92, 1.04, 1.02);
-    const jaw = addShadowMesh(new THREE.BoxGeometry(0.125, 0.068, 0.115), boneMat);
-    jaw.position.set(0, 0.065, 0.06);
+    this.eyeL = new THREE.Mesh(g.eye, g.eyeMatAlive);
+    this.eyeL.position.set(-0.048, 0.176, 0.148);
+    this.eyeR = new THREE.Mesh(g.eye, g.eyeMatAlive);
+    this.eyeR.position.set(0.048, 0.176, 0.148);
+    this.headGroup.add(this.eyeL, this.eyeR);
 
-    const socketGeo = new THREE.BoxGeometry(0.052, 0.048, 0.035);
-    const socketL = new THREE.Mesh(socketGeo, this.socketMat);
-    socketL.position.set(-0.048, 0.175, 0.13);
-    const socketR = new THREE.Mesh(socketGeo, this.socketMat);
-    socketR.position.set(0.048, 0.175, 0.13);
-
-    const eyeGeo = new THREE.BoxGeometry(0.028, 0.024, 0.02);
-    const eyeL = new THREE.Mesh(eyeGeo, this.eyeMat);
-    eyeL.position.set(-0.048, 0.176, 0.148);
-    const eyeR = new THREE.Mesh(eyeGeo, this.eyeMat);
-    eyeR.position.set(0.048, 0.176, 0.148);
-
-    // Tattered Ranger Hood framing the skull
-    const hoodTop = addShadowMesh(new THREE.DodecahedronGeometry(0.178, 0), cloakMat);
-    hoodTop.position.set(0, 0.195, -0.028);
-    hoodTop.scale.set(1.06, 1.04, 1.08);
-    const hoodPoint = addShadowMesh(new THREE.ConeGeometry(0.115, 0.24, 5), cloakMat);
-    hoodPoint.position.set(0, 0.21, -0.17);
-    hoodPoint.rotation.x = -Math.PI * 0.42;
-    this.headGroup.add(neckBone, cranium, jaw, socketL, socketR, eyeL, eyeR, hoodTop, hoodPoint);
-
-    // === LEFT ARM (-X side -> NEGATIVE rotation.z is outward) + CURVED RECURVE BOW ===
+    // Left Arm + Recurve Bow + Bow-Mounted Sliding Nocked Arrow
     this.armL.position.set(-0.24, 0.43, 0.01);
-    const humerusL = addShadowMesh(new THREE.CylinderGeometry(0.034, 0.028, 0.29, 6), boneMat);
-    humerusL.position.y = -0.145;
-    const shoulderJointL = addShadowMesh(new THREE.OctahedronGeometry(0.046, 0), boneMat);
-    this.armL.add(shoulderJointL, humerusL);
-
+    this.armL.add(addPart(g.upperArmBone, mats.agedBone, true));
     this.elbowL.position.set(0, -0.29, 0);
-    const elbowJointL = addShadowMesh(new THREE.OctahedronGeometry(0.038, 0), boneMat);
-    const forearmL = addShadowMesh(new THREE.CylinderGeometry(0.03, 0.024, 0.27, 6), boneMat);
-    forearmL.position.y = -0.135;
-    const handL = addShadowMesh(new THREE.BoxGeometry(0.06, 0.072, 0.068), boneMat);
-    handL.position.y = -0.285;
+    this.elbowL.add(addPart(g.forearmBone, mats.agedBone, true));
 
-    // Curved Dark Yew Recurve Bow + Bowstring mounted in Left Hand!
     const bowGroup = new THREE.Group();
     bowGroup.position.set(0, -0.29, 0.05);
     bowGroup.rotation.x = Math.PI * 0.5;
-    const bowGrip = addShadowMesh(new THREE.CylinderGeometry(0.022, 0.022, 0.16, 5), quiverMat);
-    const bowLimbUp = addShadowMesh(new THREE.CylinderGeometry(0.016, 0.022, 0.44, 5), bowWoodMat);
-    bowLimbUp.position.set(0, 0.28, -0.06);
-    bowLimbUp.rotation.x = -0.28;
-    const bowTipUp = addShadowMesh(new THREE.CylinderGeometry(0.011, 0.016, 0.18, 5), bowWoodMat);
-    bowTipUp.position.set(0, 0.54, -0.14);
-    bowTipUp.rotation.x = -0.52;
-    const bowLimbDn = addShadowMesh(new THREE.CylinderGeometry(0.022, 0.016, 0.44, 5), bowWoodMat);
-    bowLimbDn.position.set(0, -0.28, -0.06);
-    bowLimbDn.rotation.x = 0.28;
-    const bowTipDn = addShadowMesh(new THREE.CylinderGeometry(0.016, 0.011, 0.18, 5), bowWoodMat);
-    bowTipDn.position.set(0, -0.54, -0.14);
-    bowTipDn.rotation.x = 0.52;
-    const bowString = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 1.18, 4), this.stringMat);
-    bowString.position.set(0, 0, -0.18);
+    bowGroup.add(
+      addPart(g.bowWood, mats.roughTimber, true),
+      addPart(g.bowGrip, mats.quiverLeather, false),
+      addPart(g.bowString, g.stringMat, false, false)
+    );
 
-    // Nocked arrow mounted directly on the bow's arrow rest so it ALWAYS aims dead-straight forward!
     this.nockedArrow.position.set(0.03, 0.02, 0.02);
-    const nShaft = addShadowMesh(new THREE.CylinderGeometry(0.01, 0.01, 0.74, 5), bowWoodMat);
-    nShaft.rotation.x = Math.PI * 0.5;
-    nShaft.position.z = 0.08;
-    const nHead = addShadowMesh(new THREE.ConeGeometry(0.024, 0.095, 4), ironMat);
-    nHead.rotation.x = Math.PI * 0.5;
-    nHead.position.z = 0.46;
-    const nFletch = addShadowMesh(new THREE.BoxGeometry(0.045, 0.014, 0.09), this.fletchMat);
-    nFletch.position.z = -0.26;
-    this.nockedArrow.add(nShaft, nHead, nFletch);
+    this.nockedArrow.add(
+      addPart(g.nockedShaft, mats.roughTimber, false, false),
+      addPart(g.nockedHead, mats.hammeredIron, false, false),
+      addPart(g.nockedFletch, g.fletchMat, false, false)
+    );
     this.nockedArrow.visible = false;
+    bowGroup.add(this.nockedArrow);
 
-    bowGroup.add(bowGrip, bowLimbUp, bowTipUp, bowLimbDn, bowTipDn, bowString, this.nockedArrow);
-
-    this.elbowL.add(elbowJointL, forearmL, handL, bowGroup);
+    this.elbowL.add(bowGroup);
     this.armL.add(this.elbowL);
     this.spine.add(this.armL);
 
-    // === RIGHT ARM (+X side -> POSITIVE rotation.z is outward) ===
+    // Right Arm
     this.armR.position.set(0.24, 0.43, 0.01);
-    const humerusR = addShadowMesh(new THREE.CylinderGeometry(0.034, 0.028, 0.29, 6), boneMat);
-    humerusR.position.y = -0.145;
-    const shoulderJointR = addShadowMesh(new THREE.OctahedronGeometry(0.046, 0), boneMat);
-    this.armR.add(shoulderJointR, humerusR);
-
+    this.armR.add(addPart(g.upperArmBone, mats.agedBone, true));
     this.elbowR.position.set(0, -0.29, 0);
-    const elbowJointR = addShadowMesh(new THREE.OctahedronGeometry(0.038, 0), boneMat);
-    const forearmR = addShadowMesh(new THREE.CylinderGeometry(0.03, 0.024, 0.27, 6), boneMat);
-    forearmR.position.y = -0.135;
-    const handR = addShadowMesh(new THREE.BoxGeometry(0.06, 0.072, 0.068), boneMat);
-    handR.position.y = -0.285;
-
-    this.elbowR.add(elbowJointR, forearmR, handR);
+    this.elbowR.add(addPart(g.forearmBone, mats.agedBone, true));
     this.armR.add(this.elbowR);
     this.spine.add(this.armR);
 
-    // === BONY LEGS (Femur + Kneecap + Tibia + Skeletal Foot + 4-Point Sole Markers) ===
-    const femurGeo = new THREE.CylinderGeometry(0.042, 0.034, 0.36, 6);
-    const tibiaGeo = new THREE.CylinderGeometry(0.034, 0.026, 0.36, 6);
-    const kneeCapGeo = new THREE.OctahedronGeometry(0.042, 0);
-    const footGeo = new THREE.BoxGeometry(0.088, 0.052, 0.19);
-
+    // Bony Legs + Markers
     this.legL.position.set(-0.1, -0.05, 0);
-    const femurL = addShadowMesh(femurGeo, boneMat);
-    femurL.position.y = -0.18;
+    this.legL.add(addPart(g.femurBone, mats.agedBone, true));
     this.kneeL.position.set(0, -0.37, 0);
-    const kneeCapL = addShadowMesh(kneeCapGeo, boneMat);
-    kneeCapL.position.set(0, 0, 0.03);
-    const tibiaL = addShadowMesh(tibiaGeo, boneMat);
-    tibiaL.position.y = -0.18;
-    const footL = addShadowMesh(footGeo, boneMat);
-    footL.position.set(0, -0.375, 0.045);
+    this.kneeL.add(addPart(g.tibiaFootBone, mats.agedBone, true));
     const soleLHeel = new THREE.Object3D();
     soleLHeel.position.set(0, -0.402, -0.05);
     const soleLToe = new THREE.Object3D();
     soleLToe.position.set(0, -0.402, 0.14);
-    this.kneeL.add(kneeCapL, tibiaL, footL, soleLHeel, soleLToe);
-    this.legL.add(femurL, this.kneeL);
+    this.kneeL.add(soleLHeel, soleLToe);
+    this.legL.add(this.kneeL);
     this.pelvis.add(this.legL);
 
     this.legR.position.set(0.1, -0.05, 0);
-    const femurR = addShadowMesh(femurGeo, boneMat);
-    femurR.position.y = -0.18;
+    this.legR.add(addPart(g.femurBone, mats.agedBone, true));
     this.kneeR.position.set(0, -0.37, 0);
-    const kneeCapR = addShadowMesh(kneeCapGeo, boneMat);
-    kneeCapR.position.set(0, 0, 0.03);
-    const tibiaR = addShadowMesh(tibiaGeo, boneMat);
-    tibiaR.position.y = -0.18;
-    const footR = addShadowMesh(footGeo, boneMat);
-    footR.position.set(0, -0.375, 0.045);
+    this.kneeR.add(addPart(g.tibiaFootBone, mats.agedBone, true));
     const soleRHeel = new THREE.Object3D();
     soleRHeel.position.set(0, -0.402, -0.05);
     const soleRToe = new THREE.Object3D();
     soleRToe.position.set(0, -0.402, 0.14);
-    this.kneeR.add(kneeCapR, tibiaR, footR, soleRHeel, soleRToe);
-    this.legR.add(femurR, this.kneeR);
+    this.kneeR.add(soleRHeel, soleRToe);
+    this.legR.add(this.kneeR);
     this.pelvis.add(this.legR);
 
     this.soleMarkers.push(soleLHeel, soleLToe, soleRHeel, soleRToe);
 
-    // Full-body ragdoll extremity markers for zero-clipping floor clamp on death
     const pelvisMarker = new THREE.Object3D();
     this.pelvis.add(pelvisMarker);
     const headTopMarker = new THREE.Object3D();
@@ -360,7 +373,35 @@ export class SkeletonArcherRig {
     );
   }
 
-  private clampFeetToGround(): void {
+  private setVisualState(next: 'normal' | 'hover' | 'flash'): void {
+    if (this.visualState === next) return;
+    this.visualState = next;
+    const overlay = getSharedMobOverlayMaterials();
+    for (const item of this.tintableMeshes) {
+      item.mesh.material =
+        next === 'flash'
+          ? overlay.hitFlashMat
+          : next === 'hover'
+            ? overlay.hoverMat
+            : item.baseMat;
+    }
+  }
+
+  /** Fast O(1) analytical foot-height clamp (zero updateMatrixWorld per frame!) */
+  private clampFeetAnalytically(): void {
+    const reachL =
+      0.37 * Math.cos(this.legL.rotation.x) +
+      0.402 * Math.cos(this.legL.rotation.x + this.kneeL.rotation.x);
+    const reachR =
+      0.37 * Math.cos(this.legR.rotation.x) +
+      0.402 * Math.cos(this.legR.rotation.x + this.kneeR.rotation.x);
+    const neededY = 0.06 + Math.max(reachL, reachR);
+    if (this.pelvis.position.y < neededY) {
+      this.pelvis.position.y = neededY;
+    }
+  }
+
+  private clampFeetExactForStudio(): void {
     this.root.updateMatrixWorld(true);
     let minFootY = Infinity;
     for (const marker of this.soleMarkers) {
@@ -384,6 +425,7 @@ export class SkeletonArcherRig {
 
   public setTPose(): void {
     this.ragdoll.reset();
+    this.setVisualState('normal');
     this.root.position.set(0, 0, 0);
     this.root.rotation.set(0, 0, 0);
     this.targetRing.visible = false;
@@ -393,7 +435,8 @@ export class SkeletonArcherRig {
     this.pelvis.position.set(0, 0.84, 0);
     this.spine.rotation.set(0, 0, 0);
     this.headGroup.rotation.set(0, 0, 0);
-    // armL is -X -> -PI/2 horizontally outward left; armR is +X -> +PI/2 horizontally outward right
+    this.eyeL.scale.y = 1;
+    this.eyeR.scale.y = 1;
     this.armL.rotation.set(0, 0, -Math.PI * 0.48);
     this.elbowL.rotation.set(0, 0, 0);
     this.armR.rotation.set(0, 0, Math.PI * 0.48);
@@ -402,7 +445,29 @@ export class SkeletonArcherRig {
     this.kneeL.rotation.set(0, 0, 0);
     this.legR.rotation.set(0, 0, 0);
     this.kneeR.rotation.set(0, 0, 0);
-    this.clampFeetToGround();
+    this.clampFeetExactForStudio();
+  }
+
+  private updateBlink(dt: number): void {
+    if (this.blinkTimer > 0) {
+      this.blinkTimer = Math.max(0, this.blinkTimer - dt);
+      const u = 1 - this.blinkTimer / 0.16;
+      const close = Math.sin(u * Math.PI);
+      const sy = Math.max(0.06, 1 - close * 0.94);
+      this.eyeL.scale.y = sy;
+      this.eyeR.scale.y = sy;
+      return;
+    }
+    // Subtle undead soul-fire pulse between blinks
+    const pulse = 0.92 + Math.sin(this.idleClock * 5.2 + this.seedHash) * 0.08;
+    this.eyeL.scale.y = pulse;
+    this.eyeR.scale.y = pulse;
+    this.blinkCooldown -= dt;
+    if (this.blinkCooldown <= 0) {
+      this.blinkTimer = 0.16;
+      const r = Math.sin(this.idleClock * 13.7 + this.seedHash) * 0.5 + 0.5;
+      this.blinkCooldown = 2.8 + r * 3.2;
+    }
   }
 
   private applyHeadLookAt(enemy: EnemySimState, dt: number): void {
@@ -444,22 +509,22 @@ export class SkeletonArcherRig {
       this.targetRing.scale.set(pulse, pulse, 1);
     }
 
-    for (const mat of this.highlightMats) {
-      if (enemy.hitFlash > 0.04) {
-        mat.emissive.set('#ff6b52');
-        mat.emissiveIntensity = enemy.hitFlash * 0.92;
-      } else if (showHover) {
-        mat.emissive.set('#b8231a');
-        mat.emissiveIntensity = 0.55;
-      } else {
-        mat.emissive.set('#000000');
-        mat.emissiveIntensity = 0;
-      }
-    }
+    const nextVisual =
+      enemy.hitFlash > 0.04 ? 'flash' : showHover ? 'hover' : 'normal';
+    this.setVisualState(nextVisual);
 
-    // === DEATH ARTICULATED FREE-BODY RAGDOLL (ZERO FLOOR CLIPPING!) ===
+    // === DEATH ARTICULATED FREE-BODY RAGDOLL (SLEEPS ONCE SETTLED -> 0ms CPU!) ===
     if (enemy.aiState === 'dead') {
       this.nockedArrow.visible = false;
+      const g = getSharedSkeletonGeoms();
+      if (!this.eyesDead) {
+        this.eyesDead = true;
+        this.eyeL.material = g.eyeMatDead;
+        this.eyeR.material = g.eyeMatDead;
+        this.eyeL.scale.y = 0.2;
+        this.eyeR.scale.y = 0.2;
+      }
+
       if (!this.ragdoll.active) {
         const relAngle = enemy.deathImpactAngle - enemy.facingAngle;
         const uniqueSeed =
@@ -487,40 +552,52 @@ export class SkeletonArcherRig {
           }
         );
       }
-      this.ragdoll.step(dt, 0.22);
-      const r = this.ragdoll;
+
       const sink = enemy.deathTimer > 3.7 ? clamp((enemy.deathTimer - 3.7) / 0.8, 0, 1) * 0.65 : 0;
 
-      this.bodyPivot.position.set(r.x, r.y, r.z);
-      this.bodyPivot.rotation.set(r.rotX, r.rotY, r.rotZ);
-      this.pelvis.position.set(0, 0, 0);
-      this.spine.rotation.set(r.joints.spine.rx, 0, r.joints.spine.rz);
-      this.headGroup.rotation.set(r.joints.head.rx, 0, r.joints.head.rz);
-      this.armL.rotation.set(r.joints.armL.rx, 0, r.joints.armL.rz);
-      this.elbowL.rotation.set(r.joints.elbowL.rx, 0, r.joints.elbowL.rz);
-      this.armR.rotation.set(r.joints.armR.rx, 0, r.joints.armR.rz);
-      this.elbowR.rotation.set(r.joints.elbowR.rx, 0, r.joints.elbowR.rz);
-      this.legL.rotation.set(r.joints.legL.rx, 0, r.joints.legL.rz);
-      this.kneeL.rotation.set(r.joints.kneeL.rx, 0, r.joints.kneeL.rz);
-      this.legR.rotation.set(r.joints.legR.rx, 0, r.joints.legR.rz);
-      this.kneeR.rotation.set(r.joints.kneeR.rx, 0, r.joints.kneeR.rz);
+      if (!this.ragdoll.isSettled) {
+        this.ragdoll.step(dt, 0.22);
+        const r = this.ragdoll;
+        this.bodyPivot.position.set(r.x, r.y, r.z);
+        this.bodyPivot.rotation.set(r.rotX, r.rotY, r.rotZ);
+        this.pelvis.position.set(0, 0, 0);
+        this.spine.rotation.set(r.joints.spine.rx, 0, r.joints.spine.rz);
+        this.headGroup.rotation.set(r.joints.head.rx, 0, r.joints.head.rz);
+        this.armL.rotation.set(r.joints.armL.rx, 0, r.joints.armL.rz);
+        this.elbowL.rotation.set(r.joints.elbowL.rx, 0, r.joints.elbowL.rz);
+        this.armR.rotation.set(r.joints.armR.rx, 0, r.joints.armR.rz);
+        this.elbowR.rotation.set(r.joints.elbowR.rx, 0, r.joints.elbowR.rz);
+        this.legL.rotation.set(r.joints.legL.rx, 0, r.joints.legL.rz);
+        this.kneeL.rotation.set(r.joints.kneeL.rx, 0, r.joints.kneeL.rz);
+        this.legR.rotation.set(r.joints.legR.rx, 0, r.joints.legR.rz);
+        this.kneeR.rotation.set(r.joints.kneeR.rx, 0, r.joints.kneeR.rz);
 
-      enforceRagdollAboveGround(
-        this.root,
-        this.bodyPivot,
-        1,
-        this.ragdollMarkers,
-        this.ragdollArms,
-        0.04
-      );
-      if (sink > 0) {
-        this.bodyPivot.position.y -= sink;
+        enforceRagdollAboveGround(
+          this.root,
+          this.bodyPivot,
+          1,
+          this.ragdollMarkers,
+          this.ragdollArms,
+          0.04
+        );
+        this.settledPivotY = this.bodyPivot.position.y;
       }
-      this.eyeMat.emissiveIntensity = Math.max(0, 2.0 - enemy.deathTimer * 3.0);
+
+      if (sink > 0) {
+        this.bodyPivot.position.y = this.settledPivotY - sink;
+      }
       return;
     }
 
     if (this.ragdoll.active) this.ragdoll.reset();
+    if (this.eyesDead) {
+      this.eyesDead = false;
+      const g = getSharedSkeletonGeoms();
+      this.eyeL.material = g.eyeMatAlive;
+      this.eyeR.material = g.eyeMatAlive;
+    }
+
+    this.updateBlink(dt);
 
     // Base Living Archer Stance Reset
     this.bodyPivot.position.set(0, 0, 0);
@@ -536,7 +613,6 @@ export class SkeletonArcherRig {
     this.legR.rotation.set(0.08, 0, 0.04);
     this.kneeR.rotation.set(0.14, 0, 0);
     this.nockedArrow.visible = false;
-    this.eyeMat.emissiveIntensity = showHover ? 2.9 : 2.1;
 
     if (enemy.aiState === 'hitstun') {
       const p = clamp(enemy.stateTimer / 0.2, 0, 1);
@@ -544,20 +620,17 @@ export class SkeletonArcherRig {
       this.headGroup.rotation.set(-0.42 * p, this.headYaw * 0.5, 0);
       this.armL.rotation.set(-0.8 * p, 0, -0.55 * p);
       this.armR.rotation.set(-0.7 * p, 0, 0.55 * p);
-      this.clampFeetToGround();
+      this.clampFeetAnalytically();
       return;
     }
 
     if (enemy.aiState === 'windup') {
-      // Drawing the bowstring & aiming directly at the hero!
       const t = clamp(enemy.stateTimer / enemy.windupDuration, 0, 1);
       const draw = 1 - Math.pow(1 - t, 2.2);
       this.nockedArrow.visible = true;
       this.nockedArrow.position.z = 0.06 - draw * 0.22;
-      this.eyeMat.emissiveIntensity = 2.6 + draw * 0.8;
 
       if (enemy.attackVariant === 1) {
-        // Variant 1: Low Crouched Quick-Shot
         this.pelvis.position.y = 0.78 - draw * 0.06;
         this.spine.rotation.set(0.18, 0.42 * draw, 0);
         this.armL.rotation.set(-1.38 * draw - 0.15, 0, -0.45 * draw - 0.12);
@@ -569,7 +642,6 @@ export class SkeletonArcherRig {
         this.legR.rotation.x = 0.22 * draw;
         this.kneeR.rotation.x = 0.42 * draw;
       } else {
-        // Variant 0: Classic High Aimed Power Shot
         this.spine.rotation.set(-0.04 * draw, 0.58 * draw, 0);
         this.armL.rotation.set(-1.52 * draw - 0.12, 0.22 * draw, -0.18);
         this.elbowL.rotation.x = -0.08;
@@ -581,12 +653,11 @@ export class SkeletonArcherRig {
         this.kneeR.rotation.x = 0.22 * draw;
       }
       this.applyHeadLookAt(enemy, dt);
-      this.clampFeetToGround();
+      this.clampFeetAnalytically();
       return;
     }
 
     if (enemy.aiState === 'attack') {
-      // Snap release & bow recoil!
       const t = clamp(enemy.stateTimer / enemy.attackDuration, 0, 1);
       const released = enemy.attackImpactApplied || t >= 0.25;
       this.nockedArrow.visible = !released;
@@ -599,7 +670,7 @@ export class SkeletonArcherRig {
       this.elbowR.rotation.x = -0.55 * (1 - recoil * 0.5);
       this.bodyPivot.position.z = -recoil * 0.14;
       this.applyHeadLookAt(enemy, dt);
-      this.clampFeetToGround();
+      this.clampFeetAnalytically();
       return;
     }
 
@@ -617,29 +688,20 @@ export class SkeletonArcherRig {
       this.armR.rotation.set(-0.22 - s * 0.35, 0, 0.28);
       this.elbowR.rotation.x = -0.62;
       this.applyHeadLookAt(enemy, dt);
-      this.clampFeetToGround();
+      this.clampFeetAnalytically();
       return;
     }
 
-    // Idle skeletal sway with head smoothly locked onto hero
     const sway = Math.sin(enemy.gaitPhase * 1.2);
     this.pelvis.position.y = 0.84 + sway * 0.015;
     this.spine.rotation.set(0.08 + sway * 0.03, 0.16, 0);
     this.armL.rotation.set(-0.62 + sway * 0.05, 0, -0.22);
     this.armR.rotation.set(-0.24 - sway * 0.05, 0, 0.26);
     this.applyHeadLookAt(enemy, dt);
-    this.clampFeetToGround();
+    this.clampFeetAnalytically();
   }
 
   public dispose(): void {
-    this.highlightMats.forEach((m) => m.dispose());
-    this.eyeMat.dispose();
-    this.socketMat.dispose();
-    this.stringMat.dispose();
-    this.fletchMat.dispose();
-    (this.targetRing.material as THREE.Material).dispose();
-    this.targetRing.geometry.dispose();
-    (this.pickHitbox.material as THREE.Material).dispose();
-    this.pickHitbox.geometry.dispose();
+    // All geometries and materials are shared across skeleton archer instances!
   }
 }

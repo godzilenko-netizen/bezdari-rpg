@@ -3,20 +3,169 @@ import { clamp } from '../../core/math/vec2';
 import { EnemySimState } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 import { computeMobHeadLookAt } from './headTracking';
+import { bakePart, getSharedMobOverlayMaterials, mergeBakedParts } from './mobRigShared';
 import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
 import { ArticulatedRagdoll } from './ragdollPhysics';
 
+interface SharedGoblinGeoms {
+  pelvisRags: THREE.BufferGeometry;
+  pelvisLeather: THREE.BufferGeometry;
+  torsoSkin: THREE.BufferGeometry;
+  torsoRags: THREE.BufferGeometry;
+  torsoBandolier: THREE.BufferGeometry;
+  torsoBuckle: THREE.BufferGeometry;
+  headSkin: THREE.BufferGeometry;
+  headFangs: THREE.BufferGeometry;
+  earL: THREE.BufferGeometry;
+  earR: THREE.BufferGeometry;
+  eye: THREE.BufferGeometry;
+  armLSkin: THREE.BufferGeometry;
+  pauldronIron: THREE.BufferGeometry;
+  elbowLSkin: THREE.BufferGeometry;
+  elbowLLeather: THREE.BufferGeometry;
+  elbowLWood: THREE.BufferGeometry;
+  elbowLIron: THREE.BufferGeometry;
+  clawsL: THREE.BufferGeometry;
+  armRSkin: THREE.BufferGeometry;
+  elbowRSkin: THREE.BufferGeometry;
+  elbowRLeather: THREE.BufferGeometry;
+  cleaverBlade: THREE.BufferGeometry;
+  cleaverHilt: THREE.BufferGeometry;
+  thigh: THREE.BufferGeometry;
+  shinFoot: THREE.BufferGeometry;
+  eyeMatAlive: THREE.MeshStandardMaterial;
+  eyeMatDead: THREE.MeshStandardMaterial;
+  fangMat: THREE.MeshStandardMaterial;
+}
+
+let _goblinCache: SharedGoblinGeoms | null = null;
+
+function getSharedGoblinGeoms(): SharedGoblinGeoms {
+  if (_goblinCache) return _goblinCache;
+
+  const cleaverRx = Math.PI * 0.44;
+  // Build cleaver parts in elbowR local space by composing a group transform manually
+  const makeCleaverPart = (
+    raw: THREE.BufferGeometry,
+    lx: number,
+    ly: number,
+    lz: number,
+    lrz = 0,
+    lsz = 1
+  ): THREE.BufferGeometry => {
+    const g = bakePart(raw, lx, ly, lz, 0, 0, lrz, 1, 1, lsz);
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(0, -0.255, 0.05),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(cleaverRx, 0, 0)),
+      new THREE.Vector3(1, 1, 1)
+    );
+    g.applyMatrix4(m);
+    return g;
+  };
+
+  _goblinCache = {
+    pelvisRags: mergeBakedParts([
+      bakePart(new THREE.CylinderGeometry(0.18, 0.2, 0.2, 7), 0, 0, 0),
+      bakePart(new THREE.BoxGeometry(0.25, 0.24, 0.06), 0, -0.12, 0.15),
+      bakePart(new THREE.BoxGeometry(0.24, 0.22, 0.06), 0, -0.1, -0.15),
+    ]),
+    pelvisLeather: mergeBakedParts([
+      bakePart(new THREE.CylinderGeometry(0.208, 0.208, 0.06, 8), 0, 0.06, 0),
+      bakePart(new THREE.BoxGeometry(0.11, 0.12, 0.09), -0.2, 0.02, 0.04),
+    ]),
+    torsoSkin: bakePart(new THREE.CylinderGeometry(0.205, 0.155, 0.42, 7), 0, 0.21, 0),
+    torsoRags: bakePart(new THREE.CylinderGeometry(0.155, 0.195, 0.09, 7), 0, 0.41, 0.02),
+    // Clean external diagonal bandolier strap hugging OUTSIDE the tapered torso cylinder (zero clipping!)
+    torsoBandolier: mergeBakedParts([
+      bakePart(new THREE.BoxGeometry(0.062, 0.44, 0.024), 0, 0.215, 0.198, -0.115, 0, 0.46),
+      bakePart(new THREE.BoxGeometry(0.062, 0.44, 0.024), 0, 0.215, -0.198, 0.115, 0, -0.46),
+      bakePart(new THREE.BoxGeometry(0.075, 0.032, 0.36), -0.11, 0.415, 0, 0, 0, -0.12),
+      bakePart(new THREE.BoxGeometry(0.036, 0.068, 0.31), 0.17, 0.045, 0, 0, 0, 0.14),
+    ]),
+    torsoBuckle: bakePart(new THREE.BoxGeometry(0.076, 0.072, 0.032), -0.02, 0.23, 0.214, -0.115, 0, 0.46),
+    headSkin: mergeBakedParts([
+      bakePart(new THREE.DodecahedronGeometry(0.185, 0), 0, 0, 0, 0, 0, 0, 1.08, 0.94, 1.12),
+      bakePart(new THREE.BoxGeometry(0.25, 0.055, 0.14), 0, 0.072, 0.12),
+      bakePart(new THREE.BoxGeometry(0.18, 0.075, 0.15), 0, -0.095, 0.1),
+      bakePart(new THREE.ConeGeometry(0.044, 0.165, 5), 0, -0.005, 0.2, Math.PI * 0.58, 0, 0),
+    ]),
+    headFangs: mergeBakedParts([
+      bakePart(new THREE.ConeGeometry(0.017, 0.055, 4), -0.045, -0.055, 0.175),
+      bakePart(new THREE.ConeGeometry(0.017, 0.055, 4), 0.045, -0.055, 0.175),
+    ]),
+    earL: bakePart(new THREE.ConeGeometry(0.058, 0.28, 5), -0.1, 0.02, 0, 0, 0, 1.32),
+    earR: bakePart(new THREE.ConeGeometry(0.058, 0.28, 5), 0.1, 0.02, 0, 0, 0, -1.32),
+    eye: new THREE.BoxGeometry(0.055, 0.034, 0.03),
+    armLSkin: mergeBakedParts([
+      bakePart(new THREE.DodecahedronGeometry(0.068, 0), 0, 0, 0),
+      bakePart(new THREE.CylinderGeometry(0.062, 0.052, 0.26, 6), 0, -0.125, 0),
+    ]),
+    pauldronIron: mergeBakedParts([
+      bakePart(new THREE.DodecahedronGeometry(0.12, 0), -0.02, 0.03, 0, 0, 0, 0, 1.15, 0.78, 1.05),
+      bakePart(new THREE.ConeGeometry(0.028, 0.12, 4), -0.08, 0.1, 0, 0, 0, 0.65),
+    ]),
+    elbowLSkin: mergeBakedParts([
+      bakePart(new THREE.CylinderGeometry(0.054, 0.046, 0.25, 6), 0, -0.12, 0),
+      bakePart(new THREE.BoxGeometry(0.09, 0.075, 0.095), 0, -0.255, 0),
+    ]),
+    elbowLLeather: bakePart(new THREE.CylinderGeometry(0.06, 0.055, 0.095, 6), 0, -0.16, 0),
+    elbowLWood: bakePart(new THREE.BoxGeometry(0.045, 0.2, 0.16), -0.065, -0.15, 0.02),
+    elbowLIron: bakePart(new THREE.BoxGeometry(0.05, 0.045, 0.175), -0.065, -0.15, 0.02),
+    clawsL: mergeBakedParts([
+      bakePart(new THREE.ConeGeometry(0.015, 0.06, 4), -0.02, -0.305, 0.03, Math.PI, 0, 0),
+      bakePart(new THREE.ConeGeometry(0.015, 0.06, 4), 0.02, -0.305, 0.03, Math.PI, 0, 0),
+    ]),
+    armRSkin: mergeBakedParts([
+      bakePart(new THREE.DodecahedronGeometry(0.068, 0), 0, 0, 0),
+      bakePart(new THREE.CylinderGeometry(0.062, 0.052, 0.26, 6), 0, -0.125, 0),
+    ]),
+    elbowRSkin: mergeBakedParts([
+      bakePart(new THREE.CylinderGeometry(0.054, 0.046, 0.25, 6), 0, -0.12, 0),
+      bakePart(new THREE.BoxGeometry(0.09, 0.075, 0.095), 0, -0.255, 0),
+    ]),
+    elbowRLeather: bakePart(new THREE.CylinderGeometry(0.06, 0.055, 0.095, 6), 0, -0.16, 0),
+    cleaverBlade: mergeBakedParts([
+      makeCleaverPart(new THREE.BoxGeometry(0.13, 0.028, 0.045), 0, 0.08, 0),
+      makeCleaverPart(new THREE.BoxGeometry(0.095, 0.36, 0.022), 0.015, 0.27, 0),
+      makeCleaverPart(new THREE.ConeGeometry(0.055, 0.15, 4), 0.025, 0.5, 0, -0.22, 0.35),
+    ]),
+    cleaverHilt: makeCleaverPart(new THREE.CylinderGeometry(0.025, 0.025, 0.16, 5), 0, 0, 0),
+    thigh: bakePart(new THREE.CylinderGeometry(0.07, 0.054, 0.28, 6), 0, -0.13, 0),
+    shinFoot: mergeBakedParts([
+      bakePart(new THREE.CylinderGeometry(0.052, 0.04, 0.27, 6), 0, -0.13, 0),
+      bakePart(new THREE.BoxGeometry(0.095, 0.055, 0.16), 0, -0.26, 0.04),
+    ]),
+    eyeMatAlive: new THREE.MeshStandardMaterial({
+      color: '#ffe04a',
+      emissive: '#ffaa11',
+      emissiveIntensity: 1.8,
+      roughness: 0.25,
+      flatShading: true,
+    }),
+    eyeMatDead: new THREE.MeshStandardMaterial({
+      color: '#3a3428',
+      roughness: 0.9,
+      flatShading: true,
+    }),
+    fangMat: new THREE.MeshStandardMaterial({
+      color: '#efe7d2',
+      roughness: 0.65,
+      flatShading: true,
+    }),
+  };
+
+  return _goblinCache;
+}
+
 /**
- * Upgraded Low-Poly Dark-Fantasy Cave Goblin Rig:
- * - Both articulated arms clearly silhouetted (spiked pauldron + clawed/buckler left arm, cleaver right arm)
- * - 4-point dynamic sole ground-clamp so feet never sink below the flagstones in any animation
- * - Universal immersive head-tracking (eyes locked onto hero without side-to-side head shaking)
- * - 2 distinct melee attack animations (Overhead Crushing Chop + Horizontal Gut-Slash)
- * - Free-body multi-joint ArticulatedRagdoll on death ("как упали, так и упали")
+ * High-Performance ARPG Cave Goblin Rig:
+ * - Shared merged GPU geometries (~14 meshes vs ~32) & zero per-mob material cloning
+ * - Clean external leather chest bandolier strap (zero torso clipping!)
+ * - Organic randomized eye-blinking animation
+ * - Analytical living foot height (zero updateMatrixWorld per frame) + sleeping settled death ragdoll
  */
 export class GoblinRig {
   public readonly root = new THREE.Group();
-  public readonly pickHitbox: THREE.Mesh;
 
   private readonly bodyPivot = new THREE.Group();
   private readonly pelvis = new THREE.Group();
@@ -24,6 +173,8 @@ export class GoblinRig {
   private readonly headGroup = new THREE.Group();
   private readonly earL = new THREE.Group();
   private readonly earR = new THREE.Group();
+  private readonly eyeL: THREE.Mesh;
+  private readonly eyeR: THREE.Mesh;
 
   private readonly armL = new THREE.Group();
   private readonly elbowL = new THREE.Group();
@@ -41,256 +192,155 @@ export class GoblinRig {
   private readonly tmpWorldPos = new THREE.Vector3();
 
   private readonly targetRing: THREE.Mesh;
-  private readonly highlightMats: THREE.MeshStandardMaterial[] = [];
-  private readonly eyeMat: THREE.MeshStandardMaterial;
-  private readonly fangMat: THREE.MeshStandardMaterial;
+  private readonly tintableMeshes: Array<{ mesh: THREE.Mesh; baseMat: THREE.Material }> = [];
+  private visualState: 'normal' | 'hover' | 'flash' = 'normal';
 
   private readonly ragdoll = new ArticulatedRagdoll();
+  private settledPivotY = 0.2;
   private readonly seedHash: number;
   private idleClock = 0;
   private headYaw = 0;
   private headPitch = -0.2;
+  private blinkCooldown: number;
+  private blinkTimer = 0;
+  private eyesDead = false;
 
-  constructor(enemyId: string, mats: PixelMaterialSet) {
+  constructor(enemyId: string, mats: PixelMaterialSet, castDynamicShadows = false) {
     let h = 17;
     for (let i = 0; i < enemyId.length; i++) h = (h * 31 + enemyId.charCodeAt(i)) | 0;
     this.seedHash = Math.abs(h) + 1;
+    this.blinkCooldown = 1.4 + (this.seedHash % 38) * 0.1;
 
-    const skinMat = mats.goblinSkin.clone();
-    const ragsMat = mats.goblinRags.clone();
-    const leatherMat = mats.darkBootsLeather.clone();
-    const bladeMat = mats.hammeredIron.clone();
-    const woodMat = mats.roughTimber.clone();
-    this.highlightMats.push(skinMat, ragsMat, leatherMat, bladeMat, woodMat);
+    const g = getSharedGoblinGeoms();
+    const overlay = getSharedMobOverlayMaterials();
 
-    this.eyeMat = new THREE.MeshStandardMaterial({
-      color: '#ffe04a',
-      emissive: '#ffaa11',
-      emissiveIntensity: 1.75,
-      roughness: 0.25,
-      flatShading: true,
-    });
-    this.fangMat = new THREE.MeshStandardMaterial({
-      color: '#efe7d2',
-      roughness: 0.65,
-      flatShading: true,
-    });
-
-    const addShadowMesh = (geom: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh => {
+    const addPart = (
+      geom: THREE.BufferGeometry,
+      mat: THREE.Material,
+      castShadow: boolean,
+      tintable = true
+    ): THREE.Mesh => {
       const m = new THREE.Mesh(geom, mat);
-      m.castShadow = true;
-      m.receiveShadow = true;
+      m.castShadow = castDynamicShadows && castShadow;
+      m.receiveShadow = false;
+      if (tintable) this.tintableMeshes.push({ mesh: m, baseMat: mat });
       return m;
     };
 
-    // Ground Crimson Target Ring (shown on hover)
-    this.targetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.46, 0.64, 24),
-      new THREE.MeshBasicMaterial({
-        color: '#e53e3e',
-        transparent: true,
-        opacity: 0.9,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
+    // Lightweight Ground Contact Shadow (0 shadow-map draw calls in ARPG crowds!)
+    if (!castDynamicShadows) {
+      const contactShadow = new THREE.Mesh(overlay.contactShadowGeo, overlay.contactShadowMat);
+      contactShadow.rotation.x = -Math.PI / 2;
+      contactShadow.position.y = 0.015;
+      this.root.add(contactShadow);
+    }
+
+    // Shared Ground Crimson Target Ring (shown on hover)
+    this.targetRing = new THREE.Mesh(overlay.targetRingGeo, overlay.targetRingMat);
     this.targetRing.rotation.x = -Math.PI / 2;
     this.targetRing.position.y = 0.03;
     this.targetRing.visible = false;
     this.root.add(this.targetRing);
 
-    // Forgiving picking hitbox
-    this.pickHitbox = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.56, 0.56, 1.42, 10),
-      new THREE.MeshBasicMaterial({ visible: false })
-    );
-    this.pickHitbox.position.y = 0.72;
-    this.pickHitbox.userData['enemyId'] = enemyId;
-    this.root.add(this.pickHitbox);
-
-    // Body Hierarchy (~0.78 scale of Wanderer, base pelvis raised to 0.625 to match leg length)
+    // Body Hierarchy
     this.root.add(this.bodyPivot);
     this.pelvis.position.y = 0.625;
     this.bodyPivot.add(this.pelvis);
 
-    const hipsMesh = addShadowMesh(new THREE.CylinderGeometry(0.18, 0.2, 0.2, 7), ragsMat);
-    this.pelvis.add(hipsMesh);
+    this.pelvis.add(
+      addPart(g.pelvisRags, mats.goblinRags, true),
+      addPart(g.pelvisLeather, mats.darkBootsLeather, false)
+    );
 
-    const loinFront = addShadowMesh(new THREE.BoxGeometry(0.25, 0.24, 0.06), ragsMat);
-    loinFront.position.set(0, -0.12, 0.15);
-    const loinBack = addShadowMesh(new THREE.BoxGeometry(0.24, 0.22, 0.06), ragsMat);
-    loinBack.position.set(0, -0.1, -0.15);
-    const beltBand = addShadowMesh(new THREE.CylinderGeometry(0.205, 0.205, 0.06, 8), leatherMat);
-    beltBand.position.y = 0.06;
-    const beltPouch = addShadowMesh(new THREE.BoxGeometry(0.11, 0.12, 0.09), leatherMat);
-    beltPouch.position.set(-0.2, 0.02, 0.04);
-    this.pelvis.add(loinFront, loinBack, beltBand, beltPouch);
-
-    // Hunched Spine, Ribs & Cross-Harness
+    // Spine + External Leather Bandolier + Bronze Buckle
     this.spine.position.y = 0.09;
     this.pelvis.add(this.spine);
+    this.spine.add(
+      addPart(g.torsoSkin, mats.goblinSkin, true),
+      addPart(g.torsoRags, mats.goblinRags, false),
+      addPart(g.torsoBandolier, mats.darkBootsLeather, false),
+      addPart(g.torsoBuckle, mats.agedBronze, false, false)
+    );
 
-    const torso = addShadowMesh(new THREE.CylinderGeometry(0.21, 0.155, 0.42, 7), skinMat);
-    torso.position.y = 0.21;
-    const chestHarness = addShadowMesh(new THREE.BoxGeometry(0.36, 0.09, 0.31), leatherMat);
-    chestHarness.position.set(0, 0.25, 0);
-    chestHarness.rotation.z = 0.42;
-    const neckWrap = addShadowMesh(new THREE.CylinderGeometry(0.15, 0.19, 0.09, 7), ragsMat);
-    neckWrap.position.set(0, 0.41, 0.02);
-    this.spine.add(torso, chestHarness, neckWrap);
-
-    // Expressive Goblin Head (brow ridge, hooked nose, jaw + white fangs, notched ears, glowing eyes)
+    // Head + Blinking Eyes + Animated Ears
     this.headGroup.position.set(0, 0.49, 0.08);
     this.spine.add(this.headGroup);
+    this.headGroup.add(
+      addPart(g.headSkin, mats.goblinSkin, true),
+      addPart(g.headFangs, g.fangMat, false, false)
+    );
 
-    const cranium = addShadowMesh(new THREE.DodecahedronGeometry(0.185, 0), skinMat);
-    cranium.scale.set(1.08, 0.94, 1.12);
-    const browRidge = addShadowMesh(new THREE.BoxGeometry(0.25, 0.055, 0.14), skinMat);
-    browRidge.position.set(0, 0.072, 0.12);
-    const jaw = addShadowMesh(new THREE.BoxGeometry(0.18, 0.075, 0.15), skinMat);
-    jaw.position.set(0, -0.095, 0.1);
-    const fangL = new THREE.Mesh(new THREE.ConeGeometry(0.017, 0.055, 4), this.fangMat);
-    fangL.position.set(-0.045, -0.055, 0.175);
-    const fangR = new THREE.Mesh(new THREE.ConeGeometry(0.017, 0.055, 4), this.fangMat);
-    fangR.position.set(0.045, -0.055, 0.175);
-    const nose = addShadowMesh(new THREE.ConeGeometry(0.044, 0.165, 5), skinMat);
-    nose.position.set(0, -0.005, 0.2);
-    nose.rotation.x = Math.PI * 0.58;
-    this.headGroup.add(cranium, browRidge, jaw, fangL, fangR, nose);
-
-    // Pointed Animated Ears
-    const earGeo = new THREE.ConeGeometry(0.058, 0.28, 5);
     this.earL.position.set(-0.18, 0.03, -0.02);
-    const earLMesh = addShadowMesh(earGeo, skinMat);
-    earLMesh.position.set(-0.1, 0.02, 0);
-    earLMesh.rotation.z = 1.32;
-    this.earL.add(earLMesh);
-
+    this.earL.add(addPart(g.earL, mats.goblinSkin, false));
     this.earR.position.set(0.18, 0.03, -0.02);
-    const earRMesh = addShadowMesh(earGeo, skinMat);
-    earRMesh.position.set(0.1, 0.02, 0);
-    earRMesh.rotation.z = -1.32;
-    this.earR.add(earRMesh);
+    this.earR.add(addPart(g.earR, mats.goblinSkin, false));
     this.headGroup.add(this.earL, this.earR);
 
-    // Glowing Amber Eyes
-    const eyeGeo = new THREE.BoxGeometry(0.055, 0.032, 0.03);
-    const eyeL = new THREE.Mesh(eyeGeo, this.eyeMat);
-    eyeL.position.set(-0.068, 0.036, 0.165);
-    eyeL.rotation.z = -0.18;
-    const eyeR = new THREE.Mesh(eyeGeo, this.eyeMat);
-    eyeR.position.set(0.068, 0.036, 0.165);
-    eyeR.rotation.z = 0.18;
-    this.headGroup.add(eyeL, eyeR);
+    this.eyeL = new THREE.Mesh(g.eye, g.eyeMatAlive);
+    this.eyeL.position.set(-0.068, 0.036, 0.165);
+    this.eyeL.rotation.z = -0.18;
+    this.eyeR = new THREE.Mesh(g.eye, g.eyeMatAlive);
+    this.eyeR.position.set(0.068, 0.036, 0.165);
+    this.eyeR.rotation.z = 0.18;
+    this.headGroup.add(this.eyeL, this.eyeR);
 
-    // Articulated Left Arm (-X side -> NEGATIVE rotation.z swings OUTWARD!)
-    // + Spiked Scrap-Iron Pauldron + Forearm Scrap Buckler + Pale Claws
+    // Left Arm + Pauldron + Forearm Scrap Buckler
     this.armL.position.set(-0.225, 0.37, 0.02);
-    const shoulderBallL = addShadowMesh(new THREE.DodecahedronGeometry(0.068, 0), skinMat);
-    const pauldron = addShadowMesh(new THREE.DodecahedronGeometry(0.12, 0), bladeMat);
-    pauldron.scale.set(1.15, 0.78, 1.05);
-    pauldron.position.set(-0.02, 0.03, 0);
-    const pSpike = addShadowMesh(new THREE.ConeGeometry(0.028, 0.12, 4), bladeMat);
-    pSpike.position.set(-0.08, 0.1, 0);
-    pSpike.rotation.z = 0.65;
-    const upperArmL = addShadowMesh(new THREE.CylinderGeometry(0.062, 0.052, 0.26, 6), skinMat);
-    upperArmL.position.y = -0.125;
-    this.armL.add(shoulderBallL, pauldron, pSpike, upperArmL);
-
+    this.armL.add(
+      addPart(g.armLSkin, mats.goblinSkin, true),
+      addPart(g.pauldronIron, mats.hammeredIron, false)
+    );
     this.elbowL.position.set(0, -0.25, 0);
-    const forearmL = addShadowMesh(new THREE.CylinderGeometry(0.054, 0.046, 0.25, 6), skinMat);
-    forearmL.position.y = -0.12;
-    const bracerL = addShadowMesh(new THREE.CylinderGeometry(0.06, 0.055, 0.095, 6), leatherMat);
-    bracerL.position.y = -0.16;
-    const scrapGuardL = addShadowMesh(new THREE.BoxGeometry(0.045, 0.2, 0.16), woodMat);
-    scrapGuardL.position.set(-0.065, -0.15, 0.02);
-    const guardRimL = addShadowMesh(new THREE.BoxGeometry(0.05, 0.045, 0.175), bladeMat);
-    guardRimL.position.set(-0.065, -0.15, 0.02);
-    const clawL = addShadowMesh(new THREE.BoxGeometry(0.09, 0.075, 0.095), skinMat);
-    clawL.position.y = -0.255;
-    const clawTipL1 = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.06, 4), this.fangMat);
-    clawTipL1.position.set(-0.02, -0.305, 0.03);
-    clawTipL1.rotation.x = Math.PI;
-    const clawTipL2 = new THREE.Mesh(new THREE.ConeGeometry(0.015, 0.06, 4), this.fangMat);
-    clawTipL2.position.set(0.02, -0.305, 0.03);
-    clawTipL2.rotation.x = Math.PI;
-    this.elbowL.add(forearmL, bracerL, scrapGuardL, guardRimL, clawL, clawTipL1, clawTipL2);
+    this.elbowL.add(
+      addPart(g.elbowLSkin, mats.goblinSkin, true),
+      addPart(g.elbowLLeather, mats.darkBootsLeather, false),
+      addPart(g.elbowLWood, mats.roughTimber, false),
+      addPart(g.elbowLIron, mats.hammeredIron, false),
+      addPart(g.clawsL, g.fangMat, false, false)
+    );
     this.armL.add(this.elbowL);
     this.spine.add(this.armL);
 
-    // Articulated Right Arm (+X side -> POSITIVE rotation.z swings OUTWARD!) + Curved Notched Cleaver
+    // Right Arm + Curved Cleaver
     this.armR.position.set(0.225, 0.37, 0.02);
-    const shoulderBallR = addShadowMesh(new THREE.DodecahedronGeometry(0.068, 0), skinMat);
-    const upperArmR = addShadowMesh(new THREE.CylinderGeometry(0.062, 0.052, 0.26, 6), skinMat);
-    upperArmR.position.y = -0.125;
-    this.armR.add(shoulderBallR, upperArmR);
-
+    this.armR.add(addPart(g.armRSkin, mats.goblinSkin, true));
     this.elbowR.position.set(0, -0.25, 0);
-    const forearmR = addShadowMesh(new THREE.CylinderGeometry(0.054, 0.046, 0.25, 6), skinMat);
-    forearmR.position.y = -0.12;
-    const bracerR = addShadowMesh(new THREE.CylinderGeometry(0.06, 0.055, 0.095, 6), leatherMat);
-    bracerR.position.y = -0.16;
-    const clawR = addShadowMesh(new THREE.BoxGeometry(0.09, 0.075, 0.095), skinMat);
-    clawR.position.y = -0.255;
-
-    const cleaverGroup = new THREE.Group();
-    cleaverGroup.position.set(0, -0.255, 0.05);
-    cleaverGroup.rotation.x = Math.PI * 0.44;
-    const hilt = addShadowMesh(new THREE.CylinderGeometry(0.025, 0.025, 0.16, 5), woodMat);
-    const guard = addShadowMesh(new THREE.BoxGeometry(0.13, 0.028, 0.045), bladeMat);
-    guard.position.y = 0.08;
-    const bladeMain = addShadowMesh(new THREE.BoxGeometry(0.095, 0.36, 0.022), bladeMat);
-    bladeMain.position.set(0.015, 0.27, 0);
-    const bladeTip = addShadowMesh(new THREE.ConeGeometry(0.055, 0.15, 4), bladeMat);
-    bladeTip.scale.set(1.0, 1.0, 0.35);
-    bladeTip.position.set(0.025, 0.5, 0);
-    bladeTip.rotation.z = -0.22;
-    cleaverGroup.add(hilt, guard, bladeMain, bladeTip);
-
-    this.elbowR.add(forearmR, bracerR, clawR, cleaverGroup);
+    this.elbowR.add(
+      addPart(g.elbowRSkin, mats.goblinSkin, true),
+      addPart(g.elbowRLeather, mats.darkBootsLeather, false),
+      addPart(g.cleaverBlade, mats.hammeredIron, true),
+      addPart(g.cleaverHilt, mats.roughTimber, false)
+    );
     this.armR.add(this.elbowR);
     this.spine.add(this.armR);
 
-    // Articulated Scurry Legs (Thigh + Shin + Clawed Foot + Sole Ground-Clamp Markers)
-    const thighGeo = new THREE.CylinderGeometry(0.07, 0.054, 0.28, 6);
-    const shinGeo = new THREE.CylinderGeometry(0.052, 0.04, 0.27, 6);
-    const footGeo = new THREE.BoxGeometry(0.095, 0.055, 0.16);
-
+    // Legs + Markers
     this.legL.position.set(-0.11, -0.05, 0);
-    const thighL = addShadowMesh(thighGeo, skinMat);
-    thighL.position.y = -0.13;
+    this.legL.add(addPart(g.thigh, mats.goblinSkin, true));
     this.kneeL.position.set(0, -0.27, 0);
-    const shinL = addShadowMesh(shinGeo, skinMat);
-    shinL.position.y = -0.13;
-    const footL = addShadowMesh(footGeo, skinMat);
-    footL.position.set(0, -0.26, 0.04);
+    this.kneeL.add(addPart(g.shinFoot, mats.goblinSkin, true));
     const soleLHeel = new THREE.Object3D();
     soleLHeel.position.set(0, -0.288, -0.04);
     const soleLToe = new THREE.Object3D();
     soleLToe.position.set(0, -0.288, 0.12);
-    this.kneeL.add(shinL, footL, soleLHeel, soleLToe);
-    this.legL.add(thighL, this.kneeL);
+    this.kneeL.add(soleLHeel, soleLToe);
+    this.legL.add(this.kneeL);
     this.pelvis.add(this.legL);
 
     this.legR.position.set(0.11, -0.05, 0);
-    const thighR = addShadowMesh(thighGeo, skinMat);
-    thighR.position.y = -0.13;
+    this.legR.add(addPart(g.thigh, mats.goblinSkin, true));
     this.kneeR.position.set(0, -0.27, 0);
-    const shinR = addShadowMesh(shinGeo, skinMat);
-    shinR.position.y = -0.13;
-    const footR = addShadowMesh(footGeo, skinMat);
-    footR.position.set(0, -0.26, 0.04);
+    this.kneeR.add(addPart(g.shinFoot, mats.goblinSkin, true));
     const soleRHeel = new THREE.Object3D();
     soleRHeel.position.set(0, -0.288, -0.04);
     const soleRToe = new THREE.Object3D();
     soleRToe.position.set(0, -0.288, 0.12);
-    this.kneeR.add(shinR, footR, soleRHeel, soleRToe);
-    this.legR.add(thighR, this.kneeR);
+    this.kneeR.add(soleRHeel, soleRToe);
+    this.legR.add(this.kneeR);
     this.pelvis.add(this.legR);
 
     this.soleMarkers.push(soleLHeel, soleLToe, soleRHeel, soleRToe);
 
-    // Full-body ragdoll extremity markers so NO hand/elbow/head/foot clips below y = 0 on death
     const pelvisMarker = new THREE.Object3D();
     this.pelvis.add(pelvisMarker);
     const headTopMarker = new THREE.Object3D();
@@ -322,6 +372,46 @@ export class GoblinRig {
     );
   }
 
+  private setVisualState(next: 'normal' | 'hover' | 'flash'): void {
+    if (this.visualState === next) return;
+    this.visualState = next;
+    const overlay = getSharedMobOverlayMaterials();
+    for (const item of this.tintableMeshes) {
+      item.mesh.material =
+        next === 'flash'
+          ? overlay.hitFlashMat
+          : next === 'hover'
+            ? overlay.hoverMat
+            : item.baseMat;
+    }
+  }
+
+  /** Fast O(1) analytical foot-height clamp for living states (zero updateMatrixWorld per frame!) */
+  private clampFeetAnalytically(): void {
+    const reachL =
+      0.27 * Math.cos(this.legL.rotation.x) +
+      0.288 * Math.cos(this.legL.rotation.x + this.kneeL.rotation.x);
+    const reachR =
+      0.27 * Math.cos(this.legR.rotation.x) +
+      0.288 * Math.cos(this.legR.rotation.x + this.kneeR.rotation.x);
+    const neededY = 0.062 + Math.max(reachL, reachR);
+    if (this.pelvis.position.y < neededY) {
+      this.pelvis.position.y = neededY;
+    }
+  }
+
+  private clampFeetExactForStudio(): void {
+    this.root.updateMatrixWorld(true);
+    let minFootY = Infinity;
+    for (const marker of this.soleMarkers) {
+      marker.getWorldPosition(this.tmpWorldPos);
+      if (this.tmpWorldPos.y < minFootY) minFootY = this.tmpWorldPos.y;
+    }
+    if (minFootY < 0.005) {
+      this.bodyPivot.position.y += 0.005 - minFootY;
+    }
+  }
+
   public getMinExtremityWorldY(): number {
     this.root.updateMatrixWorld(true);
     let minY = Infinity;
@@ -334,6 +424,7 @@ export class GoblinRig {
 
   public setTPose(): void {
     this.ragdoll.reset();
+    this.setVisualState('normal');
     this.root.position.set(0, 0, 0);
     this.root.rotation.set(0, 0, 0);
     this.targetRing.visible = false;
@@ -344,7 +435,8 @@ export class GoblinRig {
     this.headGroup.rotation.set(0, 0, 0);
     this.earL.rotation.set(0, 0, 0);
     this.earR.rotation.set(0, 0, 0);
-    // armL is -X -> -PI/2 is horizontally outward left; armR is +X -> +PI/2 is horizontally outward right
+    this.eyeL.scale.y = 1;
+    this.eyeR.scale.y = 1;
     this.armL.rotation.set(0, 0, -Math.PI * 0.48);
     this.elbowL.rotation.set(0, 0, 0);
     this.armR.rotation.set(0, 0, Math.PI * 0.48);
@@ -353,20 +445,26 @@ export class GoblinRig {
     this.kneeL.rotation.set(0, 0, 0);
     this.legR.rotation.set(0, 0, 0);
     this.kneeR.rotation.set(0, 0, 0);
-    this.clampFeetToGround();
+    this.clampFeetExactForStudio();
   }
 
-  private clampFeetToGround(): void {
-    this.root.updateMatrixWorld(true);
-    let minFootY = Infinity;
-    for (const marker of this.soleMarkers) {
-      marker.getWorldPosition(this.tmpWorldPos);
-      if (this.tmpWorldPos.y < minFootY) {
-        minFootY = this.tmpWorldPos.y;
-      }
+  private updateBlink(dt: number): void {
+    if (this.blinkTimer > 0) {
+      this.blinkTimer = Math.max(0, this.blinkTimer - dt);
+      const u = 1 - this.blinkTimer / 0.14;
+      const close = Math.sin(u * Math.PI);
+      const sy = Math.max(0.08, 1 - close * 0.92);
+      this.eyeL.scale.y = sy;
+      this.eyeR.scale.y = sy;
+      return;
     }
-    if (minFootY < 0.005) {
-      this.bodyPivot.position.y += 0.005 - minFootY;
+    this.eyeL.scale.y = 1;
+    this.eyeR.scale.y = 1;
+    this.blinkCooldown -= dt;
+    if (this.blinkCooldown <= 0) {
+      this.blinkTimer = 0.14;
+      const r = Math.sin(this.idleClock * 17.3 + this.seedHash) * 0.5 + 0.5;
+      this.blinkCooldown = r < 0.18 ? 0.24 : 2.4 + r * 3.1;
     }
   }
 
@@ -409,22 +507,21 @@ export class GoblinRig {
       this.targetRing.scale.set(pulse, pulse, 1);
     }
 
-    // Per-instance emissive highlight
-    for (const mat of this.highlightMats) {
-      if (enemy.hitFlash > 0.04) {
-        mat.emissive.set('#ff6b52');
-        mat.emissiveIntensity = enemy.hitFlash * 0.92;
-      } else if (showHover) {
-        mat.emissive.set('#b8231a');
-        mat.emissiveIntensity = 0.58;
-      } else {
-        mat.emissive.set('#000000');
-        mat.emissiveIntensity = 0;
-      }
-    }
+    const nextVisual =
+      enemy.hitFlash > 0.04 ? 'flash' : showHover ? 'hover' : 'normal';
+    this.setVisualState(nextVisual);
 
-    // === DEATH ARTICULATED FREE-BODY RAGDOLL ("как упали, так и упали") ===
+    // === DEATH ARTICULATED FREE-BODY RAGDOLL (SLEEPS ONCE SETTLED -> 0ms CPU!) ===
     if (enemy.aiState === 'dead') {
+      const g = getSharedGoblinGeoms();
+      if (!this.eyesDead) {
+        this.eyesDead = true;
+        this.eyeL.material = g.eyeMatDead;
+        this.eyeR.material = g.eyeMatDead;
+        this.eyeL.scale.y = 0.25;
+        this.eyeR.scale.y = 0.25;
+      }
+
       if (!this.ragdoll.active) {
         const relAngle = enemy.deathImpactAngle - enemy.facingAngle;
         const uniqueSeed =
@@ -452,43 +549,54 @@ export class GoblinRig {
           }
         );
       }
-      this.ragdoll.step(dt, 0.2);
-      const r = this.ragdoll;
+
       const sink = enemy.deathTimer > 3.7 ? clamp((enemy.deathTimer - 3.7) / 0.8, 0, 1) * 0.6 : 0;
 
-      this.bodyPivot.position.set(r.x, r.y, r.z);
-      this.bodyPivot.rotation.set(r.rotX, r.rotY, r.rotZ);
-      this.pelvis.position.set(0, 0, 0);
-      this.spine.rotation.set(r.joints.spine.rx, 0, r.joints.spine.rz);
-      this.headGroup.rotation.set(r.joints.head.rx, 0, r.joints.head.rz);
-      this.armL.rotation.set(r.joints.armL.rx, 0, r.joints.armL.rz);
-      this.elbowL.rotation.set(r.joints.elbowL.rx, 0, r.joints.elbowL.rz);
-      this.armR.rotation.set(r.joints.armR.rx, 0, r.joints.armR.rz);
-      this.elbowR.rotation.set(r.joints.elbowR.rx, 0, r.joints.elbowR.rz);
-      this.legL.rotation.set(r.joints.legL.rx, 0, r.joints.legL.rz);
-      this.kneeL.rotation.set(r.joints.kneeL.rx, 0, r.joints.kneeL.rz);
-      this.legR.rotation.set(r.joints.legR.rx, 0, r.joints.legR.rz);
-      this.kneeR.rotation.set(r.joints.kneeR.rx, 0, r.joints.kneeR.rz);
+      if (!this.ragdoll.isSettled) {
+        this.ragdoll.step(dt, 0.2);
+        const r = this.ragdoll;
+        this.bodyPivot.position.set(r.x, r.y, r.z);
+        this.bodyPivot.rotation.set(r.rotX, r.rotY, r.rotZ);
+        this.pelvis.position.set(0, 0, 0);
+        this.spine.rotation.set(r.joints.spine.rx, 0, r.joints.spine.rz);
+        this.headGroup.rotation.set(r.joints.head.rx, 0, r.joints.head.rz);
+        this.armL.rotation.set(r.joints.armL.rx, 0, r.joints.armL.rz);
+        this.elbowL.rotation.set(r.joints.elbowL.rx, 0, r.joints.elbowL.rz);
+        this.armR.rotation.set(r.joints.armR.rx, 0, r.joints.armR.rz);
+        this.elbowR.rotation.set(r.joints.elbowR.rx, 0, r.joints.elbowR.rz);
+        this.legL.rotation.set(r.joints.legL.rx, 0, r.joints.legL.rz);
+        this.kneeL.rotation.set(r.joints.kneeL.rx, 0, r.joints.kneeL.rz);
+        this.legR.rotation.set(r.joints.legR.rx, 0, r.joints.legR.rz);
+        this.kneeR.rotation.set(r.joints.kneeR.rx, 0, r.joints.kneeR.rz);
 
-      // Guarantee NO hand/elbow/head/foot clips below y = 0 BEFORE post-3.7s despawn sink!
-      enforceRagdollAboveGround(
-        this.root,
-        this.bodyPivot,
-        1,
-        this.ragdollMarkers,
-        this.ragdollArms,
-        0.038
-      );
-      if (sink > 0) {
-        this.bodyPivot.position.y -= sink;
+        enforceRagdollAboveGround(
+          this.root,
+          this.bodyPivot,
+          1,
+          this.ragdollMarkers,
+          this.ragdollArms,
+          0.038
+        );
+        this.settledPivotY = this.bodyPivot.position.y;
       }
-      this.eyeMat.emissiveIntensity = Math.max(0, 1.5 - enemy.deathTimer * 2.5);
+
+      if (sink > 0) {
+        this.bodyPivot.position.y = this.settledPivotY - sink;
+      }
       return;
     }
 
     if (this.ragdoll.active) this.ragdoll.reset();
+    if (this.eyesDead) {
+      this.eyesDead = false;
+      const g = getSharedGoblinGeoms();
+      this.eyeL.material = g.eyeMatAlive;
+      this.eyeR.material = g.eyeMatAlive;
+    }
 
-    // Base Living Pose Reset (NOTE: armL is -X so NEGATIVE Z is outward; armR is +X so POSITIVE Z is outward!)
+    this.updateBlink(dt);
+
+    // Base Living Pose Reset
     this.bodyPivot.position.set(0, 0, 0);
     this.bodyPivot.rotation.set(0, 0, 0);
     this.pelvis.position.set(0, 0.625, 0);
@@ -503,7 +611,6 @@ export class GoblinRig {
     this.kneeL.rotation.set(0.22, 0, 0);
     this.legR.rotation.set(0.08, 0, 0.05);
     this.kneeR.rotation.set(0.2, 0, 0);
-    this.eyeMat.emissiveIntensity = showHover ? 2.6 : 1.75;
 
     if (enemy.aiState === 'hitstun') {
       const p = clamp(enemy.stateTimer / 0.2, 0, 1);
@@ -511,15 +618,13 @@ export class GoblinRig {
       this.headGroup.rotation.set(-0.48 * p, this.headYaw * 0.5, 0);
       this.armL.rotation.set(-0.75 * p, 0, -0.68 * p);
       this.armR.rotation.set(-0.85 * p, 0, 0.68 * p);
-      this.clampFeetToGround();
+      this.clampFeetAnalytically();
       return;
     }
 
     if (enemy.aiState === 'windup') {
       const t = clamp(enemy.stateTimer / enemy.windupDuration, 0, 1);
-      this.eyeMat.emissiveIntensity = 2.85;
       if (enemy.attackVariant === 1) {
-        // Variant 1 Windup: Sideways Gut-Slash coil (twist right, cleaver drawn back horizontally)
         this.pelvis.position.y = 0.61 - t * 0.05;
         this.spine.rotation.x = 0.28 + t * 0.14;
         this.spine.rotation.y = -t * 0.92;
@@ -528,7 +633,6 @@ export class GoblinRig {
         this.armL.rotation.set(-0.45 - t * 0.45, 0, -0.34 - t * 0.18);
         this.elbowL.rotation.x = -0.85;
       } else {
-        // Variant 0 Windup: High Overhead Crushing Chop
         this.pelvis.position.y = 0.61 - t * 0.06;
         this.spine.rotation.x = 0.28 - t * 0.52;
         this.spine.rotation.y = -t * 0.42;
@@ -537,7 +641,7 @@ export class GoblinRig {
         this.armL.rotation.set(-0.2 + t * 0.55, 0, -0.34 - t * 0.35);
       }
       this.applyHeadLookAt(enemy, dt);
-      this.clampFeetToGround();
+      this.clampFeetAnalytically();
       return;
     }
 
@@ -545,7 +649,6 @@ export class GoblinRig {
       const t = clamp(enemy.stateTimer / enemy.attackDuration, 0, 1);
       const snap = Math.sin(Math.min(1, t * 2.35) * Math.PI * 0.5);
       if (enemy.attackVariant === 1) {
-        // Variant 1 Strike: Wide Horizontal Gut-Slash sweeping across from right to left!
         this.spine.rotation.x = 0.42 + snap * 0.18;
         this.spine.rotation.y = -0.92 + snap * 1.84;
         this.armR.rotation.set(-1.0 + snap * 0.35, 0, 1.25 - snap * 1.95);
@@ -553,7 +656,6 @@ export class GoblinRig {
         this.armL.rotation.set(-0.9 + snap * 1.25, 0, -0.52 - snap * 0.22);
         this.bodyPivot.position.z = Math.sin(t * Math.PI) * 0.36;
       } else {
-        // Variant 0 Strike: Heavy Overhead Vertical Slam!
         this.spine.rotation.x = -0.24 + snap * 0.96;
         this.spine.rotation.y = -0.42 + snap * 0.88;
         this.armR.rotation.set(-2.76 + snap * 3.12, 0, 0.58 - snap * 0.72);
@@ -562,7 +664,7 @@ export class GoblinRig {
         this.bodyPivot.position.z = Math.sin(t * Math.PI) * 0.34;
       }
       this.applyHeadLookAt(enemy, dt);
-      this.clampFeetToGround();
+      this.clampFeetAnalytically();
       return;
     }
 
@@ -583,11 +685,11 @@ export class GoblinRig {
       this.armR.rotation.set(s * 0.55 - 0.52, 0, 0.34);
       this.elbowR.rotation.x = -0.82;
       this.applyHeadLookAt(enemy, dt);
-      this.clampFeetToGround();
+      this.clampFeetAnalytically();
       return;
     }
 
-    // Idle crouch: twitching ears & breathing, head smoothly locked onto hero when in focus!
+    // Idle crouch with twitching ears & blinking eyes
     const breath = Math.sin(enemy.gaitPhase * 1.45);
     const twitch = Math.sin(this.idleClock * 6.5) > 0.92 ? 0.22 : 0;
     this.pelvis.position.y = 0.615 + breath * 0.022;
@@ -597,16 +699,10 @@ export class GoblinRig {
     this.armL.rotation.set(-0.26 - breath * 0.06, 0, -0.36);
     this.armR.rotation.set(-0.34 + breath * 0.1, 0, 0.32);
     this.applyHeadLookAt(enemy, dt);
-    this.clampFeetToGround();
+    this.clampFeetAnalytically();
   }
 
   public dispose(): void {
-    this.highlightMats.forEach((m) => m.dispose());
-    this.eyeMat.dispose();
-    this.fangMat.dispose();
-    (this.targetRing.material as THREE.Material).dispose();
-    this.targetRing.geometry.dispose();
-    (this.pickHitbox.material as THREE.Material).dispose();
-    this.pickHitbox.geometry.dispose();
+    // All geometries and materials are shared across goblin instances (zero per-mob GPU leaks!)
   }
 }

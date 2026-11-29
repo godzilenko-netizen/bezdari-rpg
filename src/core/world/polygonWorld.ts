@@ -176,6 +176,9 @@ export const MANUAL_SPRINT_PROFILE: SprintStaminaProfile = {
 
 export interface CombatHitFeedback {
   dummyId: string;
+  targetKind: 'dummy' | EnemyKind;
+  isKill: boolean;
+  impactAngle: number;
   worldX: number;
   worldZ: number;
   damage: number;
@@ -2153,6 +2156,9 @@ export class PolygonWorld {
 
       feedback.hits.push({
         dummyId: d.id,
+        targetKind: 'dummy',
+        isKill: false,
+        impactAngle: angleToDummy,
         worldX: d.x,
         worldZ: d.z,
         damage: roundedDmg,
@@ -2213,6 +2219,9 @@ export class PolygonWorld {
 
       feedback.hits.push({
         dummyId: e.id,
+        targetKind: e.kind,
+        isKill: e.aiState === 'dead',
+        impactAngle: Math.atan2(kbDirX, kbDirZ),
         worldX: e.x,
         worldZ: e.z,
         damage: roundedDmg,
@@ -2265,6 +2274,9 @@ export class PolygonWorld {
               d.hitWobble = 1.0;
               feedback.hits.push({
                 dummyId: d.id,
+                targetKind: 'dummy',
+                isKill: false,
+                impactAngle: Math.atan2(d.x - p.position.x, d.z - p.position.z),
                 worldX: d.x,
                 worldZ: d.z,
                 damage: waveDmg,
@@ -2299,6 +2311,9 @@ export class PolygonWorld {
               }
               feedback.hits.push({
                 dummyId: e.id,
+                targetKind: e.kind,
+                isKill: e.aiState === 'dead',
+                impactAngle: Math.atan2(e.x - p.position.x, e.z - p.position.z),
                 worldX: e.x,
                 worldZ: e.z,
                 damage: waveDmg,

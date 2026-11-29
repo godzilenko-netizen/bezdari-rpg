@@ -13,7 +13,6 @@ import { WandererRig } from '../actors/wandererRig';
 
 interface EnemyRigLike {
   readonly root: THREE.Group;
-  readonly pickHitbox: THREE.Mesh;
   update(enemy: EnemySimState, dt: number, isHovered: boolean, highlightEnabled: boolean): void;
   dispose(): void;
 }
@@ -146,6 +145,7 @@ export class WorldRenderer {
   private readonly directionalMoon: THREE.DirectionalLight;
   private readonly fog: THREE.FogExp2;
   private readonly raycaster = new THREE.Raycaster();
+  private readonly pickNdc = new THREE.Vector2();
   private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private readonly tempVec3 = new THREE.Vector3();
 
@@ -158,6 +158,7 @@ export class WorldRenderer {
   private readonly arrowShaftGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.82, 5);
   private readonly arrowHeadGeo = new THREE.ConeGeometry(0.032, 0.13, 4);
   private readonly arrowFletchGeo = new THREE.BoxGeometry(0.068, 0.018, 0.12);
+  private readonly arrowTrailGeo = new THREE.BoxGeometry(0.035, 0.035, 0.55);
   private readonly arrowFletchMat = new THREE.MeshBasicMaterial({ color: '#e53e3e' });
   private readonly arrowTrailMat = new THREE.MeshBasicMaterial({
     color: '#9bf2ff',
@@ -238,6 +239,13 @@ export class WorldRenderer {
 
     this.applySettings(initialSettings);
     this.handleResize();
+
+    (window as unknown as Record<string, unknown>)['__BEZDARI_PERF__'] = () => ({
+      calls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      geometries: this.renderer.info.memory.geometries,
+      enemies: this.world.enemies.length,
+    });
   }
 
   public rebuildForWorld(world: PolygonWorld): void {
@@ -265,24 +273,26 @@ export class WorldRenderer {
   public pickHoveredEnemy(clientX: number, clientY: number): string | null {
     if (this.world.enemies.length === 0) return null;
 
-    const ndcX = (clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-    const ndcY = -(clientY / Math.max(1, window.innerHeight)) * 2 + 1;
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.pickNdc.set(
+      (clientX / Math.max(1, window.innerWidth)) * 2 - 1,
+      -(clientY / Math.max(1, window.innerHeight)) * 2 + 1
+    );
+    this.raycaster.setFromCamera(this.pickNdc, this.camera);
 
-    const livingHitboxes: THREE.Object3D[] = [];
+    // Fast O(N) analytical ray-to-body distance check (zero mesh triangle raycasting!)
+    let bestRayId: string | null = null;
+    let bestRayDistSq = 0.58 * 0.58;
     for (const e of this.world.enemies) {
       if (e.aiState === 'dead') continue;
-      const rig = this.enemyRigs.get(e.id);
-      if (rig) livingHitboxes.push(rig.pickHitbox);
-    }
-
-    if (livingHitboxes.length > 0) {
-      const hits = this.raycaster.intersectObjects(livingHitboxes, false);
-      if (hits.length > 0) {
-        const hitId = hits[0]!.object.userData['enemyId'];
-        if (typeof hitId === 'string') return hitId;
+      const bodyY = e.kind === 'skeleton_archer' ? 0.92 : 0.72;
+      this.tempVec3.set(e.x, bodyY, e.z);
+      const dSq = this.raycaster.ray.distanceSqToPoint(this.tempVec3);
+      if (dSq < bestRayDistSq) {
+        bestRayDistSq = dSq;
+        bestRayId = e.id;
       }
     }
+    if (bestRayId) return bestRayId;
 
     // Generous ARPG cursor magnetism fallback on ground plane
     const groundPt = this.raycaster.ray.intersectPlane(this.groundPlane, this.tempVec3);
@@ -301,9 +311,11 @@ export class WorldRenderer {
   }
 
   public screenToGroundXZ(clientX: number, clientY: number): Vec2 | null {
-    const ndcX = (clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-    const ndcY = -(clientY / Math.max(1, window.innerHeight)) * 2 + 1;
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.pickNdc.set(
+      (clientX / Math.max(1, window.innerWidth)) * 2 - 1,
+      -(clientY / Math.max(1, window.innerHeight)) * 2 + 1
+    );
+    this.raycaster.setFromCamera(this.pickNdc, this.camera);
     const hit = this.raycaster.ray.intersectPlane(this.groundPlane, this.tempVec3);
     if (!hit) return null;
     return { x: hit.x, z: hit.z };
@@ -366,7 +378,10 @@ export class WorldRenderer {
 
     this.renderer.setSize(renderW, renderH, false);
     this.composer.setSize(renderW, renderH);
-    this.bloomPass.resolution.set(renderW, renderH);
+    this.bloomPass.resolution.set(
+      Math.max(160, Math.floor(renderW * 0.5)),
+      Math.max(100, Math.floor(renderH * 0.5))
+    );
     this.retroPass.uniforms['uResolution']!.value.set(renderW, renderH);
   }
 
@@ -477,7 +492,7 @@ export class WorldRenderer {
     head.position.z = 0.46;
     const fletch = new THREE.Mesh(this.arrowFletchGeo, this.arrowFletchMat);
     fletch.position.z = -0.36;
-    const trail = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 0.55), this.arrowTrailMat);
+    const trail = new THREE.Mesh(this.arrowTrailGeo, this.arrowTrailMat);
     trail.position.z = -0.58;
     g.add(shaft, head, fletch, trail);
     return g;

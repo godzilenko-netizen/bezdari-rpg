@@ -203,8 +203,8 @@ export function mountAssetInspectionStudio(
   scene.add(grid);
 
   const heroRig = new WandererRig(mats, false);
-  const goblinRig = new GoblinRig('studio_goblin', mats);
-  const archerRig = new SkeletonArcherRig('studio_archer', mats);
+  const goblinRig = new GoblinRig('studio_goblin', mats, true);
+  const archerRig = new SkeletonArcherRig('studio_archer', mats, true);
   scene.add(heroRig.root, goblinRig.root, archerRig.root);
 
   // 4 Simultaneous Studio Cameras (2x2 Split Turntable)

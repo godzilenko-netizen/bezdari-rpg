@@ -565,7 +565,28 @@ class BezdariGameApplication {
         }
         for (const hit of stepOut.hits) {
           this.soundscape.playDummyImpact(hit.isCrit, hit.isUnarmed);
-          this.renderer.environment.spawnDummyHitSplinters(hit.worldX, hit.worldZ, hit.isCrit);
+          if (hit.targetKind === 'goblin') {
+            this.renderer.environment.spawnBloodImpact(
+              hit.worldX,
+              hit.worldZ,
+              hit.impactAngle,
+              hit.isCrit,
+              hit.isKill
+            );
+            if (hit.isKill) {
+              this.renderer.environment.spawnBloodPool(hit.worldX, hit.worldZ, hit.impactAngle);
+            }
+          } else if (hit.targetKind === 'skeleton_archer') {
+            this.renderer.environment.spawnBoneShatter(
+              hit.worldX,
+              hit.worldZ,
+              hit.impactAngle,
+              hit.isCrit,
+              hit.isKill
+            );
+          } else {
+            this.renderer.environment.spawnDummyHitSplinters(hit.worldX, hit.worldZ, hit.isCrit);
+          }
           this.ui.spawnFloatingDamage(
             hit.worldX,
             hit.worldZ,
