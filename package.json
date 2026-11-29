@@ -1,6 +1,6 @@
 {
   "name": "bezdari-rpg",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "description": "Bezdari RPG — Gothic Isekai Action RPG (Valheim x Diablo II style)",
   "type": "module",

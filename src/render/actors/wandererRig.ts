@@ -96,14 +96,18 @@ export class WandererRig {
 
   private readonly woodenSwordGroup = new THREE.Group();
   private readonly quarterstaffGroup = new THREE.Group();
+  private readonly quarterstaffLeftGrip = new THREE.Object3D();
   private readonly maceGroup = new THREE.Group();
   private readonly greathammerGroup = new THREE.Group();
+  private readonly greathammerLeftGrip = new THREE.Object3D();
   private readonly daggerGroup = new THREE.Group();
   private readonly bowGroup = new THREE.Group();
   private readonly bowArrowMesh = new THREE.Group();
+  private readonly bowStringGrip = new THREE.Object3D();
   private readonly wandGroup = new THREE.Group();
   private readonly mageStaffGroup = new THREE.Group();
   private readonly mageStaffCrystal = new THREE.Group();
+  private readonly mageStaffLeftGrip = new THREE.Object3D();
   private readonly oakBucklerGroup = new THREE.Group();
   private readonly focusGroup = new THREE.Group();
   private readonly focusOrbSpin = new THREE.Group();
@@ -111,6 +115,19 @@ export class WandererRig {
   private readonly slashTrailMesh: THREE.Mesh;
   private readonly slashTrailMat: THREE.MeshBasicMaterial;
   private readonly contactShadow: THREE.Mesh;
+
+  // Scratch vectors/matrices for zero-GC analytical 2-bone arm IK (true two-handed weapon grips!)
+  private readonly ikInvSpine = new THREE.Matrix4();
+  private readonly ikMat4 = new THREE.Matrix4();
+  private readonly ikQuat = new THREE.Quaternion();
+  private readonly ikTargetSpine = new THREE.Vector3();
+  private readonly ikVec = new THREE.Vector3();
+  private readonly ikDir = new THREE.Vector3();
+  private readonly ikPole = new THREE.Vector3();
+  private readonly ikEPerp = new THREE.Vector3();
+  private readonly ikColX = new THREE.Vector3();
+  private readonly ikColY = new THREE.Vector3();
+  private readonly ikColZ = new THREE.Vector3();
 
   // 3D Orbiting Monk Qi Resonance Spheres!
   private readonly qiOrbitGroup = new THREE.Group();
@@ -869,26 +886,29 @@ export class WandererRig {
     holder.rotation.x = Math.PI * 0.5;
 
     const shaft = this.castMesh(
-      new THREE.CylinderGeometry(0.026, 0.026, 1.88, 6),
+      new THREE.CylinderGeometry(0.026, 0.026, 1.66, 8),
       mats.roughTimber
     );
-    shaft.position.y = 0.25;
+    shaft.position.y = 0.16;
     const gripWrap = this.castMesh(
-      new THREE.CylinderGeometry(0.03, 0.03, 0.42, 6),
+      new THREE.CylinderGeometry(0.031, 0.031, 0.46, 8),
       mats.linenUnderwear
     );
-    gripWrap.position.y = 0.05;
+    gripWrap.position.y = -0.06;
     const capTop = this.castMesh(
-      new THREE.CylinderGeometry(0.038, 0.032, 0.12, 6),
+      new THREE.CylinderGeometry(0.038, 0.032, 0.12, 8),
       mats.agedBronze
     );
-    capTop.position.y = 1.18;
+    capTop.position.y = 0.98;
     const gemTop = new THREE.Mesh(new THREE.OctahedronGeometry(0.048, 0), mats.arcaneCrystal);
-    gemTop.position.y = 1.27;
+    gemTop.position.y = 1.07;
     const capBot = capTop.clone();
-    capBot.position.y = -0.68;
+    capBot.position.y = -0.66;
 
-    holder.add(shaft, gripWrap, capTop, gemTop, capBot);
+    // Lower off-hand grip anchor for true 2-handed martial stance & combo IK
+    this.quarterstaffLeftGrip.position.set(0, -0.32, 0);
+
+    holder.add(shaft, gripWrap, capTop, gemTop, capBot, this.quarterstaffLeftGrip);
     this.quarterstaffGroup.add(holder);
   }
 
@@ -929,8 +949,8 @@ export class WandererRig {
     pommel.position.y = -0.46;
     const haft = this.castMesh(new THREE.CylinderGeometry(0.026, 0.028, 1.32, 8), mats.roughTimber);
     haft.position.y = 0.18;
-    const grip = this.castMesh(new THREE.CylinderGeometry(0.032, 0.032, 0.4, 8), mats.darkBootsLeather);
-    grip.position.y = 0.0;
+    const grip = this.castMesh(new THREE.CylinderGeometry(0.032, 0.032, 0.48, 8), mats.darkBootsLeather);
+    grip.position.y = -0.08;
     const collar = this.castMesh(new THREE.CylinderGeometry(0.048, 0.036, 0.1, 8), mats.agedBronze);
     collar.position.y = 0.74;
 
@@ -946,7 +966,20 @@ export class WandererRig {
     const crownSpike = this.castMesh(new THREE.ConeGeometry(0.042, 0.11, 4), mats.agedBronze);
     crownSpike.position.set(0, 0.99, 0.02);
 
-    holder.add(pommel, haft, grip, collar, headBody, faceFront, backSpike, crownSpike);
+    // Lower grip anchor for left-hand 2-bone IK
+    this.greathammerLeftGrip.position.set(0, -0.3, 0);
+
+    holder.add(
+      pommel,
+      haft,
+      grip,
+      collar,
+      headBody,
+      faceFront,
+      backSpike,
+      crownSpike,
+      this.greathammerLeftGrip
+    );
     this.greathammerGroup.add(holder);
   }
 
@@ -1012,8 +1045,9 @@ export class WandererRig {
     arrowHead.rotation.x = Math.PI * 0.5;
     arrowHead.position.set(0.028, 0.02, 0.54);
     this.bowArrowMesh.add(arrowShaft, arrowHead);
+    this.bowStringGrip.position.set(0.025, 0.02, -0.18);
 
-    holder.add(limbs, grip, tipTop, tipBot, bowstring, this.bowArrowMesh);
+    holder.add(limbs, grip, tipTop, tipBot, bowstring, this.bowArrowMesh, this.bowStringGrip);
     this.bowGroup.add(holder);
   }
 
@@ -1067,8 +1101,9 @@ export class WandererRig {
     haloRing.rotation.x = Math.PI * 0.35;
     this.mageStaffCrystal.position.set(0, 0.91, 0);
     this.mageStaffCrystal.add(gem, haloRing);
+    this.mageStaffLeftGrip.position.set(0, -0.28, 0);
 
-    holder.add(shaft, grip, collar, prongL, prongR, this.mageStaffCrystal);
+    holder.add(shaft, grip, collar, prongL, prongR, this.mageStaffCrystal, this.mageStaffLeftGrip);
     this.mageStaffGroup.add(holder);
   }
 
@@ -1673,8 +1708,18 @@ export class WandererRig {
       this.rightElbow.rotation.x = -0.26 - Math.max(0, -leftSwing) * 0.42 * runClamped;
     }
 
-    // === STATE B: RANDOM IDLE FIDGETS ===
-    if (!view.isAttacking && runClamped < 0.08 && view.activeFidget !== 'none') {
+    // Reset bow arrow & string grip draw offsets each frame
+    this.bowArrowMesh.position.set(0, 0, 0);
+    this.bowStringGrip.position.set(0.025, 0.02, -0.18);
+
+    const isTwoHandedGripWeapon =
+      view.mainHandVisual === 'greathammer' ||
+      view.mainHandVisual === 'quarterstaff' ||
+      view.mainHandVisual === 'staff' ||
+      view.mainHandVisual === 'bow';
+
+    // === STATE B: RANDOM IDLE FIDGETS (unarmed & 1H stances) ===
+    if (!view.isAttacking && !isTwoHandedGripWeapon && runClamped < 0.08 && view.activeFidget !== 'none') {
       const fp = view.fidgetProgress;
       const env =
         Math.sin(clamp(fp / 0.18, 0, 1) * Math.PI * 0.5) *
@@ -1706,24 +1751,35 @@ export class WandererRig {
       }
     }
 
-    if (!view.isAttacking && view.activeFidget !== 'scratch_butt') {
-      const carryWeight = 1 - runClamped * 0.42;
+    if (!view.isAttacking) {
+      const carryBob = Math.sin(phase) * 0.065 * runClamped;
+      const runTilt = runClamped * 0.14;
       if (view.mainHandVisual === 'bow') {
-        this.leftElbow.rotation.x -= 0.45;
-        this.leftHandSocket.rotation.set(0.58, 0.14, 0.16);
-      } else if (view.mainHandVisual === 'staff' || view.mainHandVisual === 'quarterstaff') {
-        // Proud upright caster / monk staff stance: glowing crystal rises cleanly beside right shoulder
-        this.rightShoulder.rotation.x -= 0.12 * carryWeight;
-        this.rightShoulder.rotation.z -= 0.06 * carryWeight;
-        this.rightElbow.rotation.x -= 0.3 * carryWeight;
-        this.rightHandSocket.rotation.set(-1.02 * carryWeight, 0, 0.34 * carryWeight);
+        // Two-handed Hunter Ready Stance: left hand holds bow diagonally, right hand rests on string/nock via IK
+        this.leftShoulder.rotation.set(-0.54 + carryBob, 0.18, 0.04);
+        this.leftElbow.rotation.x = -0.78 - runTilt * 0.4;
+        this.leftHandSocket.rotation.set(0.86, 0.14, -0.34);
+        this.solveTwoBoneArmIK('right', this.bowStringGrip);
       } else if (view.mainHandVisual === 'greathammer') {
-        // Heavy upright-outward warrior carry: massive warhammer head held cleanly outside right shoulder
-        this.rightShoulder.rotation.x -= 0.14 * carryWeight;
-        this.rightShoulder.rotation.z -= 0.1 * carryWeight;
-        this.rightElbow.rotation.x -= 0.28 * carryWeight;
-        this.rightHandSocket.rotation.set(-0.98 * carryWeight, 0, 0.44 * carryWeight);
+        // Two-handed Heavy Warhammer Battle Carry: diagonal across torso, left hand locked onto lower grip via IK
+        this.rightShoulder.rotation.set(-0.62 - runTilt + carryBob, 0.16, 0.28);
+        this.rightElbow.rotation.x = -0.96;
+        this.rightHandSocket.rotation.set(-0.58 + runTilt * 0.4, 0, 0.96);
+        this.solveTwoBoneArmIK('left', this.greathammerLeftGrip);
+      } else if (view.mainHandVisual === 'quarterstaff') {
+        // Two-handed Martial Monk Bo-Staff Guard: wide diagonal grip across chest, both hands locked on shaft
+        this.rightShoulder.rotation.set(-0.64 - runTilt + carryBob, 0.18, 0.3);
+        this.rightElbow.rotation.x = -0.96;
+        this.rightHandSocket.rotation.set(-0.5 + runTilt * 0.35, 0, 1.04);
+        this.solveTwoBoneArmIK('left', this.quarterstaffLeftGrip);
+      } else if (view.mainHandVisual === 'staff') {
+        // Two-handed Battle-Mage Staff Stance: crystal framed beside shoulder, left hand locked onto lower shaft via IK
+        this.rightShoulder.rotation.set(-0.6 - runTilt + carryBob, 0.16, 0.28);
+        this.rightElbow.rotation.x = -0.94;
+        this.rightHandSocket.rotation.set(-0.62 + runTilt * 0.35, 0, 0.9);
+        this.solveTwoBoneArmIK('left', this.mageStaffLeftGrip);
       } else if (view.mainHandVisual === 'wand') {
+        const carryWeight = 1 - runClamped * 0.42;
         this.rightElbow.rotation.x -= 0.18 * carryWeight;
         this.rightHandSocket.rotation.set(-0.34 * carryWeight, 0, 0.08 * carryWeight);
       }
@@ -1787,10 +1843,19 @@ export class WandererRig {
       const spinAngle = t * Math.PI * 2;
       this.pelvis.rotation.y += spinAngle;
       this.spine.rotation.x += 0.22 * env;
-      this.leftShoulder.rotation.set(-1.35 * env, 0.3, 0.65 * env);
-      this.rightShoulder.rotation.set(-1.35 * env, -0.3, -0.65 * env);
-      this.leftElbow.rotation.x = -0.2;
-      this.rightElbow.rotation.x = -0.2;
+      const twoHandGrip = this.getTwoHandedLeftGrip(view.mainHandVisual);
+      if (twoHandGrip) {
+        // Two-handed sweeping helicopter whirl with both hands locked on the haft
+        this.rightShoulder.rotation.set(-1.38 * env - 0.35, 0, 0.18);
+        this.rightElbow.rotation.x = -0.45;
+        this.rightHandSocket.rotation.set(0.32, 0, 0.92);
+        this.solveTwoBoneArmIK('left', twoHandGrip);
+      } else {
+        this.leftShoulder.rotation.set(-1.35 * env, 0.3, 0.65 * env);
+        this.rightShoulder.rotation.set(-1.35 * env, -0.3, -0.65 * env);
+        this.leftElbow.rotation.x = -0.2;
+        this.rightElbow.rotation.x = -0.2;
+      }
       this.slashTrailMat.color.set(pat === 'frost_whirl' ? '#63e6be' : '#7ee8ff');
       this.slashTrailMat.opacity = env * 0.58;
       this.slashTrailMesh.rotation.z = spinAngle;
@@ -1866,7 +1931,7 @@ export class WandererRig {
       return;
     }
 
-    // === BOW DRAW & RELEASE ANIMATION ===
+    // === BOW DRAW & RELEASE ANIMATION (True 2-Handed Archer Form) ===
     if (view.mainHandVisual === 'bow' && pat === 'basic_combo') {
       const draw = t < 0.42 ? Math.sin((t / 0.42) * Math.PI * 0.5) : Math.max(0, 1 - (t - 0.42) / 0.25);
       const release = t >= 0.42 ? Math.sin(Math.min(1, (t - 0.42) / 0.58) * Math.PI) : 0;
@@ -1877,14 +1942,42 @@ export class WandererRig {
       this.leftShoulder.rotation.set(-1.54, 0.24 * draw, 0.08);
       this.leftElbow.rotation.x = -0.14;
       this.leftHandSocket.rotation.set(1.42, 0, 0);
-      // Right hand pulls string to cheek then snaps back on release
-      this.rightShoulder.rotation.set(-1.35 * draw - 0.85 * release, -0.38 * draw, -0.68 * draw - 0.4 * release);
-      this.rightElbow.rotation.x = -1.65 * draw - 0.6 * release;
+      // Slide nocked arrow & string grip smoothly back during draw
+      this.bowArrowMesh.position.z = -0.24 * draw;
+      this.bowStringGrip.position.set(0.025, 0.02, -0.18 - 0.24 * draw);
+      if (t < 0.44) {
+        // Right hand locked to bowstring nock while drawing!
+        this.solveTwoBoneArmIK('right', this.bowStringGrip);
+      } else {
+        // Crisp archer follow-through snap back after string release
+        this.rightShoulder.rotation.set(-0.98 * release - 0.45 * (1 - release), -0.32 * release, -0.42 * release);
+        this.rightElbow.rotation.x = -0.82 * release - 0.65 * (1 - release);
+      }
       return;
     }
 
-    // === WAND / MAGE STAFF ARCANE BOLT CAST ANIMATION ===
-    if ((view.mainHandVisual === 'wand' || view.mainHandVisual === 'staff') && pat === 'basic_combo') {
+    // === 2H MAGE STAFF TWO-HANDED ARCANE CHANNEL & THRUST CAST ===
+    if (view.mainHandVisual === 'staff' && pat === 'basic_combo') {
+      this.pelvis.rotation.y = -0.26 * coil + 0.3 * ext;
+      this.spine.rotation.y = -0.46 * coil + 0.54 * ext;
+      this.spine.rotation.x += -0.12 * coil + 0.2 * ext;
+      this.headPivot.rotation.y = 0.34 * coil - 0.4 * ext;
+      // Right hand draws staff crystal back-right while charging, then thrusts forward with both hands
+      this.rightShoulder.rotation.set(-1.18 * coil - 1.38 * ext - 0.32, 0, 0.08 * coil + 0.22 * ext);
+      this.rightElbow.rotation.x = -1.15 * coil - 0.28 * ext - 0.22;
+      this.rightHandSocket.rotation.set(-0.68 * coil + 0.28 * ext, 0, 0.48 * coil + 0.24 * ext);
+      this.solveTwoBoneArmIK('left', this.mageStaffLeftGrip);
+      if (t >= 0.3 && t <= 0.58) {
+        const a = Math.sin(((t - 0.3) / 0.28) * Math.PI);
+        this.slashTrailMat.color.set('#7dd3fc');
+        this.slashTrailMat.opacity = a * 0.48;
+        this.slashTrailMesh.scale.set(0.86, 0.86, 0.86);
+      }
+      return;
+    }
+
+    // === 1H WAND ARCANE BOLT CAST ANIMATION (Right Wand + Left Focus) ===
+    if (view.mainHandVisual === 'wand' && pat === 'basic_combo') {
       this.pelvis.rotation.y = -0.22 * coil + 0.28 * ext;
       this.spine.rotation.y = -0.38 * coil + 0.5 * ext;
       this.spine.rotation.x += -0.08 * coil + 0.16 * ext;
@@ -1904,7 +1997,74 @@ export class WandererRig {
       return;
     }
 
-    // === WEIGHTY 3-HIT MELEE WEAPON COMBO (1H Sword / Mace / Dagger / 2H Quarterstaff / 2H Greathammer) ===
+    // === DEDICATED TWO-HANDED 3-HIT MELEE COMBO (2H Greathammer / 2H Monk Quarterstaff) ===
+    const twoHandGrip = this.getTwoHandedLeftGrip(view.mainHandVisual);
+    if (twoHandGrip) {
+      const wHit = view.comboIndex;
+      const isHammer = view.mainHandVisual === 'greathammer';
+      if (wHit === 0) {
+        // Hit 1: Heavy Two-Handed Diagonal Cleave (Both Hands High Right -> Sweeping Low Left!)
+        this.pelvis.rotation.y = -0.4 * coil + 0.44 * ext;
+        this.spine.rotation.y = -0.78 * coil + 0.84 * ext;
+        this.spine.rotation.x += -0.14 * coil + 0.34 * ext;
+        this.headPivot.rotation.y = 0.48 * coil - 0.58 * ext;
+
+        this.rightShoulder.rotation.set(-1.92 * coil - 0.72 * ext - 0.24, 0, -0.22 * coil + 0.56 * ext);
+        this.rightElbow.rotation.x = -0.92 * coil - 0.32 * ext - 0.12;
+        this.rightHandSocket.rotation.set(-0.55 * coil + 0.58 * ext, 0, 0.48 * coil + 0.54 * ext);
+        this.solveTwoBoneArmIK('left', twoHandGrip);
+
+        if (t >= 0.28 && t <= 0.64) {
+          const arcAlpha = Math.sin(((t - 0.28) / 0.36) * Math.PI);
+          this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : isHammer ? '#ffd080' : '#ffdf9e');
+          this.slashTrailMat.opacity = arcAlpha * 0.62;
+          this.slashTrailMesh.scale.set(isHammer ? 1.24 : 1.16, isHammer ? 1.24 : 1.16, 1);
+          this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.34, -0.28, (ext - 0.3) * 0.48);
+        }
+      } else if (wHit === 1) {
+        // Hit 2: Sweeping Two-Handed Reverse Backhand Riposte (Low Left Hip -> Wide High Right!)
+        this.pelvis.rotation.y = 0.42 * coil - 0.42 * ext;
+        this.spine.rotation.y = 0.82 * coil - 0.78 * ext;
+        this.spine.rotation.x += 0.18 * coil + 0.16 * ext;
+        this.headPivot.rotation.y = -0.5 * coil + 0.54 * ext;
+
+        this.rightShoulder.rotation.set(-0.68 * coil - 1.42 * ext - 0.2, 0, 0.62 * coil - 0.34 * ext);
+        this.rightElbow.rotation.x = -0.78 * coil - 0.24 * ext - 0.14;
+        this.rightHandSocket.rotation.set(0.32 * coil + 0.42 * ext, 0, 0.84 * coil - 0.42 * ext);
+        this.solveTwoBoneArmIK('left', twoHandGrip);
+
+        if (t >= 0.28 && t <= 0.64) {
+          const arcAlpha = Math.sin(((t - 0.28) / 0.36) * Math.PI);
+          this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : isHammer ? '#ffd080' : '#ffdf9e');
+          this.slashTrailMat.opacity = arcAlpha * 0.62;
+          this.slashTrailMesh.scale.set(isHammer ? -1.24 : -1.16, isHammer ? 1.24 : 1.16, 1);
+          this.slashTrailMesh.rotation.set(-Math.PI / 2 - 0.14, 0.24, -(ext - 0.3) * 0.48);
+        }
+      } else {
+        // Hit 3: Earthshaker Two-Handed Overhead Executioner Slam (High Overhead -> Ground Smash!)
+        this.pelvis.rotation.x = 0.2 * ext;
+        this.pelvis.rotation.y = -0.1 * coil + 0.14 * ext;
+        this.spine.rotation.x += -0.32 * coil + 0.52 * ext;
+        this.spine.rotation.y = -0.14 * coil + 0.18 * ext;
+        this.headPivot.rotation.x += -0.2 * coil + 0.14 * ext;
+
+        this.rightShoulder.rotation.set(-2.68 * coil - 0.56 * ext - 0.16, 0, 0.14 * coil + 0.22 * ext);
+        this.rightElbow.rotation.x = -0.72 * coil - 0.18 * ext - 0.14;
+        this.rightHandSocket.rotation.set(-0.56 * coil + 0.72 * ext, 0, 0.24 * coil + 0.18 * ext);
+        this.solveTwoBoneArmIK('left', twoHandGrip);
+
+        if (t >= 0.28 && t <= 0.64) {
+          const arcAlpha = Math.sin(((t - 0.28) / 0.36) * Math.PI);
+          this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffcb6b');
+          this.slashTrailMat.opacity = arcAlpha * 0.68;
+          this.slashTrailMesh.scale.set(isHammer ? 1.28 : 1.18, isHammer ? 1.28 : 1.18, 1);
+          this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.68, -0.1, (ext - 0.25) * 0.38);
+        }
+      }
+      return;
+    }
+
+    // === WEIGHTY 3-HIT 1H MELEE WEAPON COMBO (1H Sword / Mace / Dagger) ===
     // NOTE: rightShoulder is at -X, so -Z = outward right, +Z = inward left across chest;
     // spine.y -Y = wind up right shoulder back, +Y = drive right shoulder forward across left.
     const wHit = view.comboIndex;
@@ -2003,5 +2163,71 @@ export class WandererRig {
         this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.65, -0.12, (ext - 0.25) * 0.35);
       }
     }
+  }
+
+  private getTwoHandedLeftGrip(
+    visual: InterpolatedPlayerView['mainHandVisual']
+  ): THREE.Object3D | null {
+    if (visual === 'greathammer') return this.greathammerLeftGrip;
+    if (visual === 'quarterstaff') return this.quarterstaffLeftGrip;
+    if (visual === 'staff') return this.mageStaffLeftGrip;
+    return null;
+  }
+
+  /**
+   * Exact analytical 2-bone arm IK in spine-local space: locks the off-hand palm directly
+   * onto the weapon's secondary grip anchor (or bowstring nock) across idle, run, and all swings.
+   */
+  private solveTwoBoneArmIK(side: 'left' | 'right', targetObj: THREE.Object3D): void {
+    const shoulder = side === 'left' ? this.leftShoulder : this.rightShoulder;
+    const elbow = side === 'left' ? this.leftElbow : this.rightElbow;
+
+    this.root.updateMatrixWorld(true);
+    targetObj.getWorldPosition(this.tmpWorldPos);
+    this.ikInvSpine.copy(this.spine.matrixWorld).invert();
+    this.ikTargetSpine.copy(this.tmpWorldPos).applyMatrix4(this.ikInvSpine);
+
+    const L1 = 0.255;
+    const L2 = 0.258;
+    this.ikVec.subVectors(this.ikTargetSpine, shoulder.position);
+    const rawDist = this.ikVec.length();
+    if (rawDist < 1e-4) return;
+
+    const d = clamp(rawDist, 0.08, L1 + L2 - 0.01);
+    const cosBend = clamp((d * d - L1 * L1 - L2 * L2) / (2 * L1 * L2), -0.95, 0.995);
+    const bend = Math.acos(cosBend);
+    elbow.rotation.set(-bend, 0, 0);
+
+    const hy = -L1 - L2 * Math.cos(bend);
+    const hz = L2 * Math.sin(bend);
+    const hLen = Math.hypot(hy, hz);
+    const cosAlpha = -hy / hLen;
+    const sinAlpha = hz / hLen;
+
+    this.ikDir.copy(this.ikVec).divideScalar(rawDist);
+    // Natural anatomical elbow pole: outward, slightly down & back
+    this.ikPole.set(side === 'left' ? 0.84 : -0.84, -0.34, -0.44).normalize();
+    const dot = this.ikPole.dot(this.ikDir);
+    this.ikEPerp.copy(this.ikPole).addScaledVector(this.ikDir, -dot);
+    if (this.ikEPerp.lengthSq() < 1e-5) {
+      this.ikEPerp.set(0, -1, 0).addScaledVector(this.ikDir, this.ikDir.y);
+    }
+    this.ikEPerp.normalize();
+
+    this.ikColY
+      .copy(this.ikDir)
+      .multiplyScalar(-cosAlpha)
+      .addScaledVector(this.ikEPerp, -sinAlpha)
+      .normalize();
+    this.ikColZ
+      .copy(this.ikDir)
+      .multiplyScalar(sinAlpha)
+      .addScaledVector(this.ikEPerp, -cosAlpha)
+      .normalize();
+    this.ikColX.crossVectors(this.ikColY, this.ikColZ).normalize();
+
+    this.ikMat4.makeBasis(this.ikColX, this.ikColY, this.ikColZ);
+    this.ikQuat.setFromRotationMatrix(this.ikMat4);
+    shoulder.rotation.setFromQuaternion(this.ikQuat);
   }
 }

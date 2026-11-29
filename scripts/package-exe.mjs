@@ -155,7 +155,7 @@ fs.writeFileSync(
     {
       name: 'bezdari-rpg',
       productName: 'Bezdari RPG',
-      version: '0.0.1',
+      version: '0.0.2',
       main: 'desktop/electron-main.cjs',
     },
     null,
