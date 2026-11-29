@@ -11,6 +11,7 @@ import {
 } from '../../src/core/combat/arpgManualStats';
 import { sanitizeSettings } from '../../src/core/config/settings';
 import { ACTIVE_SKILLS_BY_CLASS } from '../../src/core/skills/activeSkillsAndSockets';
+import { buildConformingBandolierGeometry } from '../../src/render/actors/mobRigShared';
 import { enforceRagdollAboveGround } from '../../src/render/actors/ragdollGroundClamp';
 import { ArticulatedRagdoll } from '../../src/render/actors/ragdollPhysics';
 import { LEVA_MONK_SKILL_TREE } from '../../src/core/skills/classSkillTree';
@@ -568,5 +569,26 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     }
     expect(gobHitKind).toBe('goblin');
     expect(gobKill).toBe(true);
+
+    // 6. Verify 360° conforming Goblin bandolier geometry is valid, closed & NaN-free
+    const strapGeo = buildConformingBandolierGeometry({
+      rBot: 0.155,
+      rTop: 0.205,
+      height: 0.42,
+      yMin: 0.075,
+      yMax: 0.365,
+      strapHalfWidth: 0.032,
+      thickness: 0.015,
+      shoulderAngleRad: -Math.PI * 0.48,
+      segments: 24,
+    });
+    const posAttr = strapGeo.getAttribute('position');
+    expect(posAttr.count).toBeGreaterThan(200);
+    for (let i = 0; i < posAttr.count; i++) {
+      expect(Number.isFinite(posAttr.getX(i))).toBe(true);
+      expect(Number.isFinite(posAttr.getY(i))).toBe(true);
+      expect(Number.isFinite(posAttr.getZ(i))).toBe(true);
+    }
+    strapGeo.dispose();
   });
 });

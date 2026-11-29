@@ -62,18 +62,24 @@ app.whenReady().then(async () => {
     report.telemetry.archer_ragdoll = await js('window.__BEZDARI_STUDIO__.setModel("skeleton_archer", "ragdoll")');
     await shot('studio_04_skeleton_archer_ragdoll');
 
-    // 3. Goblin: T-Pose & Death Ragdoll
+    // 3. Goblin: 6-Angle T-Pose, Attack Animation & Death Ragdoll
     report.telemetry.goblin_tpose = await js('window.__BEZDARI_STUDIO__.setModel("goblin", "tpose")');
     await shot('studio_05_goblin_tpose');
+
+    report.telemetry.goblin_attack = await js('window.__BEZDARI_STUDIO__.setModel("goblin", "attack1")');
+    await shot('studio_05b_goblin_attack');
 
     report.telemetry.goblin_ragdoll = await js('window.__BEZDARI_STUDIO__.setModel("goblin", "ragdoll")');
     await shot('studio_06_goblin_ragdoll');
 
-    // 4. Hero (Wanderer with Sword + Leva Jr): T-Pose, Sword Attack & Death Ragdoll
-    report.telemetry.hero_tpose = await js('window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true)');
+    // 4. Hero (Wanderer with Sword): T-Pose, Bloody Weapon & Armor Close-Up, Death Ragdoll
+    report.telemetry.hero_tpose = await js('window.__BEZDARI_STUDIO__.setModel("wanderer", "tpose", true, false)');
     await shot('studio_07_hero_tpose');
 
-    report.telemetry.hero_ragdoll = await js('window.__BEZDARI_STUDIO__.setModel("wanderer", "ragdoll", true)');
+    report.telemetry.hero_bloody = await js('window.__BEZDARI_STUDIO__.setModel("wanderer", "idle", true, true)');
+    await shot('studio_09_hero_bloody');
+
+    report.telemetry.hero_ragdoll = await js('window.__BEZDARI_STUDIO__.setModel("wanderer", "ragdoll", true, true)');
     await shot('studio_08_hero_ragdoll');
 
     fs.writeFileSync(path.join(outDir, 'studio-report.json'), JSON.stringify(report, null, 2), 'utf8');

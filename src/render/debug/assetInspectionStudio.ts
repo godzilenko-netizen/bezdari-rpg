@@ -24,7 +24,8 @@ export interface StudioApi {
   setModel: (
     asset: StudioAssetId,
     pose: StudioPoseId,
-    withGear?: boolean
+    withGear?: boolean,
+    bloody?: boolean
   ) => { asset: StudioAssetId; pose: StudioPoseId; minExtremityY: number };
   setTextures: () => { mode: 'textures'; count: number };
 }
@@ -207,17 +208,19 @@ export function mountAssetInspectionStudio(
   const archerRig = new SkeletonArcherRig('studio_archer', mats, true);
   scene.add(heroRig.root, goblinRig.root, archerRig.root);
 
-  // 4 Simultaneous Studio Cameras (2x2 Split Turntable)
+  // 6 Simultaneous Studio Cameras (3x2 Split Turntable: Front, Left, Right, Back, Close-Up, 3/4 Hero)
   const camFront = new THREE.PerspectiveCamera(32, 1, 0.1, 40);
-  const camSide = new THREE.PerspectiveCamera(32, 1, 0.1, 40);
+  const camLeft = new THREE.PerspectiveCamera(32, 1, 0.1, 40);
+  const camRight = new THREE.PerspectiveCamera(32, 1, 0.1, 40);
   const camBack = new THREE.PerspectiveCamera(32, 1, 0.1, 40);
+  const camClose = new THREE.PerspectiveCamera(28, 1, 0.1, 40);
   const camIso = new THREE.PerspectiveCamera(34, 1, 0.1, 40);
 
-  // Studio UI Overlay (Top bar + 4 Quadrant Labels + Texture Sheet Container)
+  // Studio UI Overlay (Top bar + 6 View Labels + Texture Sheet Container)
   uiContainer.style.pointerEvents = 'none';
   uiContainer.innerHTML = `
     <div id="studio-topbar" style="position:fixed;top:0;left:0;right:0;height:42px;background:rgba(15,23,42,0.92);color:#f1f5f9;display:flex;align-items:center;gap:8px;padding:0 14px;font-family:system-ui,sans-serif;font-size:12px;z-index:20;pointer-events:auto;">
-      <strong style="color:#fbbf24;margin-right:6px;">LOOKDEV STUDIO</strong>
+      <strong style="color:#fbbf24;margin-right:6px;">LOOKDEV STUDIO (6-ANGLE)</strong>
       <button data-st-asset="skeleton_archer" class="st-btn">Скелет-Лучник</button>
       <button data-st-asset="goblin" class="st-btn">Гоблин</button>
       <button data-st-asset="wanderer" class="st-btn">Герой (Меч)</button>
@@ -231,15 +234,19 @@ export function mountAssetInspectionStudio(
       <button data-st-pose="knockdown" class="st-btn">Knockdown</button>
       <button data-st-pose="ragdoll" class="st-btn">Death Ragdoll</button>
       <span style="opacity:0.4;">|</span>
+      <button id="st-btn-bloody" class="st-btn" style="background:#7f1d1d;border-color:#dc2626;">Кровь на герое</button>
       <button id="st-btn-textures" class="st-btn" style="background:#0f766e;border-color:#14b8a6;">Текстуры (1:1)</button>
       <span id="studio-telemetry" style="margin-left:auto;font-family:monospace;color:#93c5fd;"></span>
     </div>
-    <div id="studio-quad-labels" style="position:fixed;inset:42px 0 0 0;pointer-events:none;z-index:10;font-family:monospace;font-weight:700;font-size:12px;color:#0f172a;">
-      <div style="position:absolute;top:8px;left:12px;background:rgba(255,255,255,0.82);padding:3px 8px;border-radius:3px;">FRONT (СПЕРЕДИ)</div>
-      <div style="position:absolute;top:8px;left:calc(50% + 12px);background:rgba(255,255,255,0.82);padding:3px 8px;border-radius:3px;">SIDE PROFILE (СБОКУ • Y=0 FLOOR CHECK)</div>
-      <div style="position:absolute;top:calc(50% + 8px);left:12px;background:rgba(255,255,255,0.82);padding:3px 8px;border-radius:3px;">BACK (СЗАДИ)</div>
-      <div style="position:absolute;top:calc(50% + 8px);left:calc(50% + 12px);background:rgba(255,255,255,0.82);padding:3px 8px;border-radius:3px;">3/4 HERO VIEW</div>
-      <div style="position:absolute;top:0;bottom:0;left:50%;width:1px;background:rgba(15,23,42,0.28);"></div>
+    <div id="studio-quad-labels" style="position:fixed;inset:42px 0 0 0;pointer-events:none;z-index:10;font-family:monospace;font-weight:700;font-size:11px;color:#0f172a;">
+      <div style="position:absolute;top:8px;left:10px;background:rgba(255,255,255,0.85);padding:2px 7px;border-radius:3px;">1. FRONT (СПЕРЕДИ)</div>
+      <div style="position:absolute;top:8px;left:calc(33.33% + 10px);background:rgba(255,255,255,0.85);padding:2px 7px;border-radius:3px;">2. LEFT PROFILE (СЛЕВА • Y=0)</div>
+      <div style="position:absolute;top:8px;left:calc(66.66% + 10px);background:rgba(255,255,255,0.85);padding:2px 7px;border-radius:3px;">3. RIGHT PROFILE (СПРАВА • Y=0)</div>
+      <div style="position:absolute;top:calc(50% + 8px);left:10px;background:rgba(255,255,255,0.85);padding:2px 7px;border-radius:3px;">4. BACK (СЗАДИ)</div>
+      <div style="position:absolute;top:calc(50% + 8px);left:calc(33.33% + 10px);background:rgba(255,255,255,0.85);padding:2px 7px;border-radius:3px;">5. CLOSE-UP (КРУПНЫЙ ПЛАН ДЕТАЛЕЙ)</div>
+      <div style="position:absolute;top:calc(50% + 8px);left:calc(66.66% + 10px);background:rgba(255,255,255,0.85);padding:2px 7px;border-radius:3px;">6. 3/4 HERO VIEW</div>
+      <div style="position:absolute;top:0;bottom:0;left:33.33%;width:1px;background:rgba(15,23,42,0.28);"></div>
+      <div style="position:absolute;top:0;bottom:0;left:66.66%;width:1px;background:rgba(15,23,42,0.28);"></div>
       <div style="position:absolute;left:0;right:0;top:50%;height:1px;background:rgba(15,23,42,0.28);"></div>
     </div>
     <div id="studio-textures-sheet" style="display:none;position:fixed;inset:42px 0 0 0;background:#e2e8f0;padding:18px;overflow:auto;z-index:15;pointer-events:auto;font-family:system-ui,sans-serif;"></div>
@@ -256,6 +263,7 @@ export function mountAssetInspectionStudio(
   let curAsset: StudioAssetId = 'skeleton_archer';
   let curPose: StudioPoseId = 'tpose';
   let curWithGear = true;
+  let curBloody = false;
   let mode: 'model' | 'textures' = 'model';
 
   const renderQuadScene = () => {
@@ -265,28 +273,50 @@ export function mountAssetInspectionStudio(
     renderer.domElement.style.marginTop = '42px';
     renderer.domElement.style.height = `${h}px`;
 
-    const hw = Math.floor(w / 2);
-    const hh = Math.floor(h / 2);
-    const aspect = Math.max(0.5, hw / Math.max(1, hh));
+    const cw = Math.floor(w / 3);
+    const ch = Math.floor(h / 2);
+    const aspect = Math.max(0.5, cw / Math.max(1, ch));
 
     const isRagdoll = curPose === 'ragdoll' || curPose === 'knockdown';
     const targetY = isRagdoll ? 0.25 : curAsset === 'goblin' ? 0.65 : 0.92;
-    const dist = isRagdoll ? 3.4 : curAsset === 'goblin' ? 2.8 : 3.35;
+    const torsoY = isRagdoll ? 0.25 : curAsset === 'goblin' ? 0.88 : 1.18;
+    const dist = isRagdoll ? 3.2 : curAsset === 'goblin' ? 2.55 : 3.15;
+    const closeDist = isRagdoll ? 2.1 : curAsset === 'goblin' ? 1.45 : 1.85;
 
-    const views: Array<{ cam: THREE.PerspectiveCamera; pos: [number, number, number]; vx: number; vy: number }> = [
-      { cam: camFront, pos: [0, targetY + 0.12, dist], vx: 0, vy: hh },
-      { cam: camSide, pos: [dist, targetY + 0.08, 0], vx: hw, vy: hh },
-      { cam: camBack, pos: [0, targetY + 0.12, -dist], vx: 0, vy: 0 },
-      { cam: camIso, pos: [dist * 0.72, targetY + dist * 0.56, dist * 0.72], vx: hw, vy: 0 },
+    const views: Array<{
+      cam: THREE.PerspectiveCamera;
+      pos: [number, number, number];
+      lookY: number;
+      vx: number;
+      vy: number;
+    }> = [
+      { cam: camFront, pos: [0, targetY + 0.1, dist], lookY: targetY, vx: 0, vy: ch },
+      { cam: camLeft, pos: [-dist, targetY + 0.06, 0], lookY: targetY, vx: cw, vy: ch },
+      { cam: camRight, pos: [dist, targetY + 0.06, 0], lookY: targetY, vx: cw * 2, vy: ch },
+      { cam: camBack, pos: [0, targetY + 0.1, -dist], lookY: targetY, vx: 0, vy: 0 },
+      {
+        cam: camClose,
+        pos: [closeDist * 0.55, torsoY + 0.15, closeDist * 0.85],
+        lookY: torsoY,
+        vx: cw,
+        vy: 0,
+      },
+      {
+        cam: camIso,
+        pos: [dist * 0.72, targetY + dist * 0.54, dist * 0.72],
+        lookY: targetY,
+        vx: cw * 2,
+        vy: 0,
+      },
     ];
 
     for (const v of views) {
       v.cam.aspect = aspect;
       v.cam.position.set(v.pos[0], v.pos[1], v.pos[2]);
-      v.cam.lookAt(0, targetY, 0);
+      v.cam.lookAt(0, v.lookY, 0);
       v.cam.updateProjectionMatrix();
-      renderer.setViewport(v.vx, v.vy, hw, hh);
-      renderer.setScissor(v.vx, v.vy, hw, hh);
+      renderer.setViewport(v.vx, v.vy, cw, ch);
+      renderer.setScissor(v.vx, v.vy, cw, ch);
       renderer.render(scene, v.cam);
     }
   };
@@ -294,12 +324,14 @@ export function mountAssetInspectionStudio(
   const applyModelPose = (
     asset: StudioAssetId,
     pose: StudioPoseId,
-    withGear = asset === 'wanderer'
+    withGear = asset === 'wanderer',
+    bloody = curBloody
   ) => {
     mode = 'model';
     curAsset = asset;
     curPose = pose;
     curWithGear = withGear;
+    curBloody = bloody;
     texSheetEl.style.display = 'none';
     quadLabelsEl.style.display = 'block';
 
@@ -310,12 +342,16 @@ export function mountAssetInspectionStudio(
     let minY = 0;
 
     if (asset === 'wanderer' || asset === 'leva_junior') {
+      heroRig.clearBloodStains();
+      if (bloody) {
+        heroRig.addBloodSplatter(true);
+        heroRig.addBloodSplatter(true);
+      }
       if (pose === 'tpose') {
         heroRig.setTPose(asset, withGear);
       } else {
         const view = makeStudioPlayerView(asset, pose, withGear);
         if (pose === 'ragdoll') {
-          // Reset & step 96 frames so ragdoll settles cleanly on the studio floor!
           heroRig.setTPose(asset, withGear);
           for (let i = 0; i < 96; i++) {
             heroRig.update(view, 1 / 60, 1);
@@ -427,6 +463,10 @@ export function mountAssetInspectionStudio(
       const p = btn.dataset['stPose'] as StudioPoseId;
       applyModelPose(curAsset, p, curWithGear);
     });
+  });
+  uiContainer.querySelector('#st-btn-bloody')?.addEventListener('click', () => {
+    curBloody = !curBloody;
+    applyModelPose(curAsset, curPose, curWithGear, curBloody);
   });
   uiContainer.querySelector('#st-btn-textures')?.addEventListener('click', () => {
     showTextureSheet();

@@ -115,6 +115,18 @@ export class WandererRig {
   private readonly ragdollArms: RagdollClampArm[] = [];
   private readonly tmpWorldPos = new THREE.Vector3();
 
+  // Simulative Weapon & Armor Blood Splatters (drip downward, dry & fade over time!)
+  private readonly weaponBloodMat: THREE.MeshStandardMaterial;
+  private readonly bodyBloodMat: THREE.MeshStandardMaterial;
+  private readonly weaponBloodDecals: Array<{ mesh: THREE.Mesh; baseY: number; dripDist: number }> = [];
+  private readonly bodyBloodDecals: Array<{ mesh: THREE.Mesh; baseY: number; dripDist: number }> = [];
+  private weaponBlood = 0;
+  private bodyBlood = 0;
+  private weaponDripSlide = 0;
+  private bodyDripSlide = 0;
+  private bloodDripCooldown = 0.5;
+  private wasDeadPrevFrame = false;
+
   private readonly footHudGroup = new THREE.Group();
   private readonly dodgeArcMats: [THREE.MeshBasicMaterial, THREE.MeshBasicMaterial];
   private readonly staminaArcMesh: THREE.Mesh;
@@ -149,6 +161,22 @@ export class WandererRig {
       ctx.fillRect(0, 0, 64, 64);
     }
     const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+
+    // Glossy wet crimson materials for simulative weapon & armor blood splatters (no Z-fighting!)
+    this.weaponBloodMat = new THREE.MeshStandardMaterial({
+      color: '#7d0812',
+      emissive: '#2e0306',
+      emissiveIntensity: 0.45,
+      roughness: 0.14,
+      metalness: 0.18,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.bodyBloodMat = this.weaponBloodMat.clone();
     this.contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(1.18, 1.18),
       new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
@@ -530,6 +558,178 @@ export class WandererRig {
         elbowMarker: elbowRMarker,
       }
     );
+
+    this.buildBloodSplatterDecals();
+  }
+
+  private buildBloodSplatterDecals(): void {
+    const makeBlobGeo = (rx: number, ry: number, seed: number): THREE.ShapeGeometry => {
+      const shape = new THREE.Shape();
+      const segs = 12;
+      for (let i = 0; i <= segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const n = 1 + Math.sin(a * 3 + seed) * 0.22 + Math.cos(a * 5 - seed * 1.3) * 0.12;
+        const x = Math.cos(a) * rx * n;
+        const y = Math.sin(a) * ry * n;
+        if (i === 0) shape.moveTo(x, y);
+        else shape.lineTo(x, y);
+      }
+      return new THREE.ShapeGeometry(shape);
+    };
+
+    const addWeaponStain = (
+      parent: THREE.Object3D,
+      rx: number,
+      ry: number,
+      x: number,
+      y: number,
+      z: number,
+      rotY: number,
+      dripDist: number,
+      seed: number
+    ) => {
+      const m = new THREE.Mesh(makeBlobGeo(rx, ry, seed), this.weaponBloodMat);
+      m.position.set(x, y, z);
+      m.rotation.y = rotY;
+      m.visible = false;
+      parent.add(m);
+      this.weaponBloodDecals.push({ mesh: m, baseY: y, dripDist });
+    };
+
+    const addBodyStain = (
+      parent: THREE.Object3D,
+      rx: number,
+      ry: number,
+      x: number,
+      y: number,
+      z: number,
+      rotY: number,
+      dripDist: number,
+      seed: number
+    ) => {
+      const m = new THREE.Mesh(makeBlobGeo(rx, ry, seed), this.bodyBloodMat);
+      m.position.set(x, y, z);
+      m.rotation.y = rotY;
+      m.visible = false;
+      parent.add(m);
+      this.bodyBloodDecals.push({ mesh: m, baseY: y, dripDist });
+    };
+
+    // 1. Wooden Sword blade stains (front & back faces of blade inside holder)
+    const swordHolder = this.woodenSwordGroup.children[0];
+    if (swordHolder) {
+      addWeaponStain(swordHolder, 0.036, 0.14, 0.004, 0.82, 0.017, 0, 0.14, 1.1);
+      addWeaponStain(swordHolder, 0.032, 0.11, -0.008, 0.56, 0.017, 0, 0.12, 2.3);
+      addWeaponStain(swordHolder, 0.036, 0.14, 0.004, 0.82, -0.017, Math.PI, 0.14, 1.7);
+      addWeaponStain(swordHolder, 0.03, 0.1, 0.008, 0.52, -0.017, Math.PI, 0.12, 3.1);
+    }
+
+    // 2. Monk Quarterstaff striking-end blood streaks
+    const staffHolder = this.quarterstaffGroup.children[0];
+    if (staffHolder) {
+      addWeaponStain(staffHolder, 0.026, 0.15, 0, 0.96, 0.029, 0, 0.14, 4.2);
+      addWeaponStain(staffHolder, 0.026, 0.14, 0, 0.92, -0.029, Math.PI, 0.14, 5.1);
+    }
+
+    // 3. Bare Fist / Gauntlet knuckle splatters (visible during unarmed combat!)
+    addWeaponStain(this.rightElbow, 0.038, 0.042, 0, -0.255, 0.058, 0, 0.025, 6.1);
+    addWeaponStain(this.leftElbow, 0.036, 0.04, 0, -0.255, 0.058, 0, 0.025, 6.9);
+
+    // 4. Chest Armor splatters (flush on front quilted breastplate)
+    addBodyStain(this.chestArmorGroup, 0.072, 0.095, -0.05, 0.3, 0.218, -0.18, 0.068, 7.4);
+    addBodyStain(this.chestArmorGroup, 0.052, 0.075, 0.08, 0.22, 0.214, 0.22, 0.058, 8.2);
+    addBodyStain(this.chestArmorGroup, 0.04, 0.055, -0.01, 0.14, 0.205, 0, 0.045, 9.1);
+
+    // 5. Bare Torso splatters (Wanderer unarmored & Лёва младший!)
+    addBodyStain(this.bareTorsoGroup, 0.068, 0.088, -0.045, 0.31, 0.202, -0.16, 0.065, 10.3);
+    addBodyStain(this.bareTorsoGroup, 0.048, 0.068, 0.075, 0.21, 0.192, 0.2, 0.052, 11.4);
+    addBodyStain(this.bareTorsoGroup, 0.038, 0.052, -0.01, 0.12, 0.175, 0, 0.042, 12.1);
+
+    // 6. Oak Buckler front shield face splatters
+    const shieldStain = new THREE.Mesh(makeBlobGeo(0.088, 0.11, 13.7), this.bodyBloodMat);
+    shieldStain.position.set(0.04, -0.024, 0.03);
+    shieldStain.rotation.x = Math.PI * 0.5;
+    shieldStain.visible = false;
+    this.oakBucklerGroup.add(shieldStain);
+    this.bodyBloodDecals.push({ mesh: shieldStain, baseY: -0.024, dripDist: 0.0 });
+  }
+
+  public addBloodSplatter(isKill: boolean): void {
+    this.weaponBlood = clamp(this.weaponBlood + (isKill ? 0.62 : 0.3), 0, 1);
+    this.bodyBlood = clamp(this.bodyBlood + (isKill ? 0.48 : 0.2), 0, 1);
+    this.weaponDripSlide *= 0.35;
+    this.bodyDripSlide *= 0.35;
+    this.syncBloodDecalVisuals();
+  }
+
+  public clearBloodStains(): void {
+    this.weaponBlood = 0;
+    this.bodyBlood = 0;
+    this.weaponDripSlide = 0;
+    this.bodyDripSlide = 0;
+    this.syncBloodDecalVisuals();
+  }
+
+  public getBloodStainLevels(): { weaponBlood: number; bodyBlood: number } {
+    return { weaponBlood: this.weaponBlood, bodyBlood: this.bodyBlood };
+  }
+
+  private syncBloodDecalVisuals(): void {
+    const showW = this.weaponBlood > 0.015;
+    this.weaponBloodMat.opacity = showW ? Math.min(0.94, this.weaponBlood * 1.12) : 0;
+    this.weaponBloodMat.roughness = 0.14 + (1 - this.weaponBlood) * 0.68;
+    for (const d of this.weaponBloodDecals) {
+      d.mesh.visible = showW;
+      if (showW) {
+        d.mesh.position.y = d.baseY - this.weaponDripSlide * d.dripDist;
+        d.mesh.scale.set(
+          0.75 + this.weaponBlood * 0.3,
+          0.85 + this.weaponBlood * 0.25 + this.weaponDripSlide * 0.38,
+          1
+        );
+      }
+    }
+
+    const showB = this.bodyBlood > 0.015;
+    this.bodyBloodMat.opacity = showB ? Math.min(0.9, this.bodyBlood * 1.05) : 0;
+    this.bodyBloodMat.roughness = 0.16 + (1 - this.bodyBlood) * 0.66;
+    for (const d of this.bodyBloodDecals) {
+      d.mesh.visible = showB;
+      if (showB) {
+        d.mesh.position.y = d.baseY - this.bodyDripSlide * d.dripDist;
+        d.mesh.scale.set(
+          0.75 + this.bodyBlood * 0.3,
+          0.85 + this.bodyBlood * 0.25 + this.bodyDripSlide * 0.35,
+          1
+        );
+      }
+    }
+  }
+
+  private tickBloodDripping(
+    dt: number,
+    onBloodDrip?: (x: number, y: number, z: number) => void
+  ): void {
+    if (this.weaponBlood <= 0 && this.bodyBlood <= 0) return;
+
+    // Gradually drip downward, dry, and fade away over ~22-26 seconds
+    this.weaponBlood = Math.max(0, this.weaponBlood - dt / 22.0);
+    this.bodyBlood = Math.max(0, this.bodyBlood - dt / 26.0);
+    if (this.weaponBlood > 0) this.weaponDripSlide = Math.min(1, this.weaponDripSlide + dt * 0.075);
+    if (this.bodyBlood > 0) this.bodyDripSlide = Math.min(1, this.bodyDripSlide + dt * 0.065);
+    this.syncBloodDecalVisuals();
+
+    // Physical blood droplets dripping off the hero's bloody weapon/armor onto the stones!
+    if (onBloodDrip && (this.weaponBlood > 0.22 || this.bodyBlood > 0.28)) {
+      this.bloodDripCooldown -= dt;
+      if (this.bloodDripCooldown <= 0) {
+        this.bloodDripCooldown = 0.42 + Math.random() * 0.55;
+        const dripFromWeapon = this.weaponBlood >= this.bodyBlood;
+        const src = dripFromWeapon ? this.rightHandSocket : this.spine;
+        src.getWorldPosition(this.tmpWorldPos);
+        onBloodDrip(this.tmpWorldPos.x, this.tmpWorldPos.y, this.tmpWorldPos.z);
+      }
+    }
   }
 
   private buildLevaJuniorHair(mats: PixelMaterialSet): void {
@@ -1019,8 +1219,18 @@ export class WandererRig {
       : 0;
   }
 
-  public update(view: InterpolatedPlayerView, dt: number, torchMultiplier: number): void {
+  public update(
+    view: InterpolatedPlayerView,
+    dt: number,
+    torchMultiplier: number,
+    onBloodDrip?: (x: number, y: number, z: number) => void
+  ): void {
     this.idleClock += dt;
+    if (this.wasDeadPrevFrame && !view.isDead) {
+      this.clearBloodStains();
+    }
+    this.wasDeadPrevFrame = view.isDead;
+    this.tickBloodDripping(dt, onBloodDrip);
     this.syncAnthropometryAndPaperdoll(view);
 
     this.root.position.set(view.position.x, 0, view.position.z);

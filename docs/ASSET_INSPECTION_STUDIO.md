@@ -23,7 +23,7 @@
    - В верхней панели доступны переключение моделей (`Скелет-Лучник`, `Гоблин`, `Герой (Меч)`, `Лёва младший`), поз (`T-Pose`, `Idle`, `Run`, `Attack 1`, `Attack 2`, `Knockdown`, `Death Ragdoll`) и режим **«Текстуры (1:1)»**.
 2. **Автоматический прогон скриншотов (CLI):**
    - Выполнить `npm run inspect:assets` (запускает [scripts/inspect-assets.mjs](file:///c:/Users/ipala/Desktop/%D0%B8%D0%B3%D1%80%D0%B0%20%D0%B4%D0%BB%D1%8F%20%D1%81%D0%B5%D1%80%D0%B2%D0%B5%D1%80%D0%B0/scripts/inspect-assets.mjs)).
-   - Скрипт сохраняет серию контрастных 4-ракурсных снимков (`Front`, `Side Profile Y=0`, `Back`, `3/4 Hero`) и атлас текстур 1:1 в папку `scratch_studio_captures/` (игнорируется Git) и выводит JSON-телеметрию `minExtremityY` для каждой позы и рэгдолла.
+   - Скрипт сохраняет серию контрастных **6-ракурсных снимков (сетка 3×2)** — `Front`, `Left Profile Y=0`, `Right Profile Y=0`, `Back`, `Close-Up Torso/Head` и `3/4 Hero` — а также атлас текстур 1:1 в папку `scratch_studio_captures/` и выводит JSON-телеметрию `minExtremityY`.
 
 ---
 

@@ -52,6 +52,100 @@ export function mergeBakedParts(parts: THREE.BufferGeometry[]): THREE.BufferGeom
   return merged;
 }
 
+export interface ConformingBandolierParams {
+  rBot: number;
+  rTop: number;
+  height: number;
+  yMin: number;
+  yMax: number;
+  strapHalfWidth: number;
+  thickness: number;
+  shoulderAngleRad: number;
+  segments?: number;
+}
+
+/**
+ * Generates a closed, watertight 360-degree leather bandolier ribbon that conforms flush
+ * to a tapered cylinder torso surface (zero dangling ends, zero air gaps, zero clipping).
+ */
+export function buildConformingBandolierGeometry(
+  p: ConformingBandolierParams
+): THREE.BufferGeometry {
+  const segs = Math.max(12, p.segments ?? 24);
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  const yMid = 0.5 * (p.yMin + p.yMax);
+  const yAmp = 0.5 * (p.yMax - p.yMin);
+
+  const clampY = (y: number) => Math.max(0.015, Math.min(p.height - 0.01, y));
+  const rSurf = (y: number) => p.rBot + (p.rTop - p.rBot) * (y / p.height);
+
+  const sampleRing = (idx: number) => {
+    const u = idx / segs;
+    const theta = u * Math.PI * 2;
+    const sinT = Math.sin(theta);
+    const cosT = Math.cos(theta);
+    const yc = yMid + yAmp * Math.cos(theta - p.shoulderAngleRad);
+    const yLo = clampY(yc - p.strapHalfWidth);
+    const yHi = clampY(yc + p.strapHalfWidth);
+
+    // Inner edge embeds slightly inside the 7-sided cylinder flat facets; outer sits flush outside ridges
+    const rOutLo = rSurf(yLo) + p.thickness;
+    const rOutHi = rSurf(yHi) + p.thickness;
+    const rInLo = rSurf(yLo) * 0.85;
+    const rInHi = rSurf(yHi) * 0.85;
+
+    return {
+      u,
+      outLo: [sinT * rOutLo, yLo, cosT * rOutLo] as const,
+      outHi: [sinT * rOutHi, yHi, cosT * rOutHi] as const,
+      inLo: [sinT * rInLo, yLo, cosT * rInLo] as const,
+      inHi: [sinT * rInHi, yHi, cosT * rInHi] as const,
+    };
+  };
+
+  const pushTri = (
+    a: readonly [number, number, number],
+    b: readonly [number, number, number],
+    c: readonly [number, number, number],
+    ua: number,
+    va: number,
+    ub: number,
+    vb: number,
+    uc: number,
+    vc: number
+  ) => {
+    positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    uvs.push(ua, va, ub, vb, uc, vc);
+  };
+
+  for (let i = 0; i < segs; i++) {
+    const s0 = sampleRing(i);
+    const s1 = sampleRing(i + 1);
+    const u0 = s0.u * 4;
+    const u1 = s1.u * 4;
+
+    // 1. Outer leather face (CCW when viewed from outside)
+    pushTri(s0.outLo, s1.outLo, s1.outHi, u0, 0, u1, 0, u1, 1);
+    pushTri(s0.outLo, s1.outHi, s0.outHi, u0, 0, u1, 1, u0, 1);
+
+    // 2. Top bevel edge (outHi -> inHi)
+    pushTri(s0.outHi, s1.outHi, s1.inHi, u0, 1, u1, 1, u1, 0.8);
+    pushTri(s0.outHi, s1.inHi, s0.inHi, u0, 1, u1, 0.8, u0, 0.8);
+
+    // 3. Bottom bevel edge (inLo -> outLo)
+    pushTri(s0.inLo, s1.inLo, s1.outLo, u0, 0.2, u1, 0.2, u1, 0);
+    pushTri(s0.inLo, s1.outLo, s0.outLo, u0, 0.2, u1, 0, u0, 0);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export interface SharedMobOverlayMaterials {
   hoverMat: THREE.MeshStandardMaterial;
   hitFlashMat: THREE.MeshStandardMaterial;

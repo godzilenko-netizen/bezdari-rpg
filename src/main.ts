@@ -573,9 +573,7 @@ class BezdariGameApplication {
               hit.isCrit,
               hit.isKill
             );
-            if (hit.isKill) {
-              this.renderer.environment.spawnBloodPool(hit.worldX, hit.worldZ, hit.impactAngle);
-            }
+            this.renderer.addHeroBloodSplatter(hit.isKill);
           } else if (hit.targetKind === 'skeleton_archer') {
             this.renderer.environment.spawnBoneShatter(
               hit.worldX,

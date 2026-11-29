@@ -722,9 +722,8 @@ export class SanctuaryEnvironment {
     });
 
     const poolGroup = new THREE.Group();
-    const ox = worldX + Math.sin(impactAngle) * 0.34;
-    const oz = worldZ + Math.cos(impactAngle) * 0.34;
-    poolGroup.position.set(ox, yOffset, oz);
+    // Spawn directly underneath the landed corpse's actual world torso coordinates!
+    poolGroup.position.set(worldX, yOffset, worldZ);
     poolGroup.rotation.y = impactAngle + (Math.random() - 0.5) * 0.9;
     poolGroup.scale.set(0.08, 1, 0.08);
 
@@ -752,10 +751,35 @@ export class SanctuaryEnvironment {
       mainMat,
       coreMat,
       age: 0,
-      delaySec: 0.22,
+      delaySec: 0.05,
       targetScaleX: 0.92 + Math.random() * 0.36,
       targetScaleZ: 0.95 + Math.random() * 0.42,
       lifeSec: 20.0,
+    });
+  }
+
+  /**
+   * Single glistening blood droplet dripping off the Hero's bloody weapon or armor onto the flagstones!
+   */
+  public spawnBloodDrip(worldX: number, worldY: number, worldZ: number): void {
+    const mesh = new THREE.Mesh(this.bloodDropGeo, this.bloodMatBright);
+    mesh.scale.set(0.42, 0.72, 0.42);
+    mesh.position.set(
+      worldX + (Math.random() - 0.5) * 0.14,
+      Math.max(0.25, worldY),
+      worldZ + (Math.random() - 0.5) * 0.14
+    );
+    this.group.add(mesh);
+    this.pushParticle({
+      mesh,
+      vx: (Math.random() - 0.5) * 0.25,
+      vy: -0.2,
+      vz: (Math.random() - 0.5) * 0.25,
+      bounce: 0.05,
+      sharedMat: true,
+      gravity: 11.5,
+      age: 0,
+      maxAge: 0.75,
     });
   }
 

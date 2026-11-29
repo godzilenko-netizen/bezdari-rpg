@@ -14,6 +14,7 @@ import { WandererRig } from '../actors/wandererRig';
 interface EnemyRigLike {
   readonly root: THREE.Group;
   update(enemy: EnemySimState, dt: number, isHovered: boolean, highlightEnabled: boolean): void;
+  consumeLandedCorpseBloodPoint?: () => { x: number; z: number } | null;
   dispose(): void;
 }
 import { SanctuaryEnvironment } from '../environment/sanctuaryScene';
@@ -404,7 +405,9 @@ export class WorldRenderer {
       onFootstepSound?.(playerView.stepCount, playerView.isBarefoot);
     }
 
-    this.heroRig.update(playerView, dt, torchMult);
+    this.heroRig.update(playerView, dt, torchMult, (x, y, z) => {
+      this.environment.spawnBloodDrip(x, y, z);
+    });
     this.syncAndAnimateEnemies(dt, hoveredEnemyId);
     this.syncProjectiles();
     this.environment.update(
@@ -456,6 +459,14 @@ export class WorldRenderer {
     this.composer.render();
   }
 
+  public addHeroBloodSplatter(isKill: boolean): void {
+    this.heroRig.addBloodSplatter(isKill);
+  }
+
+  public clearHeroBloodStains(): void {
+    this.heroRig.clearBloodStains();
+  }
+
   private syncAndAnimateEnemies(dt: number, hoveredEnemyId: string | null): void {
     const activeIds = new Set<string>();
     const hlEnabled = this.currentSettings.hud.enemyHoverHighlight;
@@ -472,6 +483,14 @@ export class WorldRenderer {
         this.scene.add(rig.root);
       }
       rig.update(enemy, dt, hoveredEnemyId === enemy.id, hlEnabled);
+
+      // Spawn Goblin blood pool directly underneath the landed corpse's actual torso position!
+      if (enemy.aiState === 'dead' && enemy.kind === 'goblin' && rig.consumeLandedCorpseBloodPoint) {
+        const pt = rig.consumeLandedCorpseBloodPoint();
+        if (pt) {
+          this.environment.spawnBloodPool(pt.x, pt.z, enemy.deathImpactAngle);
+        }
+      }
     }
 
     for (const [id, rig] of this.enemyRigs.entries()) {

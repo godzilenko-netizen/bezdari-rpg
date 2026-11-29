@@ -3,7 +3,12 @@ import { clamp } from '../../core/math/vec2';
 import { EnemySimState } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 import { computeMobHeadLookAt } from './headTracking';
-import { bakePart, getSharedMobOverlayMaterials, mergeBakedParts } from './mobRigShared';
+import {
+  bakePart,
+  buildConformingBandolierGeometry,
+  getSharedMobOverlayMaterials,
+  mergeBakedParts,
+} from './mobRigShared';
 import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
 import { ArticulatedRagdoll } from './ragdollPhysics';
 
@@ -75,14 +80,27 @@ function getSharedGoblinGeoms(): SharedGoblinGeoms {
     ]),
     torsoSkin: bakePart(new THREE.CylinderGeometry(0.205, 0.155, 0.42, 7), 0, 0.21, 0),
     torsoRags: bakePart(new THREE.CylinderGeometry(0.155, 0.195, 0.09, 7), 0, 0.41, 0.02),
-    // Clean external diagonal bandolier strap hugging OUTSIDE the tapered torso cylinder (zero clipping!)
-    torsoBandolier: mergeBakedParts([
-      bakePart(new THREE.BoxGeometry(0.062, 0.44, 0.024), 0, 0.215, 0.198, -0.115, 0, 0.46),
-      bakePart(new THREE.BoxGeometry(0.062, 0.44, 0.024), 0, 0.215, -0.198, 0.115, 0, -0.46),
-      bakePart(new THREE.BoxGeometry(0.075, 0.032, 0.36), -0.11, 0.415, 0, 0, 0, -0.12),
-      bakePart(new THREE.BoxGeometry(0.036, 0.068, 0.31), 0.17, 0.045, 0, 0, 0, 0.14),
-    ]),
-    torsoBuckle: bakePart(new THREE.BoxGeometry(0.076, 0.072, 0.032), -0.02, 0.23, 0.214, -0.115, 0, 0.46),
+    // True 360-degree closed surface-conforming leather bandolier wrapping flush around torso!
+    torsoBandolier: buildConformingBandolierGeometry({
+      rBot: 0.155,
+      rTop: 0.205,
+      height: 0.42,
+      yMin: 0.075,
+      yMax: 0.365,
+      strapHalfWidth: 0.032,
+      thickness: 0.015,
+      shoulderAngleRad: -Math.PI * 0.48,
+      segments: 24,
+    }),
+    torsoBuckle: bakePart(
+      new THREE.BoxGeometry(0.068, 0.064, 0.024),
+      0,
+      0.228,
+      0.196,
+      -0.115,
+      0,
+      0.42
+    ),
     headSkin: mergeBakedParts([
       bakePart(new THREE.DodecahedronGeometry(0.185, 0), 0, 0, 0, 0, 0, 0, 1.08, 0.94, 1.12),
       bakePart(new THREE.BoxGeometry(0.25, 0.055, 0.14), 0, 0.072, 0.12),
@@ -197,6 +215,7 @@ export class GoblinRig {
 
   private readonly ragdoll = new ArticulatedRagdoll();
   private settledPivotY = 0.2;
+  private bloodPoolEmitted = false;
   private readonly seedHash: number;
   private idleClock = 0;
   private headYaw = 0;
@@ -422,6 +441,25 @@ export class GoblinRig {
     return minY;
   }
 
+  /**
+   * Emits the exact world (x, z) of the fallen goblin's torso once the ragdoll actually lands
+   * on the flagstones, so the simulative blood pool expands directly underneath the corpse!
+   */
+  public consumeLandedCorpseBloodPoint(): { x: number; z: number } | null {
+    if (
+      !this.ragdoll.active ||
+      this.bloodPoolEmitted ||
+      this.ragdoll.bounces < 1 ||
+      (!this.ragdoll.isSettled && Math.hypot(this.ragdoll.vx, this.ragdoll.vz) > 0.55)
+    ) {
+      return null;
+    }
+    this.bloodPoolEmitted = true;
+    this.root.updateMatrixWorld(true);
+    this.pelvis.getWorldPosition(this.tmpWorldPos);
+    return { x: this.tmpWorldPos.x, z: this.tmpWorldPos.z };
+  }
+
   public setTPose(): void {
     this.ragdoll.reset();
     this.setVisualState('normal');
@@ -586,7 +624,10 @@ export class GoblinRig {
       return;
     }
 
-    if (this.ragdoll.active) this.ragdoll.reset();
+    if (this.ragdoll.active) {
+      this.ragdoll.reset();
+      this.bloodPoolEmitted = false;
+    }
     if (this.eyesDead) {
       this.eyesDead = false;
       const g = getSharedGoblinGeoms();
