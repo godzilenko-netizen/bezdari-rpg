@@ -839,4 +839,72 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     expect(sawArcaneBolt).toBe(true);
     expect(g2.aiState).toBe('dead');
   });
+
+  it('scales all 8 weapon classes and 3 off-hand types across 5 distinct tiers (T5 -> T1) with visual tier propagation', () => {
+    const world = new PolygonWorld(4042026, new DiagnosticLogger('WARN'));
+    const inv = world.inventory;
+    const tierIlvls = [1, 20, 36, 52, 70] as const;
+    const expectedTiers = [5, 4, 3, 2, 1] as const;
+
+    const mainPresets = [
+      'main_sword',
+      'main_mace',
+      'main_greathammer',
+      'main_dagger',
+      'main_staff',
+      'main_bow',
+      'main_wand',
+      'main_mage_staff',
+    ] as const;
+
+    for (const preset of mainPresets) {
+      const seenNames = new Set<string>();
+      let prevDmg = 0;
+      for (let i = 0; i < tierIlvls.length; i++) {
+        inv.clearBackpack();
+        const gen = inv.generateTestItem(preset, tierIlvls[i]!, 'normal', false);
+        expect(gen.ok).toBe(true);
+        const def = gen.item!.def;
+        expect(def.weaponTier).toBe(expectedTiers[i]);
+        expect(seenNames.has(def.name)).toBe(false);
+        seenNames.add(def.name);
+        expect(def.weapon!.baseDamage).toBeGreaterThan(prevDmg);
+        prevDmg = def.weapon!.baseDamage;
+      }
+      expect(seenNames.size).toBe(5);
+    }
+
+    const offPresets = ['off_shield', 'off_focus', 'off_quiver'] as const;
+    for (const preset of offPresets) {
+      const seenNames = new Set<string>();
+      let prevMetric = 0;
+      for (let i = 0; i < tierIlvls.length; i++) {
+        inv.clearBackpack();
+        const gen = inv.generateTestItem(preset, tierIlvls[i]!, 'normal', false, 'str_armor');
+        expect(gen.ok).toBe(true);
+        const def = gen.item!.def;
+        expect(def.offHandTier).toBe(expectedTiers[i]);
+        expect(seenNames.has(def.name)).toBe(false);
+        seenNames.add(def.name);
+        const metric =
+          preset === 'off_shield'
+            ? (def.defenseHeader?.baseBlockChancePct ?? 0)
+            : preset === 'off_focus'
+              ? (def.defenseHeader?.baseEnergyShield ?? 0)
+              : (def.affixes[0]?.label ? Number.parseInt(def.affixes[0].label.replace(/\D+/g, ''), 10) : 0);
+        expect(metric).toBeGreaterThan(prevMetric);
+        prevMetric = metric;
+      }
+      expect(seenNames.size).toBe(5);
+    }
+
+    // Equip T1 Sword + T1 Shield -> visual equipment reports mainHandTier === 1 and offHandTier === 1
+    inv.clearBackpack();
+    const t1Sword = inv.generateTestItem('main_sword', 75, 'normal', false).item!;
+    const t1Shield = inv.generateTestItem('off_shield', 75, 'normal', false, 'str_armor').item!;
+    expect(inv.equipFromBag(t1Sword.instanceId).ok).toBe(true);
+    expect(inv.equipFromBag(t1Shield.instanceId).ok).toBe(true);
+    expect(inv.getVisualEquipment().mainHandTier).toBe(1);
+    expect(inv.getVisualEquipment().offHandTier).toBe(1);
+  });
 });

@@ -21,6 +21,7 @@ import {
   ItemRarity,
   OffHandVisualKind,
   STARTER_CHEST_LOOT_IDS,
+  WeaponTier,
   WeaponVisualKind,
   accumulateEquipmentBonuses,
 } from '../items/itemDefinitions';
@@ -68,7 +69,9 @@ export interface CharacterVisualEquipment {
   hasBeltLantern: boolean;
   hasShield: boolean;
   offHandVisual: OffHandVisualKind;
+  offHandTier: WeaponTier;
   mainHandVisual: WeaponVisualKind;
+  mainHandTier: WeaponTier;
 }
 
 /**
@@ -1175,9 +1178,11 @@ export class InventorySystem {
     const mainHandVisual: WeaponVisualKind = mainWeapon
       ? (mainWeapon.def.visualWeaponKind ?? 'sword')
       : 'none';
+    const mainHandTier: WeaponTier = mainWeapon?.def.weaponTier ?? 5;
     const offHandVisual: OffHandVisualKind = offHand
       ? (offHand.def.offHandKind ?? 'shield')
       : 'none';
+    const offHandTier: WeaponTier = offHand?.def.offHandTier ?? 5;
     return {
       hasHelm: helmVisual !== 'none',
       hasChest: chestVisual !== 'none',
@@ -1191,7 +1196,9 @@ export class InventorySystem {
       hasBeltLantern: false,
       hasShield: offHandVisual === 'shield',
       offHandVisual,
+      offHandTier,
       mainHandVisual,
+      mainHandTier,
     };
   }
 }

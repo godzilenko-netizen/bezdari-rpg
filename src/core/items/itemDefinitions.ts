@@ -3,6 +3,17 @@ import {
   WeaponBaseTemplate,
   createZeroBonuses,
 } from '../combat/arpgManualStats';
+import type { WeaponTier } from './weaponBaseCatalog';
+
+export {
+  OFFHAND_BASE_CATALOG,
+  WEAPON_BASE_CATALOG,
+  resolveOffHandBaseForIlvl,
+  resolveWeaponBaseForIlvl,
+  type OffHandBaseCatalogEntry,
+  type WeaponBaseCatalogEntry,
+  type WeaponTier,
+} from './weaponBaseCatalog';
 
 /**
  * 10 Canonical Combat Equipment Slots from Manual Section 6
@@ -637,7 +648,9 @@ export interface ItemDefinition {
   audioMaterial: ItemAudioMaterial;
   iconGlyph: string;
   visualWeaponKind?: Exclude<WeaponVisualKind, 'none'>;
+  weaponTier?: WeaponTier;
   offHandKind?: Exclude<OffHandVisualKind, 'none'>;
+  offHandTier?: WeaponTier;
   isTwoHanded?: boolean;
   allowsQuiverOffHand?: boolean;
   visualArmorId?: ArmorVisualId;
@@ -666,6 +679,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     audioMaterial: 'wood',
     iconGlyph: '🗡',
     visualWeaponKind: 'sword',
+    weaponTier: 5,
     reqStr: 6,
     reqDex: 8,
     weapon: {
@@ -712,6 +726,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     audioMaterial: 'wood',
     iconGlyph: '🥢',
     visualWeaponKind: 'quarterstaff',
+    weaponTier: 5,
     isTwoHanded: true,
     reqDex: 12,
     reqInt: 10,
@@ -771,6 +786,7 @@ export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
     audioMaterial: 'wood',
     iconGlyph: '🛡',
     offHandKind: 'shield',
+    offHandTier: 5,
     reqStr: 6,
     defenseHeader: {
       baseBlockChancePct: 24,

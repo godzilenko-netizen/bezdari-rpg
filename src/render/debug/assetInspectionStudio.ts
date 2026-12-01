@@ -90,7 +90,9 @@ function makeStudioPlayerView(
     hasBeltLantern: false,
     hasShield: withGear && activeArmor === 't4_str',
     offHandVisual: withGear && activeArmor === 't4_str' ? 'shield' : 'none',
+    offHandTier: activeArmor === 't4_str' ? 4 : 5,
     mainHandVisual: withGear && activeArmor === 't4_str' ? 'sword' : 'none',
+    mainHandTier: activeArmor === 't4_str' ? 4 : 5,
   };
 }
 
@@ -146,6 +148,10 @@ function makeStudioEnemy(kind: 'goblin' | 'skeleton_archer', pose: StudioPoseId)
     hasTargetFocus: true,
     lookTargetX: 0,
     lookTargetZ: 5,
+    navRepathTimer: 0,
+    navTargetX: 0,
+    navTargetZ: 5,
+    hasNavWaypoint: false,
   };
 }
 

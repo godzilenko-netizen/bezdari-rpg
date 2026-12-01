@@ -11,10 +11,12 @@ import {
   ArmorVisualId,
   ItemAudioMaterial,
   OffHandVisualKind,
+  WeaponTier,
   WeaponVisualKind,
 } from '../items/itemDefinitions';
 import { DiagnosticLogger } from '../logging/logger';
 import { SeededRandom } from '../math/random';
+import { ArenaNavMesh } from '../navigation/navMeshSystem';
 import {
   Vec2,
   clamp,
@@ -263,6 +265,10 @@ export interface EnemySimState {
   hasTargetFocus: boolean;
   lookTargetX: number;
   lookTargetZ: number;
+  navRepathTimer: number;
+  navTargetX: number;
+  navTargetZ: number;
+  hasNavWaypoint: boolean;
 }
 
 export interface PlayerHitTakenFeedback {
@@ -435,7 +441,9 @@ export interface InterpolatedPlayerView {
   hasBeltLantern: boolean;
   hasShield: boolean;
   offHandVisual: OffHandVisualKind;
+  offHandTier: WeaponTier;
   mainHandVisual: WeaponVisualKind;
+  mainHandTier: WeaponTier;
 }
 
 export interface FlaskHudSlotState {
@@ -492,6 +500,8 @@ export class PolygonWorld {
   private lastFidgetWasScratch = false;
   private hitstopTimer = 0;
   private pendingStationApproach: InteractiveStationKind | null = null;
+  private readonly navMesh = new ArenaNavMesh();
+  private readonly navWaypointScratch: Vec2 = { x: 0, z: 0 };
 
   // Live Flask runtime state for slots [1] (flaskLife) and [2] (flaskMana)
   private lifeFlaskCharges = 4;
@@ -642,6 +652,56 @@ export class PolygonWorld {
 
   public getTickCount(): number {
     return this.tickCounter;
+  }
+
+  public async initNavigation(): Promise<boolean> {
+    const ok = await this.navMesh.buildFromArena(this.arenaRadius, this.colliders);
+    this.logger.info('Navigation', 'NAVMESH_BUILD', ok ? 'Recast NavMesh built' : 'Recast NavMesh failed', {
+      ok,
+      colliders: this.colliders.length,
+    });
+    return ok;
+  }
+
+  public isNavMeshReady(): boolean {
+    return this.navMesh.isReady();
+  }
+
+  public findNavPath(from: Vec2, to: Vec2): Vec2[] {
+    return this.navMesh.computePath(from.x, from.z, to.x, to.z);
+  }
+
+  private resolveChaseDirection(
+    e: EnemySimState,
+    targetX: number,
+    targetZ: number,
+    dt: number
+  ): { dirX: number; dirZ: number } {
+    if (this.navMesh.isReady()) {
+      e.navRepathTimer -= dt;
+      if (e.navRepathTimer <= 0 || !e.hasNavWaypoint) {
+        e.navRepathTimer = 0.15;
+        if (this.navMesh.computeNextWaypoint(e.x, e.z, targetX, targetZ, this.navWaypointScratch)) {
+          e.navTargetX = this.navWaypointScratch.x;
+          e.navTargetZ = this.navWaypointScratch.z;
+          e.hasNavWaypoint = true;
+        } else {
+          e.hasNavWaypoint = false;
+        }
+      }
+      if (e.hasNavWaypoint) {
+        const ndx = e.navTargetX - e.x;
+        const ndz = e.navTargetZ - e.z;
+        const nd = Math.hypot(ndx, ndz);
+        if (nd > 0.08) {
+          return { dirX: ndx / nd, dirZ: ndz / nd };
+        }
+      }
+    }
+    const dx = targetX - e.x;
+    const dz = targetZ - e.z;
+    const d = Math.hypot(dx, dz);
+    return d > 1e-4 ? { dirX: dx / d, dirZ: dz / d } : { dirX: 0, dirZ: 0 };
   }
 
   public setAppearance(next: CharacterAppearanceId): void {
@@ -1172,6 +1232,10 @@ export class PolygonWorld {
       hasTargetFocus: false,
       lookTargetX: this.player.position.x,
       lookTargetZ: this.player.position.z,
+      navRepathTimer: 0,
+      navTargetX: this.player.position.x,
+      navTargetZ: this.player.position.z,
+      hasNavWaypoint: false,
     };
     this.enemies.push(goblin);
     return goblin;
@@ -1232,6 +1296,10 @@ export class PolygonWorld {
       hasTargetFocus: false,
       lookTargetX: this.player.position.x,
       lookTargetZ: this.player.position.z,
+      navRepathTimer: 0,
+      navTargetX: this.player.position.x,
+      navTargetZ: this.player.position.z,
+      hasNavWaypoint: false,
     };
     this.enemies.push(archer);
     return archer;
@@ -1831,9 +1899,9 @@ export class PolygonWorld {
           e.gaitPhase -= Math.hypot(e.vx, e.vz) * 4.4 * dt;
         } else if (dist > e.attackRange * 0.88 && dist <= e.aggroRange) {
           e.aiState = 'chase';
-          e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 7.2, dt);
-          const dirX = dist > 1e-4 ? dx / dist : 0;
-          const dirZ = dist > 1e-4 ? dz / dist : 0;
+          const { dirX, dirZ } = this.resolveChaseDirection(e, p.position.x, p.position.z, dt);
+          const steerAngle = Math.atan2(dirX, dirZ);
+          e.facingAngle = dampAngle(e.facingAngle, steerAngle, 7.2, dt);
           e.vx = damp(e.vx, dirX * e.moveSpeed, 10, dt);
           e.vz = damp(e.vz, dirZ * e.moveSpeed, 10, dt);
           e.x += e.vx * dt;
@@ -1857,9 +1925,9 @@ export class PolygonWorld {
         e.vz = 0;
       } else if (dist <= e.aggroRange && dist > e.attackRange * 0.85) {
         e.aiState = 'chase';
-        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 7.0, dt);
-        const dirX = dist > 1e-4 ? dx / dist : 0;
-        const dirZ = dist > 1e-4 ? dz / dist : 0;
+        const { dirX, dirZ } = this.resolveChaseDirection(e, p.position.x, p.position.z, dt);
+        const steerAngle = Math.atan2(dirX, dirZ);
+        e.facingAngle = dampAngle(e.facingAngle, steerAngle, 7.0, dt);
         e.vx = damp(e.vx, dirX * e.moveSpeed, 11, dt);
         e.vz = damp(e.vz, dirZ * e.moveSpeed, 11, dt);
         e.x += e.vx * dt;
@@ -2814,7 +2882,9 @@ export class PolygonWorld {
       hasBeltLantern: vis.hasBeltLantern,
       hasShield: vis.hasShield,
       offHandVisual: vis.offHandVisual,
+      offHandTier: vis.offHandTier,
       mainHandVisual: vis.mainHandVisual,
+      mainHandTier: vis.mainHandTier,
     };
   }
 }

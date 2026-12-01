@@ -36,6 +36,11 @@ export interface PixelMaterialSet {
   agedBone: THREE.MeshStandardMaterial;
   skeletonCloak: THREE.MeshStandardMaterial;
   quiverLeather: THREE.MeshStandardMaterial;
+  // Tiered Weapon & Relic Materials (T3 Burnished Steel, T2 Obsidian + Gold, T1 Sacred Glow)
+  burnishedSteel: THREE.MeshStandardMaterial;
+  obsidianSteel: THREE.MeshStandardMaterial;
+  gildedGold: THREE.MeshStandardMaterial;
+  sacredRuneGlow: THREE.MeshStandardMaterial;
   // Tier 5 Muted Act 1 (Forest / Undead Village / Border Fort) Materials
   t5RustyIron: THREE.MeshStandardMaterial;
   t5WornBurlap: THREE.MeshStandardMaterial;
@@ -1307,6 +1312,48 @@ export function createValheimMaterialLibrary(seed = 1337): PixelMaterialSet {
         })
       );
     })(),
+
+    burnishedSteel: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#bcc7d6',
+        roughness: 0.32,
+        metalness: 0.78,
+        flatShading: false,
+      })
+    ),
+
+    obsidianSteel: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#3c4659',
+        emissive: '#121c33',
+        emissiveIntensity: 0.25,
+        roughness: 0.26,
+        metalness: 0.84,
+        flatShading: false,
+      })
+    ),
+
+    gildedGold: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#dfb252',
+        emissive: '#422c08',
+        emissiveIntensity: 0.2,
+        roughness: 0.24,
+        metalness: 0.88,
+        flatShading: false,
+      })
+    ),
+
+    sacredRuneGlow: trackMat(
+      new THREE.MeshStandardMaterial({
+        color: '#8cecff',
+        emissive: '#38bdf8',
+        emissiveIntensity: 1.5,
+        roughness: 0.18,
+        metalness: 0.25,
+        flatShading: false,
+      })
+    ),
     getInspectableTextures() {
       const entries: Array<[string, string, THREE.MeshStandardMaterial]> = [
         ['stoneFloor', 'Каменные плиты', this.stoneFloor],

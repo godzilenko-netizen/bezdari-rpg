@@ -95,6 +95,7 @@ class BezdariGameApplication {
     }
 
     this.renderer = new WorldRenderer(renderContainer, this.world, this.settings);
+    void this.world.initNavigation();
 
     this.ui = new GameUiController(
       uiContainer,
@@ -121,6 +122,7 @@ class BezdariGameApplication {
         onRegenerateSeed: (newSeed) => {
           this.clearAllInput();
           this.world = new PolygonWorld(newSeed, globalLogger);
+          void this.world.initNavigation();
           this.renderer.rebuildForWorld(this.world);
           this.ui.bindWorld(this.world);
         },

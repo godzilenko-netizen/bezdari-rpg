@@ -147,3 +147,17 @@
 - **Перевод сборки на `v0.0.2` («Арсенал, Двуручный Хват и Барельефы PoE 2»):**
   - Обновлены `package.json`, `scripts/package-exe.mjs`, `src/ui/versionCodexData.ts` (`CURRENT_GAME_VERSION = '0.0.2'`, обновлённый Кодекс и подробный релиз `0.0.2` в `CHANGELOG_HISTORY`), `docs/PROJECT_STATE.md`, `docs/GDD.md`, `docs/ROADMAP.md`.
 - **Верификация:** `npm.cmd run verify` (`21/21` PASS + `BezdariRPG.exe` `v0.0.2`), живой offscreen Electron QA (`twohand_01..06`: 2H Молот, 2H Шест, 2H Посох Мага, Лук, живой 2H-замах в мире и окно «Логи обновлений v0.0.2», `0` ошибок). Папка `обмен` пуста (`0` файлов).
+
+### 2026-11-29 — VS-053: `recast-navigation` NavMesh, 5 тиров оружия и второй руки (`T5 → T1`), устранение клиппинга 2H-удара и плавность анимаций
+- **Правило памяти в `AGENTS.md`:** добавлен явный запрет на создание `new THREE.Vector2/3/4`, `Matrix3/4`, `Quaternion`, `Euler`, `Color` в горячих циклах `update()`, `render()`, `step()`.
+- **Навигация `recast-navigation` (`src/core/navigation/navMeshSystem.ts`, `polygonWorld.ts`, `main.ts`, `index.html`):**
+  - Установлен `recast-navigation` (`0.44.0`), реализован чистый `ArenaNavMesh` без импортов `three`/DOM, строящий треугольную геометрию пола арены и экструдированных коллайдеров.
+  - Враги (`goblin`, `skeleton_archer`) при преследовании прокладывают путь по NavMesh (`resolveChaseDirection` с кэшем на `0.15с` и фоллбеком до инициализации). В `index.html` добавлен `'wasm-unsafe-eval'` в CSP для WebAssembly в Electron.
+  - Добавлен тест `tests/unit/navigation.test.ts` (построение NavMesh, обход центрального рунного камня, реальный обход препятствия Гоблином).
+- **5 тиров для всех 8 видов оружия и 3 типов второй руки (`weaponBaseCatalog.ts`, `itemDefinitions.ts`, `craftingAndGenerator.ts`, `inventorySystem.ts`, `valheimTextureFactory.ts`, `wandererRig.ts`):**
+  - Добавлены `WEAPON_BASE_CATALOG` (40 баз: 8 классов × 5 тиров `T5` iLvl 1+ → `T1` iLvl 65+) и `OFFHAND_BASE_CATALOG` (15 баз: Щит/Фокус/Колчан × 5 тиров) с уникальными названиями, описаниями, масштабированием базы и встроенных свойств.
+  - Добавлены материалы `burnishedSteel`, `obsidianSteel`, `gildedGold`, `sacredRuneGlow` и 3D-прогрессия тиров в `WandererRig` (`applyWeaponTierVisuals` / `applyOffHandTierVisuals`: от ржавого железа T5 до золочёной стали и светящихся рунных акцентов T1 + рост масштаба).
+- **Устранение заваливания руки в торс при 2H-ударе и плавность анимаций (`wandererRig.ts`, `goblinRig.ts`):**
+  - В `solveTwoBoneArmIK` добавлен цилиндр обхода торса (`chestR = 0.245`, `z >= 0.22`) и динамический вектор локтя (`crossFactor`), отводящий локоть наружу-вперёд при пересечении средней линии тела; все 3 удара 2H-комбо и каст Посоха Мага переведены на переднюю орбитальную дугу.
+  - В `WandererRig` внедрено непрерывное zero-allocation демпфирование всех суставов (`applySmoothedPose` до запуска IK), плавный `smoothedStride`, боковой перенос веса таза, а «замороженное плато» в атаке заменено на живой инерционный довод (`overswing` + амортизация коленей) и квинтик-возврат. В `GoblinRig` добавлено плавное демпфирование переходов между состояниями (`applyGoblinPoseDamp`).
+- **Верификация:** `npm.cmd run verify` (`23/23` PASS + `BezdariRPG.exe`), живой offscreen Electron QA (`vs053_01..07`: T5 vs T1 визуальная прогрессия, 3 фазы 2H-удара без клиппинга, `consoleErrors=0`). Папка `обмен` пуста (`0` файлов).

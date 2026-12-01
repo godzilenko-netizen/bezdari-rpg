@@ -12,9 +12,12 @@ import {
   ItemDefinition,
   ItemRarity,
   OffHandVisualKind,
+  WeaponTier,
   WeaponVisualKind,
   resolveArmorBaseTemplate,
   resolveFlaskBaseForIlvl,
+  resolveOffHandBaseForIlvl,
+  resolveWeaponBaseForIlvl,
 } from '../items/itemDefinitions';
 import { SeededRandom } from '../math/random';
 import { clamp } from '../math/vec2';
@@ -117,7 +120,9 @@ export interface CraftableItemMeta {
   armorTier?: 1 | 2 | 3 | 4 | 5;
   customFlavorText?: string;
   visualWeaponKind?: Exclude<WeaponVisualKind, 'none'>;
+  weaponTier?: WeaponTier;
   offHandKind?: Exclude<OffHandVisualKind, 'none'>;
+  offHandTier?: WeaponTier;
   isTwoHanded?: boolean;
   allowsQuiverOffHand?: boolean;
   weaponAttackMode?: WeaponAttackMode;
@@ -950,7 +955,9 @@ export interface GeneratorSlotPreset {
   typeLine: string;
   iconGlyph: string;
   visualWeaponKind?: Exclude<WeaponVisualKind, 'none'>;
+  weaponTier?: WeaponTier;
   offHandKind?: Exclude<OffHandVisualKind, 'none'>;
+  offHandTier?: WeaponTier;
   isTwoHanded?: boolean;
   allowsQuiverOffHand?: boolean;
   gridWidth: number;
@@ -1474,7 +1481,9 @@ export function buildDefinitionFromCraftMeta(
     audioMaterial: meta.audioMaterial,
     iconGlyph: meta.iconGlyph,
     visualWeaponKind: meta.visualWeaponKind,
+    weaponTier: meta.weaponTier,
     offHandKind: meta.offHandKind,
+    offHandTier: meta.offHandTier,
     isTwoHanded: meta.isTwoHanded,
     allowsQuiverOffHand: meta.allowsQuiverOffHand,
     visualArmorId: meta.visualArmorId,
@@ -1697,6 +1706,14 @@ export function generateProceduralItem(
   const armorBase = isVisualArmorSlot
     ? resolveArmorBaseTemplate(slot as ArmorVisualSlot, armorArchetype, ilvl)
     : null;
+  const weaponBase =
+    slot === 'mainHand'
+      ? resolveWeaponBaseForIlvl(preset.visualWeaponKind ?? 'sword', ilvl)
+      : null;
+  const offHandBase =
+    slot === 'offHand'
+      ? resolveOffHandBaseForIlvl(offHandKind ?? 'shield', ilvl)
+      : null;
 
   const meta: CraftableItemMeta = {
     presetId: preset.id,
@@ -1708,29 +1725,45 @@ export function generateProceduralItem(
         : undefined,
     visualArmorId: armorBase?.visualArmorId,
     armorTier: armorBase?.tier,
-    customFlavorText: armorBase?.flavorText,
+    customFlavorText:
+      armorBase?.flavorText ?? weaponBase?.flavorText ?? offHandBase?.flavorText,
     visualWeaponKind: preset.visualWeaponKind,
+    weaponTier: weaponBase?.tier,
     offHandKind,
-    isTwoHanded: preset.isTwoHanded,
-    allowsQuiverOffHand: preset.allowsQuiverOffHand,
+    offHandTier: offHandBase?.tier,
+    isTwoHanded: weaponBase ? weaponBase.isTwoHanded : preset.isTwoHanded,
+    allowsQuiverOffHand: weaponBase
+      ? weaponBase.allowsQuiverOffHand
+      : preset.allowsQuiverOffHand,
     baseTypeLine: armorBase
       ? armorBase.typeLine
-      : isArmorOrShield
-        ? `${preset.typeLine} (${archLabels[armorArchetype]})`
-        : preset.typeLine,
-    baseName: armorBase ? armorBase.baseName : preset.baseName,
+      : weaponBase
+        ? weaponBase.typeLine
+        : offHandBase
+          ? offHandKind === 'shield' || !offHandKind
+            ? `${offHandBase.typeLine} (${archLabels[armorArchetype]})`
+            : offHandBase.typeLine
+          : isArmorOrShield
+            ? `${preset.typeLine} (${archLabels[armorArchetype]})`
+            : preset.typeLine,
+    baseName:
+      armorBase?.baseName ?? weaponBase?.baseName ?? offHandBase?.baseName ?? preset.baseName,
     iconGlyph: armorBase ? armorBase.iconGlyph : preset.iconGlyph,
     gridWidth: preset.gridWidth,
     gridHeight: preset.gridHeight,
-    audioMaterial: armorBase ? armorBase.audioMaterial : preset.audioMaterial,
+    audioMaterial:
+      armorBase?.audioMaterial ??
+      weaponBase?.audioMaterial ??
+      offHandBase?.audioMaterial ??
+      preset.audioMaterial,
     itemLevel: ilvl,
     rolledAffixes: [],
   };
 
   // Explicit PoE Base Numbers & Attribute Requirements for Armor / Shield / Focus / Quiver!
-  if (slot === 'offHand' && offHandKind === 'focus') {
-    const focusEs = Math.round(24 + ilvl * 2.1);
-    const critSpellPct = 10 + Math.floor(ilvl / 12) * 3;
+  if (slot === 'offHand' && offHandKind === 'focus' && offHandBase) {
+    const focusEs = Math.round((24 + ilvl * 2.1) * offHandBase.defenseMult);
+    const critSpellPct = offHandBase.implicitValue;
     meta.baseEnergyShield = focusEs;
     meta.reqInt = reqVal;
     meta.implicitAffix = {
@@ -1741,9 +1774,9 @@ export function generateProceduralItem(
         b.incCritChancePct += critSpellPct;
       },
     };
-  } else if (slot === 'offHand' && offHandKind === 'quiver') {
-    const quiverDmg = Math.max(2, Math.round(2 + ilvl * 0.45));
-    const quiverAs = 6 + Math.floor(ilvl / 20) * 2;
+  } else if (slot === 'offHand' && offHandKind === 'quiver' && offHandBase) {
+    const quiverDmg = offHandBase.implicitValue;
+    const quiverAs = offHandBase.implicitSecondary ?? 6;
     meta.reqDex = reqVal;
     meta.implicitAffix = {
       modGroup: 'implicit_quiver_bow',
@@ -1755,7 +1788,8 @@ export function generateProceduralItem(
       },
     };
   } else if (isArmorOrShield) {
-    const slotFactor = slot === 'chest' ? 1.65 : slot === 'offHand' ? 1.15 : 1.0;
+    const shieldTierMult = slot === 'offHand' && offHandBase ? offHandBase.defenseMult : 1.0;
+    const slotFactor = slot === 'chest' ? 1.65 : slot === 'offHand' ? 1.15 * shieldTierMult : 1.0;
     const rawAr = Math.round((16 + ilvl * 2.2) * slotFactor);
     const rawEv = Math.round((20 + ilvl * 2.5) * slotFactor);
     const rawEs = Math.round((10 + ilvl * 1.25) * slotFactor);
@@ -1788,37 +1822,36 @@ export function generateProceduralItem(
     }
 
     if (slot === 'offHand') {
-      meta.baseBlockChancePct = 24;
+      meta.baseBlockChancePct = offHandBase?.baseBlockChancePct ?? 24;
     }
-  } else if (slot === 'mainHand') {
-    const wKind = preset.visualWeaponKind ?? 'sword';
+  } else if (slot === 'mainHand' && weaponBase) {
+    const wKind = weaponBase.kind;
+    const withinTierSteps = Math.max(0, ilvl - weaponBase.minIlvl);
+    meta.baseWeaponDamage = Math.round(
+      weaponBase.baseDamage + withinTierSteps * weaponBase.damagePerIlvl
+    );
+    meta.baseAttackSpeed = weaponBase.baseAttackSpeed;
+    meta.baseCritChancePct = weaponBase.baseCritChancePct;
+    meta.weaponRange = weaponBase.range;
+    meta.weaponArcDeg = weaponBase.cleaveArcDeg;
+    meta.weaponAttackMode = weaponBase.attackMode;
+
     if (wKind === 'quarterstaff') {
-      meta.baseWeaponDamage = Math.round(15 + (ilvl - 1) * 1.75);
-      meta.baseAttackSpeed = 1.42;
-      meta.baseCritChancePct = 7.5;
-      meta.weaponRange = 2.48;
-      meta.weaponArcDeg = 128;
-      meta.weaponAttackMode = 'melee';
       meta.reqDex = reqVal;
       meta.reqInt = Math.max(6, Math.round(reqVal * 0.8));
-      meta.baseBlockChancePct = 20;
+      const blk = weaponBase.implicitValue;
+      meta.baseBlockChancePct = blk;
       meta.implicitAffix = {
         modGroup: 'implicit_staff_block',
-        label: '+20% шанс блока боевым посохом (Встроенное)',
-        rangeLabel: '20%',
+        label: `+${blk}% шанс блока боевым посохом (Встроенное)`,
+        rangeLabel: `${blk}%`,
         apply: (b) => {
-          b.blockChancePct += 20;
+          b.blockChancePct += blk;
         },
       };
     } else if (wKind === 'mace') {
-      meta.baseWeaponDamage = Math.round(14 + (ilvl - 1) * 1.55);
-      meta.baseAttackSpeed = 1.25;
-      meta.baseCritChancePct = 5.5;
-      meta.weaponRange = 2.05;
-      meta.weaponArcDeg = 108;
-      meta.weaponAttackMode = 'melee';
       meta.reqStr = reqVal;
-      const impPhys = 10 + Math.floor(ilvl / 10) * 3;
+      const impPhys = weaponBase.implicitValue;
       meta.implicitAffix = {
         modGroup: 'implicit_mace_phys',
         label: `+${impPhys}% к физическому урону (Встроенное)`,
@@ -1828,14 +1861,8 @@ export function generateProceduralItem(
         },
       };
     } else if (wKind === 'greathammer') {
-      meta.baseWeaponDamage = Math.round(22 + (ilvl - 1) * 2.35);
-      meta.baseAttackSpeed = 1.02;
-      meta.baseCritChancePct = 5.5;
-      meta.weaponRange = 2.55;
-      meta.weaponArcDeg = 136;
-      meta.weaponAttackMode = 'melee';
       meta.reqStr = Math.round(reqVal * 1.15);
-      const impPhys = 18 + Math.floor(ilvl / 8) * 4;
+      const impPhys = weaponBase.implicitValue;
       meta.implicitAffix = {
         modGroup: 'implicit_hammer_phys',
         label: `+${impPhys}% к физическому урону (Встроенное)`,
@@ -1845,15 +1872,9 @@ export function generateProceduralItem(
         },
       };
     } else if (wKind === 'dagger') {
-      meta.baseWeaponDamage = Math.round(9 + (ilvl - 1) * 1.15);
-      meta.baseAttackSpeed = 1.72;
-      meta.baseCritChancePct = 10.5;
-      meta.weaponRange = 1.85;
-      meta.weaponArcDeg = 96;
-      meta.weaponAttackMode = 'melee';
       meta.reqDex = reqVal;
       meta.reqInt = Math.max(6, Math.round(reqVal * 0.65));
-      const impCrit = 25 + Math.floor(ilvl / 12) * 5;
+      const impCrit = weaponBase.implicitValue;
       meta.implicitAffix = {
         modGroup: 'implicit_dagger_crit',
         label: `+${impCrit}% к шансу критического удара (Встроенное)`,
@@ -1863,14 +1884,8 @@ export function generateProceduralItem(
         },
       };
     } else if (wKind === 'bow') {
-      meta.baseWeaponDamage = Math.round(13 + (ilvl - 1) * 1.55);
-      meta.baseAttackSpeed = 1.38;
-      meta.baseCritChancePct = 7.0;
-      meta.weaponRange = 12.5;
-      meta.weaponArcDeg = 35;
-      meta.weaponAttackMode = 'bow_arrow';
       meta.reqDex = reqVal;
-      const impAcc = 45 + Math.floor(ilvl * 2);
+      const impAcc = weaponBase.implicitValue;
       meta.implicitAffix = {
         modGroup: 'implicit_bow_acc',
         label: `+${impAcc} к Меткости стрельбы (Встроенное)`,
@@ -1880,14 +1895,8 @@ export function generateProceduralItem(
         },
       };
     } else if (wKind === 'wand') {
-      meta.baseWeaponDamage = Math.round(10 + (ilvl - 1) * 1.3);
-      meta.baseAttackSpeed = 1.52;
-      meta.baseCritChancePct = 8.5;
-      meta.weaponRange = 11.2;
-      meta.weaponArcDeg = 35;
-      meta.weaponAttackMode = 'arcane_bolt';
       meta.reqInt = reqVal;
-      const impLight = Math.max(3, Math.round(3 + ilvl * 0.5));
+      const impLight = weaponBase.implicitValue;
       meta.implicitAffix = {
         modGroup: 'implicit_wand_arcane',
         label: `+${impLight} к урону Молнией (Встроенное)`,
@@ -1897,15 +1906,9 @@ export function generateProceduralItem(
         },
       };
     } else if (wKind === 'staff') {
-      meta.baseWeaponDamage = Math.round(17 + (ilvl - 1) * 1.95);
-      meta.baseAttackSpeed = 1.24;
-      meta.baseCritChancePct = 8.0;
-      meta.weaponRange = 12.0;
-      meta.weaponArcDeg = 35;
-      meta.weaponAttackMode = 'arcane_bolt';
       meta.reqInt = Math.round(reqVal * 1.1);
-      const impEs = Math.round(16 + ilvl * 1.1);
-      const impEle = 14 + Math.floor(ilvl / 10) * 3;
+      const impEs = weaponBase.implicitValue;
+      const impEle = weaponBase.implicitSecondary ?? 14;
       meta.implicitAffix = {
         modGroup: 'implicit_mage_staff',
         label: `+${impEs} к Энерг. щиту и +${impEle}% к урону стихиями (Встроенное)`,
@@ -1918,15 +1921,9 @@ export function generateProceduralItem(
         },
       };
     } else {
-      meta.baseWeaponDamage = Math.round(11 + (ilvl - 1) * 1.35);
-      meta.baseAttackSpeed = 1.5;
-      meta.baseCritChancePct = 6.5;
-      meta.weaponRange = 2.18;
-      meta.weaponArcDeg = 112;
-      meta.weaponAttackMode = 'melee';
       meta.reqStr = Math.max(6, Math.round(reqVal * 0.7));
       meta.reqDex = reqVal;
-      const impAcc = 30 + Math.floor(ilvl * 1.5);
+      const impAcc = weaponBase.implicitValue;
       meta.implicitAffix = {
         modGroup: 'implicit_sword_acc',
         label: `+${impAcc} к Меткости (Встроенное)`,

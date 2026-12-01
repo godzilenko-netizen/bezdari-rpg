@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp } from '../../core/math/vec2';
+import { clamp, damp, dampAngle } from '../../core/math/vec2';
 import { EnemySimState } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 import { computeMobHeadLookAt } from './headTracking';
@@ -223,6 +223,20 @@ export class GoblinRig {
   private blinkCooldown: number;
   private blinkTimer = 0;
   private eyesDead = false;
+  private poseInit = false;
+  private readonly gp = {
+    pelvisY: 0.625,
+    pivotZ: 0,
+    spineX: 0.28,
+    spineY: 0,
+    armLX: -0.26,
+    armLZ: -0.34,
+    elbowLX: -0.62,
+    armRX: -0.34,
+    armRZ: 0.3,
+    elbowRX: -0.64,
+    elbowRZ: 0,
+  };
 
   constructor(enemyId: string, mats: PixelMaterialSet, castDynamicShadows = false) {
     let h = 17;
@@ -551,6 +565,7 @@ export class GoblinRig {
 
     // === DEATH ARTICULATED FREE-BODY RAGDOLL (SLEEPS ONCE SETTLED -> 0ms CPU!) ===
     if (enemy.aiState === 'dead') {
+      this.poseInit = false;
       const g = getSharedGoblinGeoms();
       if (!this.eyesDead) {
         this.eyesDead = true;
@@ -659,6 +674,7 @@ export class GoblinRig {
       this.headGroup.rotation.set(-0.48 * p, this.headYaw * 0.5, 0);
       this.armL.rotation.set(-0.75 * p, 0, -0.68 * p);
       this.armR.rotation.set(-0.85 * p, 0, 0.68 * p);
+      this.applyGoblinPoseDamp(dt, 24);
       this.clampFeetAnalytically();
       return;
     }
@@ -681,6 +697,7 @@ export class GoblinRig {
         this.elbowR.rotation.x = -0.64 - t * 0.58;
         this.armL.rotation.set(-0.2 + t * 0.55, 0, -0.34 - t * 0.35);
       }
+      this.applyGoblinPoseDamp(dt, 18);
       this.applyHeadLookAt(enemy, dt);
       this.clampFeetAnalytically();
       return;
@@ -704,6 +721,7 @@ export class GoblinRig {
         this.armL.rotation.set(0.35 - snap * 0.5, 0, -0.68 + snap * 0.2);
         this.bodyPivot.position.z = Math.sin(t * Math.PI) * 0.34;
       }
+      this.applyGoblinPoseDamp(dt, 28);
       this.applyHeadLookAt(enemy, dt);
       this.clampFeetAnalytically();
       return;
@@ -725,6 +743,7 @@ export class GoblinRig {
       this.elbowL.rotation.x = -0.78;
       this.armR.rotation.set(s * 0.55 - 0.52, 0, 0.34);
       this.elbowR.rotation.x = -0.82;
+      this.applyGoblinPoseDamp(dt, 14);
       this.applyHeadLookAt(enemy, dt);
       this.clampFeetAnalytically();
       return;
@@ -739,8 +758,47 @@ export class GoblinRig {
     this.earR.rotation.z = -twitch;
     this.armL.rotation.set(-0.26 - breath * 0.06, 0, -0.36);
     this.armR.rotation.set(-0.34 + breath * 0.1, 0, 0.32);
+    this.applyGoblinPoseDamp(dt, 12);
     this.applyHeadLookAt(enemy, dt);
     this.clampFeetAnalytically();
+  }
+
+  private applyGoblinPoseDamp(dt: number, lambda: number): void {
+    const gp = this.gp;
+    if (!this.poseInit || dt <= 0) {
+      gp.pelvisY = this.pelvis.position.y;
+      gp.pivotZ = this.bodyPivot.position.z;
+      gp.spineX = this.spine.rotation.x;
+      gp.spineY = this.spine.rotation.y;
+      gp.armLX = this.armL.rotation.x;
+      gp.armLZ = this.armL.rotation.z;
+      gp.elbowLX = this.elbowL.rotation.x;
+      gp.armRX = this.armR.rotation.x;
+      gp.armRZ = this.armR.rotation.z;
+      gp.elbowRX = this.elbowR.rotation.x;
+      gp.elbowRZ = this.elbowR.rotation.z;
+      this.poseInit = true;
+      return;
+    }
+    gp.pelvisY = damp(gp.pelvisY, this.pelvis.position.y, lambda, dt);
+    gp.pivotZ = damp(gp.pivotZ, this.bodyPivot.position.z, lambda, dt);
+    gp.spineX = dampAngle(gp.spineX, this.spine.rotation.x, lambda, dt);
+    gp.spineY = dampAngle(gp.spineY, this.spine.rotation.y, lambda, dt);
+    gp.armLX = dampAngle(gp.armLX, this.armL.rotation.x, lambda, dt);
+    gp.armLZ = dampAngle(gp.armLZ, this.armL.rotation.z, lambda, dt);
+    gp.elbowLX = dampAngle(gp.elbowLX, this.elbowL.rotation.x, lambda, dt);
+    gp.armRX = dampAngle(gp.armRX, this.armR.rotation.x, lambda, dt);
+    gp.armRZ = dampAngle(gp.armRZ, this.armR.rotation.z, lambda, dt);
+    gp.elbowRX = dampAngle(gp.elbowRX, this.elbowR.rotation.x, lambda, dt);
+    gp.elbowRZ = dampAngle(gp.elbowRZ, this.elbowR.rotation.z, lambda, dt);
+
+    this.pelvis.position.y = gp.pelvisY;
+    this.bodyPivot.position.z = gp.pivotZ;
+    this.spine.rotation.set(gp.spineX, gp.spineY, 0);
+    this.armL.rotation.set(gp.armLX, 0, gp.armLZ);
+    this.elbowL.rotation.x = gp.elbowLX;
+    this.armR.rotation.set(gp.armRX, 0, gp.armRZ);
+    this.elbowR.rotation.set(gp.elbowRX, 0, gp.elbowRZ);
   }
 
   public dispose(): void {
