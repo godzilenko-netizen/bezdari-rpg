@@ -22,6 +22,8 @@ export interface HeroArmorAnchors {
   rightElbow: THREE.Group;
   leftKnee: THREE.Group;
   rightKnee: THREE.Group;
+  leftAnkle: THREE.Group;
+  rightAnkle: THREE.Group;
 }
 
 export interface HeroArmorSlotSelection {
@@ -546,8 +548,10 @@ export class HeroArmorRigSet {
   private readonly chestLowerGroups = new Map<EquippedArmorVisualId, THREE.Group>();
   private readonly leftGloveGroups = new Map<EquippedArmorVisualId, THREE.Group>();
   private readonly rightGloveGroups = new Map<EquippedArmorVisualId, THREE.Group>();
-  private readonly leftBootGroups = new Map<EquippedArmorVisualId, THREE.Group>();
-  private readonly rightBootGroups = new Map<EquippedArmorVisualId, THREE.Group>();
+  private readonly leftBootShinGroups = new Map<EquippedArmorVisualId, THREE.Group>();
+  private readonly rightBootShinGroups = new Map<EquippedArmorVisualId, THREE.Group>();
+  private readonly leftBootFootGroups = new Map<EquippedArmorVisualId, THREE.Group>();
+  private readonly rightBootFootGroups = new Map<EquippedArmorVisualId, THREE.Group>();
 
   constructor(
     private readonly mats: PixelMaterialSet,
@@ -578,14 +582,20 @@ export class HeroArmorRigSet {
       this.rightGloveGroups.set(id, rightGlove);
 
       const leftBoot = this.buildBoot(id, 1);
-      leftBoot.visible = false;
-      anchors.leftKnee.add(leftBoot);
-      this.leftBootGroups.set(id, leftBoot);
+      leftBoot.shin.visible = false;
+      leftBoot.foot.visible = false;
+      anchors.leftKnee.add(leftBoot.shin);
+      anchors.leftAnkle.add(leftBoot.foot);
+      this.leftBootShinGroups.set(id, leftBoot.shin);
+      this.leftBootFootGroups.set(id, leftBoot.foot);
 
       const rightBoot = this.buildBoot(id, -1);
-      rightBoot.visible = false;
-      anchors.rightKnee.add(rightBoot);
-      this.rightBootGroups.set(id, rightBoot);
+      rightBoot.shin.visible = false;
+      rightBoot.foot.visible = false;
+      anchors.rightKnee.add(rightBoot.shin);
+      anchors.rightAnkle.add(rightBoot.foot);
+      this.rightBootShinGroups.set(id, rightBoot.shin);
+      this.rightBootFootGroups.set(id, rightBoot.foot);
     }
   }
 
@@ -596,8 +606,11 @@ export class HeroArmorRigSet {
       this.chestLowerGroups.get(id)!.visible = sel.chest === id;
       this.leftGloveGroups.get(id)!.visible = sel.gloves === id;
       this.rightGloveGroups.get(id)!.visible = sel.gloves === id;
-      this.leftBootGroups.get(id)!.visible = sel.boots === id;
-      this.rightBootGroups.get(id)!.visible = sel.boots === id;
+      const showBoot = sel.boots === id;
+      this.leftBootShinGroups.get(id)!.visible = showBoot;
+      this.rightBootShinGroups.get(id)!.visible = showBoot;
+      this.leftBootFootGroups.get(id)!.visible = showBoot;
+      this.rightBootFootGroups.get(id)!.visible = showBoot;
     }
   }
 
@@ -1464,12 +1477,18 @@ export class HeroArmorRigSet {
   }
 
   // =========================================================================
-  // 4. BOOTS (mounted on leftKnee / rightKnee; sole bottom MUST stay at y = -0.443)
+  // 4. BOOTS (shin on leftKnee/rightKnee, foot on leftAnkle/rightAnkle at y = -0.36;
+  //    sole bottom stays at y = -0.083 under ankle === -0.443 under knee!)
   // =========================================================================
 
-  private buildBoot(id: EquippedArmorVisualId, _side: 1 | -1): THREE.Group {
-    const g = new THREE.Group();
+  private buildBoot(
+    id: EquippedArmorVisualId,
+    _side: 1 | -1
+  ): { shin: THREE.Group; foot: THREE.Group } {
+    const shin = new THREE.Group();
+    const foot = new THREE.Group();
     const m = this.mats;
+    const ANKLE_OFFSET_Y = 0.36;
 
     switch (id) {
       case 't4_str': {
@@ -1482,8 +1501,9 @@ export class HeroArmorRigSet {
         );
         shinBoot.position.y = -0.18;
         const bootFoot = castMesh(createSculptedBootVampGeo(0.128, 0.096, 0.244), m.darkBootsLeather);
-        bootFoot.position.set(0, -0.395, 0.048);
-        g.add(kneeCop, shinBoot, bootFoot);
+        bootFoot.position.set(0, -0.395 + ANKLE_OFFSET_Y, 0.048);
+        shin.add(kneeCop, shinBoot);
+        foot.add(bootFoot);
         break;
       }
 
@@ -1492,14 +1512,15 @@ export class HeroArmorRigSet {
         shaft.position.y = -0.185;
         const topCuff = castMesh(new THREE.CylinderGeometry(0.092, 0.088, 0.06, 14), m.t5WornBurlap);
         topCuff.position.y = -0.04;
-        const foot = castMesh(createSculptedBootVampGeo(0.132, 0.096, 0.244), m.t5DarkLeather);
-        foot.position.set(0, -0.395, 0.046);
+        const bootFoot = castMesh(createSculptedBootVampGeo(0.132, 0.096, 0.244), m.t5DarkLeather);
+        bootFoot.position.set(0, -0.395 + ANKLE_OFFSET_Y, 0.046);
         const ironToe = castMesh(createSculptedBootVampGeo(0.134, 0.072, 0.105), m.t5RustyIron);
-        ironToe.position.set(0, -0.405, 0.122);
+        ironToe.position.set(0, -0.405 + ANKLE_OFFSET_Y, 0.122);
         const ankleStrap = castMesh(new THREE.TorusGeometry(0.078, 0.01, 6, 14), m.t5RustyIron);
         ankleStrap.rotation.x = Math.PI * 0.5;
         ankleStrap.position.y = -0.335;
-        g.add(shaft, topCuff, foot, ironToe, ankleStrap);
+        shin.add(shaft, topCuff, ankleStrap);
+        foot.add(bootFoot, ironToe);
         break;
       }
 
@@ -1517,14 +1538,15 @@ export class HeroArmorRigSet {
           rope.rotation.x = Math.PI * 0.5;
           rope.rotation.y = (i % 2 === 0 ? 1 : -1) * 0.14;
           rope.position.y = -0.075 - i * 0.068;
-          g.add(rope);
+          shin.add(rope);
         }
         const furAnkle = castMesh(new THREE.TorusGeometry(0.074, 0.016, 8, 14), m.t5FurTrim);
         furAnkle.rotation.x = Math.PI * 0.5;
         furAnkle.position.y = -0.332;
         const moccasin = castMesh(createSculptedBootVampGeo(0.118, 0.082, 0.236), m.t5PatchedHide);
-        moccasin.position.set(0, -0.402, 0.048);
-        g.add(shinBase, furAnkle, moccasin);
+        moccasin.position.set(0, -0.402 + ANKLE_OFFSET_Y, 0.048);
+        shin.add(shinBase, furAnkle);
+        foot.add(moccasin);
         break;
       }
 
@@ -1535,8 +1557,9 @@ export class HeroArmorRigSet {
         rolledGaiter.rotation.x = Math.PI * 0.5;
         rolledGaiter.position.y = -0.34;
         const slipper = castMesh(createSculptedBootVampGeo(0.114, 0.074, 0.23), m.t5DarkLeather);
-        slipper.position.set(0, -0.406, 0.045);
-        g.add(legWraps, rolledGaiter, slipper);
+        slipper.position.set(0, -0.406 + ANKLE_OFFSET_Y, 0.045);
+        shin.add(legWraps, rolledGaiter);
+        foot.add(slipper);
         break;
       }
 
@@ -1552,11 +1575,12 @@ export class HeroArmorRigSet {
           const strap = castMesh(new THREE.TorusGeometry(0.08, 0.009, 6, 14), m.t5HempRope);
           strap.rotation.x = Math.PI * 0.5;
           strap.position.y = sy;
-          g.add(strap);
+          shin.add(strap);
         }
-        const foot = castMesh(createSculptedBootVampGeo(0.124, 0.092, 0.24), m.t5DarkLeather);
-        foot.position.set(0, -0.397, 0.048);
-        g.add(shaft, shinGreave, foot);
+        const bootFoot = castMesh(createSculptedBootVampGeo(0.124, 0.092, 0.24), m.t5DarkLeather);
+        bootFoot.position.set(0, -0.397 + ANKLE_OFFSET_Y, 0.048);
+        shin.add(shaft, shinGreave);
+        foot.add(bootFoot);
         break;
       }
 
@@ -1567,15 +1591,16 @@ export class HeroArmorRigSet {
         kneeTie.rotation.x = Math.PI * 0.5;
         kneeTie.position.y = -0.05;
         const sandalSole = castMesh(createSculptedBootVampGeo(0.118, 0.036, 0.236), m.t5DarkLeather);
-        sandalSole.position.set(0, -0.425, 0.046);
+        sandalSole.position.set(0, -0.425 + ANKLE_OFFSET_Y, 0.046);
         const footInstep = castMesh(createSculptedBootVampGeo(0.104, 0.05, 0.195), m.t5LinenWrap);
-        footInstep.position.set(0, -0.392, 0.035);
+        footInstep.position.set(0, -0.392 + ANKLE_OFFSET_Y, 0.035);
         const toeStrap = castMesh(new THREE.BoxGeometry(0.11, 0.016, 0.03), m.t5DarkLeather);
-        toeStrap.position.set(0, -0.398, 0.11);
+        toeStrap.position.set(0, -0.398 + ANKLE_OFFSET_Y, 0.11);
         const ankleStrap = castMesh(new THREE.TorusGeometry(0.068, 0.008, 6, 14), m.t5HempRope);
         ankleStrap.rotation.x = Math.PI * 0.5;
         ankleStrap.position.y = -0.352;
-        g.add(puttees, kneeTie, sandalSole, footInstep, toeStrap, ankleStrap);
+        shin.add(puttees, kneeTie, ankleStrap);
+        foot.add(sandalSole, footInstep, toeStrap);
         break;
       }
 
@@ -1590,15 +1615,16 @@ export class HeroArmorRigSet {
           m.t5RustyIron
         );
         ironCollar.position.y = -0.315;
-        const foot = castMesh(createSculptedBootVampGeo(0.126, 0.09, 0.238), m.t5ChapelWool);
-        foot.position.set(0, -0.398, 0.046);
+        const bootFoot = castMesh(createSculptedBootVampGeo(0.126, 0.09, 0.238), m.t5ChapelWool);
+        bootFoot.position.set(0, -0.398 + ANKLE_OFFSET_Y, 0.046);
         const ironVamp = castMesh(createSculptedBootVampGeo(0.13, 0.058, 0.128), m.t5RustyIron);
-        ironVamp.position.set(0, -0.412, 0.102);
-        g.add(woolShaft, ironCollar, foot, ironVamp);
+        ironVamp.position.set(0, -0.412 + ANKLE_OFFSET_Y, 0.102);
+        shin.add(woolShaft, ironCollar);
+        foot.add(bootFoot, ironVamp);
         break;
       }
     }
 
-    return g;
+    return { shin, foot };
   }
 }

@@ -130,11 +130,11 @@ describe('ARPG Combat Manual Math, Level Progression & 6 Crafting Stones', () =>
     expect(inv.applyStoneToCraftSlot('sever').ok).toBe(true);
     expect(crafted.def.affixes.length).toBe(5);
 
-    // 8. Return to bag & delete via Disintegrator
+    // 8. Return to bag & delete via Disintegrator (bag also holds the 3 starter physical Skill/Support Gems)
     expect(inv.returnCraftSlotToBag().ok).toBe(true);
-    expect(inv.getBagPlacements()).toHaveLength(1);
+    expect(inv.getBagPlacements()).toHaveLength(4);
     expect(inv.deleteItemById(crafted.instanceId)).toBe(true);
-    expect(inv.getBagPlacements()).toHaveLength(0);
+    expect(inv.getBagPlacements()).toHaveLength(3);
   });
 
   it('configures Leva Jr Monk 30 starting stats (6/14/10), 3 build systems ([P]/[K]/[G]), Qi Spheres, and Active Skills', () => {
@@ -162,9 +162,9 @@ describe('ARPG Combat Manual Math, Level Progression & 6 Crafting Stones', () =>
     expect(monkWithPassives.skillMods.maxQiCharges).toBe(3);
     expect(monkWithPassives.critChancePct).toBeGreaterThanOrEqual(7.5);
 
-    // Window 2 [K]: only the 2 starter skills remain for now; unbind / rebind on the hotbar
-    expect(ACTIVE_SKILLS_BY_CLASS.leva_junior).toHaveLength(2);
-    expect(ACTIVE_SKILLS_BY_CLASS.wanderer).toHaveLength(2);
+    // Window 2 [K]: 6 PoE 2 Active Skill Gems across 4 Level Sectors per class
+    expect(ACTIVE_SKILLS_BY_CLASS.leva_junior).toHaveLength(6);
+    expect(ACTIVE_SKILLS_BY_CLASS.wanderer).toHaveLength(6);
     expect(LEVA_MONK_SKILL_TREE.nodes).toHaveLength(5);
     world.inventory.bindSkillToHotbar('RMB', null);
     expect(world.inventory.getHotbarBindings().RMB).toBeNull();
@@ -220,7 +220,8 @@ describe('Empty Starter Chest, Zero-Dup Quick Equip, Mirror Appearance & Combat 
     world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
     world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
     world.inventory.equipStarterSetWithoutDuplicates(world.chest.grid);
-    expect(world.inventory.getBagPlacements()).toHaveLength(0);
+    // Bag only holds the 2 starter physical Skill Gems (0 duplicate equipment items)
+    expect(world.inventory.getBagPlacements().filter((p) => !p.item.def.skillGem)).toHaveLength(0);
     expect(world.chest.grid.getPlacements()).toHaveLength(0);
   });
 

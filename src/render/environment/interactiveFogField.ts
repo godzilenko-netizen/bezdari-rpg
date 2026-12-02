@@ -19,6 +19,7 @@ const InteractiveFogFragmentShader = /* glsl */ `
   uniform float uTime;
   uniform float uDensity;
   uniform float uLayerOffset;
+  uniform vec2 uCenterXZ;
   uniform vec2 uHeroPos;
   uniform vec2 uWakePos;
   uniform float uClearRadius;
@@ -63,7 +64,7 @@ const InteractiveFogFragmentShader = /* glsl */ `
   void main() {
     // Subtle pixel quantization on world XZ so mist matches Valheim pixel-art grain
     vec2 worldXZ = floor(vWorldPos.xz * 6.0) / 6.0;
-    float radialFromCenter = length(vWorldPos.xz);
+    float radialFromCenter = length(vWorldPos.xz - uCenterXZ);
 
     // Fade softly before outer mesh edge
     float arenaEnvelope = 1.0 - smoothstep(19.0, 26.5, radialFromCenter);
@@ -132,24 +133,26 @@ export class InteractiveFogField {
   public readonly group = new THREE.Group();
   private readonly uniformsLower: Record<string, THREE.IUniform>;
   private readonly uniformsUpper: Record<string, THREE.IUniform>;
+  private readonly lightPosArray: THREE.Vector3[] = [];
+  private readonly lightColArray: THREE.Vector3[] = [];
+  private readonly scratchColor = new THREE.Color();
+  private readonly ownedGeoms: THREE.BufferGeometry[] = [];
+  private readonly ownedMats: THREE.Material[] = [];
   private smoothedClearRadius = 1.5;
   private smoothedLanternStrength = 0;
   private readonly wakePos: Vec2 = { x: 0, z: 3.6 };
   private clock = 0;
 
-  constructor(lights: readonly FogLightDescriptor[]) {
-    const posArray: THREE.Vector3[] = [];
-    const colArray: THREE.Vector3[] = [];
-
+  constructor(lights: readonly FogLightDescriptor[] = []) {
     for (let i = 0; i < MAX_FOG_LIGHTS; i++) {
       if (i < lights.length) {
         const l = lights[i]!;
-        posArray.push(new THREE.Vector3(l.x, l.y, l.z));
+        this.lightPosArray.push(new THREE.Vector3(l.x, l.y, l.z));
         const c = new THREE.Color(l.colorHex);
-        colArray.push(new THREE.Vector3(c.r, c.g, c.b));
+        this.lightColArray.push(new THREE.Vector3(c.r, c.g, c.b));
       } else {
-        posArray.push(new THREE.Vector3(0, -100, 0));
-        colArray.push(new THREE.Vector3(0, 0, 0));
+        this.lightPosArray.push(new THREE.Vector3(0, -100, 0));
+        this.lightColArray.push(new THREE.Vector3(0, 0, 0));
       }
     }
 
@@ -158,13 +161,14 @@ export class InteractiveFogField {
         uTime: { value: 0 },
         uDensity: { value: opacityScale },
         uLayerOffset: { value: layerSeedOffset },
+        uCenterXZ: { value: new THREE.Vector2(0, 0) },
         uHeroPos: { value: new THREE.Vector2(0, 3.6) },
         uWakePos: { value: new THREE.Vector2(0, 3.6) },
         uClearRadius: { value: 1.6 },
         uLanternStrength: { value: 0 },
         uBaseFogColor: { value: new THREE.Color('#233447') },
-        uLightPositions: { value: posArray },
-        uLightColors: { value: colArray },
+        uLightPositions: { value: this.lightPosArray },
+        uLightColors: { value: this.lightColArray },
         uLightCount: { value: Math.min(lights.length, MAX_FOG_LIGHTS) },
       };
 
@@ -176,8 +180,11 @@ export class InteractiveFogField {
         depthWrite: false,
         side: THREE.DoubleSide,
       });
+      const geo = new THREE.CircleGeometry(26.5, 48);
+      this.ownedGeoms.push(geo);
+      this.ownedMats.push(mat);
 
-      const mesh = new THREE.Mesh(new THREE.CircleGeometry(26.5, 48), mat);
+      const mesh = new THREE.Mesh(geo, mat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.y = heightY;
       mesh.renderOrder = 4;
@@ -190,9 +197,28 @@ export class InteractiveFogField {
   }
 
   public setBaseFogColor(hex: string): void {
-    const col = new THREE.Color(hex).multiplyScalar(1.35);
-    (this.uniformsLower['uBaseFogColor']!.value as THREE.Color).copy(col);
-    (this.uniformsUpper['uBaseFogColor']!.value as THREE.Color).copy(col);
+    this.scratchColor.set(hex).multiplyScalar(1.35);
+    (this.uniformsLower['uBaseFogColor']!.value as THREE.Color).copy(this.scratchColor);
+    (this.uniformsUpper['uBaseFogColor']!.value as THREE.Color).copy(this.scratchColor);
+  }
+
+  public setDynamicLights(lights: readonly FogLightDescriptor[]): void {
+    const count = Math.min(lights.length, MAX_FOG_LIGHTS);
+    for (let i = 0; i < MAX_FOG_LIGHTS; i++) {
+      const p = this.lightPosArray[i]!;
+      const c = this.lightColArray[i]!;
+      if (i < count) {
+        const l = lights[i]!;
+        p.set(l.x, l.y, l.z);
+        this.scratchColor.set(l.colorHex);
+        c.set(this.scratchColor.r, this.scratchColor.g, this.scratchColor.b);
+      } else {
+        p.set(0, -100, 0);
+        c.set(0, 0, 0);
+      }
+    }
+    this.uniformsLower['uLightCount']!.value = count;
+    this.uniformsUpper['uLightCount']!.value = count;
   }
 
   public update(
@@ -221,10 +247,16 @@ export class InteractiveFogField {
     ] as const) {
       u['uTime']!.value = this.clock;
       u['uDensity']!.value = fogDensitySetting * mult;
+      (u['uCenterXZ']!.value as THREE.Vector2).set(this.group.position.x, this.group.position.z);
       (u['uHeroPos']!.value as THREE.Vector2).set(heroPos.x, heroPos.z);
       (u['uWakePos']!.value as THREE.Vector2).set(this.wakePos.x, this.wakePos.z);
       u['uClearRadius']!.value = this.smoothedClearRadius;
       u['uLanternStrength']!.value = this.smoothedLanternStrength;
     }
+  }
+
+  public dispose(): void {
+    for (const g of this.ownedGeoms) g.dispose();
+    for (const m of this.ownedMats) m.dispose();
   }
 }

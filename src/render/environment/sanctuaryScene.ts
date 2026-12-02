@@ -55,6 +55,8 @@ interface DummyVisualNode {
  */
 export class SanctuaryEnvironment {
   public readonly group = new THREE.Group();
+  private readonly staticSanctuaryGroup = new THREE.Group();
+  private staticSanctuaryVisible = true;
   private readonly flames: BrazierFlameInstance[] = [];
   private readonly emberPoints: THREE.Points;
   private readonly emberPositions: Float32Array;
@@ -91,6 +93,30 @@ export class SanctuaryEnvironment {
   private readonly bloodSatGeo = new THREE.CircleGeometry(0.075, 8);
   private clock = 0;
 
+  // Pre-allocated PoE-Style Golden Level-Up Pillar + 44 Rising Air Particles (ZERO hot-loop allocations!)
+  private static readonly LEVELUP_PARTICLE_COUNT = 44;
+  private static readonly LEVELUP_DURATION_SEC = 2.45;
+  private readonly levelUpGroup = new THREE.Group();
+  private readonly levelUpInnerBeam: THREE.Mesh;
+  private readonly levelUpOuterBeam: THREE.Mesh;
+  private readonly levelUpInnerBeamMat: THREE.MeshBasicMaterial;
+  private readonly levelUpOuterBeamMat: THREE.MeshBasicMaterial;
+  private readonly levelUpRingFast: THREE.Mesh;
+  private readonly levelUpRingSlow: THREE.Mesh;
+  private readonly levelUpRingFastMat: THREE.MeshBasicMaterial;
+  private readonly levelUpRingSlowMat: THREE.MeshBasicMaterial;
+  private readonly levelUpLight: THREE.PointLight;
+  private readonly levelUpSparkMeshes: THREE.Mesh[] = [];
+  private readonly levelUpSparkAngle = new Float32Array(SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT);
+  private readonly levelUpSparkRadius = new Float32Array(SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT);
+  private readonly levelUpSparkVy = new Float32Array(SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT);
+  private readonly levelUpSparkVAng = new Float32Array(SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT);
+  private readonly levelUpSparkDelay = new Float32Array(SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT);
+  private readonly levelUpSparkScale = new Float32Array(SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT);
+  private readonly levelUpSparkMatGold: THREE.MeshBasicMaterial;
+  private readonly levelUpSparkMatIvory: THREE.MeshBasicMaterial;
+  private levelUpActiveAge = -1;
+
   constructor(private readonly world: PolygonWorld, private readonly mats: PixelMaterialSet) {
     // Pre-build 3 organic irregular multi-lobe blood puddle geometries (shared across all pools!)
     this.bloodPuddleGeoms = [0, 1, 2].map((variant) => {
@@ -112,12 +138,103 @@ export class SanctuaryEnvironment {
     });
     this.bloodCoreGeo = new THREE.CircleGeometry(0.36, 16);
 
+    // Pre-build PoE-Style Golden Level-Up Light Pillar + 44 Spiraling Rising Air Particles
+    const innerBeamGeo = new THREE.CylinderGeometry(0.28, 0.56, 6.8, 16, 1, true);
+    innerBeamGeo.translate(0, 3.4, 0);
+    this.levelUpInnerBeamMat = new THREE.MeshBasicMaterial({
+      color: '#fff4c2',
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.levelUpInnerBeam = new THREE.Mesh(innerBeamGeo, this.levelUpInnerBeamMat);
+
+    const outerBeamGeo = new THREE.CylinderGeometry(0.62, 1.1, 5.8, 16, 1, true);
+    outerBeamGeo.translate(0, 2.9, 0);
+    this.levelUpOuterBeamMat = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.levelUpOuterBeam = new THREE.Mesh(outerBeamGeo, this.levelUpOuterBeamMat);
+
+    const ringFastGeo = new THREE.RingGeometry(0.45, 0.72, 32);
+    ringFastGeo.rotateX(-Math.PI * 0.5);
+    this.levelUpRingFastMat = new THREE.MeshBasicMaterial({
+      color: '#fef08a',
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.levelUpRingFast = new THREE.Mesh(ringFastGeo, this.levelUpRingFastMat);
+    this.levelUpRingFast.position.y = 0.06;
+
+    const ringSlowGeo = new THREE.RingGeometry(0.65, 0.94, 32);
+    ringSlowGeo.rotateX(-Math.PI * 0.5);
+    this.levelUpRingSlowMat = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.levelUpRingSlow = new THREE.Mesh(ringSlowGeo, this.levelUpRingSlowMat);
+    this.levelUpRingSlow.position.y = 0.04;
+
+    this.levelUpLight = new THREE.PointLight('#ffcf6b', 0, 12);
+    this.levelUpLight.position.set(0, 1.85, 0);
+
+    const sparkGeo = new THREE.OctahedronGeometry(0.055, 0);
+    this.levelUpSparkMatGold = new THREE.MeshBasicMaterial({
+      color: '#fbbf24',
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.levelUpSparkMatIvory = new THREE.MeshBasicMaterial({
+      color: '#fffbeb',
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    this.levelUpGroup.add(
+      this.levelUpInnerBeam,
+      this.levelUpOuterBeam,
+      this.levelUpRingFast,
+      this.levelUpRingSlow,
+      this.levelUpLight
+    );
+
+    for (let i = 0; i < SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT; i++) {
+      const m = new THREE.Mesh(
+        sparkGeo,
+        i % 3 === 0 ? this.levelUpSparkMatIvory : this.levelUpSparkMatGold
+      );
+      m.visible = false;
+      this.levelUpSparkMeshes.push(m);
+      this.levelUpGroup.add(m);
+    }
+    this.levelUpGroup.visible = false;
+    this.group.add(this.levelUpGroup);
+    this.group.add(this.staticSanctuaryGroup);
+
     // 1. Courtyard Flagstone Floor
     const floorGeom = new THREE.CircleGeometry(world.arenaRadius + 1.2, 48);
     const floorMesh = new THREE.Mesh(floorGeom, mats.stoneFloor);
     floorMesh.rotation.x = -Math.PI / 2;
     floorMesh.receiveShadow = true;
-    this.group.add(floorMesh);
+    this.staticSanctuaryGroup.add(floorMesh);
 
     const outerAbyss = new THREE.Mesh(
       new THREE.RingGeometry(world.arenaRadius + 0.8, 56, 48),
@@ -126,13 +243,13 @@ export class SanctuaryEnvironment {
     outerAbyss.rotation.x = -Math.PI / 2;
     outerAbyss.position.y = -0.04;
     outerAbyss.receiveShadow = true;
-    this.group.add(outerAbyss);
+    this.staticSanctuaryGroup.add(outerAbyss);
 
     const innerRing = new THREE.Mesh(new THREE.RingGeometry(5.1, 5.65, 24), mats.carvedStone);
     innerRing.rotation.x = -Math.PI / 2;
     innerRing.position.y = 0.015;
     innerRing.receiveShadow = true;
-    this.group.add(innerRing);
+    this.staticSanctuaryGroup.add(innerRing);
 
     const runeRing = new THREE.Mesh(
       new THREE.RingGeometry(2.15, 2.32, 24),
@@ -145,7 +262,7 @@ export class SanctuaryEnvironment {
     );
     runeRing.rotation.x = -Math.PI / 2;
     runeRing.position.y = 0.02;
-    this.group.add(runeRing);
+    this.staticSanctuaryGroup.add(runeRing);
 
     // 2. Interactive Storage Chest (empty on start)
     this.chestGlowLight = new THREE.PointLight('#ffaa44', 0.4, 5.5, 1.8);
@@ -194,7 +311,7 @@ export class SanctuaryEnvironment {
         depthWrite: false,
       })
     );
-    this.group.add(this.emberPoints);
+    this.staticSanctuaryGroup.add(this.emberPoints);
 
     // 6. Floating Dust Motes
     const moteCount = 150;
@@ -216,7 +333,7 @@ export class SanctuaryEnvironment {
         depthWrite: false,
       })
     );
-    this.group.add(this.dustMotes);
+    this.staticSanctuaryGroup.add(this.dustMotes);
 
     // 7. Interactive Light-Scattering & Lantern-Dispersing GLSL Fog Field
     const fogLights: FogLightDescriptor[] = this.flames.map((f) => ({
@@ -230,7 +347,12 @@ export class SanctuaryEnvironment {
       { x: world.appearanceMirror.x, y: 1.5, z: world.appearanceMirror.z, colorHex: '#8ad4ff' }
     );
     this.interactiveFog = new InteractiveFogField(fogLights);
-    this.group.add(this.interactiveFog.group);
+    this.staticSanctuaryGroup.add(this.interactiveFog.group);
+  }
+
+  public setStaticSanctuaryVisible(visible: boolean): void {
+    this.staticSanctuaryVisible = visible;
+    this.staticSanctuaryGroup.visible = visible;
   }
 
   private buildSupplyChest(): void {
@@ -285,7 +407,7 @@ export class SanctuaryEnvironment {
     this.chestLidPivot.add(lidBody, lidArch, lidStrapL, lidStrapR);
     this.chestGlowLight.position.set(0, 0.72, 0.05);
     chestHolder.add(baseBox, ironBandL, ironBandR, lockPlate, this.chestLidPivot, this.chestGlowLight);
-    this.group.add(chestHolder);
+    this.staticSanctuaryGroup.add(chestHolder);
   }
 
   /**
@@ -360,7 +482,7 @@ export class SanctuaryEnvironment {
       this.craftCrystalsOrbit,
       benchLight
     );
-    this.group.add(holder);
+    this.staticSanctuaryGroup.add(holder);
   }
 
   /**
@@ -411,7 +533,7 @@ export class SanctuaryEnvironment {
     genLight.position.set(0, 1.5, 0);
 
     holder.add(plinth, column, furnace, furnaceEmber, this.generatorGearRing, genLight);
-    this.group.add(holder);
+    this.staticSanctuaryGroup.add(holder);
   }
 
   /**
@@ -457,7 +579,7 @@ export class SanctuaryEnvironment {
     mirrorLight.position.set(0, 1.45, 0.45);
 
     holder.add(step1, step2, pillarL, pillarR, crestArch, backing, glass, mirrorLight);
-    this.group.add(holder);
+    this.staticSanctuaryGroup.add(holder);
     return glass;
   }
 
@@ -540,7 +662,7 @@ export class SanctuaryEnvironment {
       this.summonTotemOrbit,
       altarLight
     );
-    this.group.add(holder);
+    this.staticSanctuaryGroup.add(holder);
   }
 
   private buildTrainingDummy(id: string, x: number, z: number, rotY: number): void {
@@ -596,7 +718,7 @@ export class SanctuaryEnvironment {
     targetMark.position.set(0, 1.12, 0.252);
 
     springPivot.add(post, crossArms, strawBody, ropeBelt, strawHead, targetMark);
-    this.group.add(baseHolder);
+    this.staticSanctuaryGroup.add(baseHolder);
     this.dummyNodes.set(id, { id, springPivot });
   }
 
@@ -910,6 +1032,24 @@ export class SanctuaryEnvironment {
     }
   }
 
+  public spawnLevelUpEffect(worldX: number, worldZ: number): void {
+    this.levelUpActiveAge = 0;
+    this.levelUpGroup.position.set(worldX, 0, worldZ);
+    this.levelUpGroup.visible = true;
+
+    for (let i = 0; i < SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT; i++) {
+      const t = i / SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT;
+      this.levelUpSparkAngle[i] = t * Math.PI * 6 + (i % 5) * 0.45;
+      this.levelUpSparkRadius[i] = 0.25 + (i % 7) * 0.16;
+      this.levelUpSparkVy[i] = 1.65 + (i % 6) * 0.48;
+      this.levelUpSparkVAng[i] = (i % 2 === 0 ? 1 : -1) * (1.8 + (i % 4) * 0.65);
+      this.levelUpSparkDelay[i] = (i % 11) * 0.055;
+      this.levelUpSparkScale[i] = 0.65 + (i % 4) * 0.32;
+      const m = this.levelUpSparkMeshes[i]!;
+      m.visible = false;
+    }
+  }
+
   public spawnFootstepDust(pos: Vec2, facingAngle: number, stepIndex: number, heavy = false): void {
     const side = stepIndex % 2 === 0 ? 1 : -1;
     const rightX = Math.cos(facingAngle) * 0.14 * side;
@@ -987,7 +1127,7 @@ export class SanctuaryEnvironment {
         this.buildBoulder(holder);
         break;
     }
-    this.group.add(holder);
+    this.staticSanctuaryGroup.add(holder);
   }
 
   private buildRunestone(holder: THREE.Group): void {
@@ -1159,70 +1299,132 @@ export class SanctuaryEnvironment {
   ): void {
     this.clock += dt;
 
-    // 1. Supply Chest Lid & Interior Glow
-    this.chestLidPivot.rotation.x = -this.world.chest.openAnim * 1.95;
-    const hasItemsInside = this.world.chest.grid.getPlacements().length > 0;
-    this.chestGlowLight.intensity =
-      (hasItemsInside ? 1.35 + Math.sin(this.clock * 3.2) * 0.3 : 0.18) * torchMultiplier;
+    if (this.staticSanctuaryVisible) {
+      // 1. Supply Chest Lid & Interior Glow
+      this.chestLidPivot.rotation.x = -this.world.chest.openAnim * 1.95;
+      const hasItemsInside = this.world.chest.grid.getPlacements().length > 0;
+      this.chestGlowLight.intensity =
+        (hasItemsInside ? 1.35 + Math.sin(this.clock * 3.2) * 0.3 : 0.18) * torchMultiplier;
 
-    // 1B. Crafting Stones Orbit, Generator Gear Ring & Mirror Shimmer
-    this.craftCrystalsOrbit.rotation.y += dt * 0.85;
-    this.craftCrystalsOrbit.position.y = 1.32 + Math.sin(this.clock * 2.4) * 0.04;
+      // 1B. Crafting Stones Orbit, Generator Gear Ring & Mirror Shimmer
+      this.craftCrystalsOrbit.rotation.y += dt * 0.85;
+      this.craftCrystalsOrbit.position.y = 1.32 + Math.sin(this.clock * 2.4) * 0.04;
 
-    this.generatorGearRing.rotation.y -= dt * 1.1;
-    this.generatorGearRing.rotation.x = Math.sin(this.clock * 1.6) * 0.32;
+      this.generatorGearRing.rotation.y -= dt * 1.1;
+      this.generatorGearRing.rotation.x = Math.sin(this.clock * 1.6) * 0.32;
 
-    this.summonTotemOrbit.rotation.y += dt * 1.15;
-    this.summonTotemOrbit.position.y = 1.62 + Math.sin(this.clock * 2.6) * 0.07;
+      this.summonTotemOrbit.rotation.y += dt * 1.15;
+      this.summonTotemOrbit.position.y = 1.62 + Math.sin(this.clock * 2.6) * 0.07;
 
-    this.mats.mirrorGlass.emissiveIntensity = 0.55 + Math.sin(this.clock * 2.8) * 0.18;
-    void this.mirrorSurfaceMesh;
+      this.mats.mirrorGlass.emissiveIntensity = 0.55 + Math.sin(this.clock * 2.8) * 0.18;
+      void this.mirrorSurfaceMesh;
 
-    // 2. Training Dummy Spring Wobble
-    for (const d of this.world.dummies) {
-      const node = this.dummyNodes.get(d.id);
-      if (!node) continue;
-      const tilt = Math.cos(d.wobblePhase) * 0.34 * d.hitWobble;
-      const localAngle = d.hitAngle - d.rotationY;
-      node.springPivot.rotation.x = Math.cos(localAngle) * tilt;
-      node.springPivot.rotation.z = -Math.sin(localAngle) * tilt;
+      // 2. Training Dummy Spring Wobble
+      for (const d of this.world.dummies) {
+        const node = this.dummyNodes.get(d.id);
+        if (!node) continue;
+        const tilt = Math.cos(d.wobblePhase) * 0.34 * d.hitWobble;
+        const localAngle = d.hitAngle - d.rotationY;
+        node.springPivot.rotation.x = Math.cos(localAngle) * tilt;
+        node.springPivot.rotation.z = -Math.sin(localAngle) * tilt;
+      }
+
+      // 3. Flickering Braziers
+      for (const f of this.flames) {
+        const t = this.clock * 7.5 + f.phaseOffset;
+        const flicker =
+          1 + Math.sin(t) * 0.11 + Math.sin(t * 2.3) * 0.06 + Math.cos(t * 3.7) * 0.04;
+        f.light.intensity = 4.15 * flicker * torchMultiplier;
+        f.outerFlame.scale.set(
+          0.94 + Math.sin(t * 1.4) * 0.08,
+          0.92 + flicker * 0.16,
+          0.94 + Math.cos(t * 1.6) * 0.08
+        );
+        f.outerFlame.rotation.y += dt * 1.8;
+        f.innerFlame.scale.setScalar(0.9 + Math.sin(t * 2.1) * 0.12);
+      }
+
+      this.mats.runeStoneGlow.emissiveIntensity = 0.58 + Math.sin(this.clock * 2.2) * 0.2;
+
+      const posAttr = this.emberPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < this.emberSpeeds.length; i++) {
+        const yIdx = i * 3 + 1;
+        this.emberPositions[yIdx]! += this.emberSpeeds[i]! * dt;
+        this.emberPositions[i * 3]! += Math.sin(this.clock * 3 + i) * 0.18 * dt;
+        if (this.emberPositions[yIdx]! > 3.65) {
+          const src = this.flames[i % Math.max(1, this.flames.length)];
+          if (src) {
+            this.emberPositions[i * 3] = src.baseX + (Math.random() - 0.5) * 0.42;
+            this.emberPositions[yIdx] = 1.12;
+            this.emberPositions[i * 3 + 2] = src.baseZ + (Math.random() - 0.5) * 0.42;
+          }
+        }
+      }
+      posAttr.needsUpdate = true;
+
+      this.dustMotes.rotation.y += dt * 0.025;
+      this.interactiveFog.update(dt, heroPos, hasLantern, fogDensitySetting, torchMultiplier);
     }
 
-    // 3. Flickering Braziers
-    for (const f of this.flames) {
-      const t = this.clock * 7.5 + f.phaseOffset;
-      const flicker =
-        1 + Math.sin(t) * 0.11 + Math.sin(t * 2.3) * 0.06 + Math.cos(t * 3.7) * 0.04;
-      f.light.intensity = 4.15 * flicker * torchMultiplier;
-      f.outerFlame.scale.set(
-        0.94 + Math.sin(t * 1.4) * 0.08,
-        0.92 + flicker * 0.16,
-        0.94 + Math.cos(t * 1.6) * 0.08
-      );
-      f.outerFlame.rotation.y += dt * 1.8;
-      f.innerFlame.scale.setScalar(0.9 + Math.sin(t * 2.1) * 0.12);
-    }
+    // 3B. PoE-Style Golden Level-Up Light Pillar & Rising Air Particles (Zero Allocations)
+    if (this.levelUpActiveAge >= 0) {
+      this.levelUpActiveAge += dt;
+      const dur = SanctuaryEnvironment.LEVELUP_DURATION_SEC;
+      if (this.levelUpActiveAge >= dur) {
+        this.levelUpActiveAge = -1;
+        this.levelUpGroup.visible = false;
+        this.levelUpLight.intensity = 0;
+      } else {
+        const u = this.levelUpActiveAge / dur;
+        this.levelUpGroup.position.set(heroPos.x, 0, heroPos.z);
 
-    this.mats.runeStoneGlow.emissiveIntensity = 0.58 + Math.sin(this.clock * 2.2) * 0.2;
+        const riseEnv = u < 0.14 ? u / 0.14 : Math.max(0, 1 - (u - 0.14) / 0.86);
+        const beamFade = riseEnv * riseEnv;
+        this.levelUpInnerBeamMat.opacity = beamFade * 0.68;
+        this.levelUpOuterBeamMat.opacity = beamFade * 0.44;
+        const beamRadiusScale = 0.72 + u * 0.65;
+        this.levelUpInnerBeam.scale.set(beamRadiusScale, 0.85 + riseEnv * 0.35, beamRadiusScale);
+        this.levelUpOuterBeam.scale.set(beamRadiusScale * 1.1, 0.8 + riseEnv * 0.4, beamRadiusScale * 1.1);
+        this.levelUpInnerBeam.rotation.y += dt * 1.6;
+        this.levelUpOuterBeam.rotation.y -= dt * 1.1;
 
-    const posAttr = this.emberPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-    for (let i = 0; i < this.emberSpeeds.length; i++) {
-      const yIdx = i * 3 + 1;
-      this.emberPositions[yIdx]! += this.emberSpeeds[i]! * dt;
-      this.emberPositions[i * 3]! += Math.sin(this.clock * 3 + i) * 0.18 * dt;
-      if (this.emberPositions[yIdx]! > 3.65) {
-        const src = this.flames[i % Math.max(1, this.flames.length)];
-        if (src) {
-          this.emberPositions[i * 3] = src.baseX + (Math.random() - 0.5) * 0.42;
-          this.emberPositions[yIdx] = 1.12;
-          this.emberPositions[i * 3 + 2] = src.baseZ + (Math.random() - 0.5) * 0.42;
+        const fastT = Math.min(1, u * 2.2);
+        this.levelUpRingFast.scale.setScalar(0.5 + fastT * 3.8);
+        this.levelUpRingFastMat.opacity = Math.max(0, 1 - fastT) * 0.78;
+        this.levelUpRingFast.rotation.z += dt * 1.8;
+
+        const slowT = Math.min(1, u * 1.35);
+        this.levelUpRingSlow.scale.setScalar(0.6 + slowT * 3.1);
+        this.levelUpRingSlowMat.opacity = Math.max(0, 1 - slowT) * 0.56;
+        this.levelUpRingSlow.rotation.z -= dt * 1.2;
+
+        this.levelUpLight.intensity = beamFade * 6.8 * torchMultiplier;
+        this.levelUpSparkMatGold.opacity = Math.min(0.95, Math.max(0, (1 - u * 0.92) * 1.2));
+        this.levelUpSparkMatIvory.opacity = Math.min(0.95, Math.max(0, (1 - u * 0.88) * 1.25));
+
+        for (let i = 0; i < SanctuaryEnvironment.LEVELUP_PARTICLE_COUNT; i++) {
+          const m = this.levelUpSparkMeshes[i]!;
+          const localT = this.levelUpActiveAge - this.levelUpSparkDelay[i]!;
+          if (localT <= 0) {
+            m.visible = false;
+            continue;
+          }
+          const lifeU = localT / Math.max(0.5, dur - this.levelUpSparkDelay[i]!);
+          if (lifeU >= 1) {
+            m.visible = false;
+            continue;
+          }
+          m.visible = true;
+          const ang = this.levelUpSparkAngle[i]! + this.levelUpSparkVAng[i]! * localT;
+          const rad = this.levelUpSparkRadius[i]! + lifeU * 0.85;
+          const py = 0.15 + this.levelUpSparkVy[i]! * localT;
+          m.position.set(Math.cos(ang) * rad, py, Math.sin(ang) * rad);
+          m.rotation.set(localT * 4.2, ang, localT * 2.8);
+          const sc = this.levelUpSparkScale[i]! * Math.sin(lifeU * Math.PI);
+          m.scale.setScalar(Math.max(0.01, sc));
         }
       }
     }
-    posAttr.needsUpdate = true;
-
-    this.dustMotes.rotation.y += dt * 0.025;
-    this.interactiveFog.update(dt, heroPos, hasLantern, fogDensitySetting, torchMultiplier);
 
     // 4. Transient Dust, Blood, Bone & Splinter Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {

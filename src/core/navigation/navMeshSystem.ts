@@ -33,36 +33,12 @@ function ensureRecastInitialized(): Promise<void> {
  * representing the walkable Sanctuary floor (+Y normal) and extruded vertical obstacle prisms
  * so Recast carves clean obstacle holes into the NavMesh.
  */
-function buildArenaGeometry(
-  arenaRadius: number,
+function extrudeColliders(
+  pos: number[],
+  idx: number[],
+  pushVertex: (x: number, y: number, z: number) => number,
   colliders: readonly NavCollider[]
-): { positions: Float32Array; indices: Uint32Array } {
-  const pos: number[] = [];
-  const idx: number[] = [];
-
-  const pushVertex = (x: number, y: number, z: number): number => {
-    const i = pos.length / 3;
-    pos.push(x, y, z);
-    return i;
-  };
-
-  // 1. Circular floor disc at y = 0 with +Y upward normal
-  const floorSegs = 36;
-  const floorR = Math.max(2, arenaRadius - 0.15);
-  const centerIdx = pushVertex(0, 0, 0);
-  const ringStart = pos.length / 3;
-  for (let i = 0; i < floorSegs; i++) {
-    const a = (i / floorSegs) * Math.PI * 2;
-    pushVertex(Math.cos(a) * floorR, 0, Math.sin(a) * floorR);
-  }
-  for (let i = 0; i < floorSegs; i++) {
-    const curr = ringStart + i;
-    const next = ringStart + ((i + 1) % floorSegs);
-    // (center, next, curr) yields +Y normal in right-handed XZ plane
-    idx.push(centerIdx, next, curr);
-  }
-
-  // 2. Extruded obstacle prisms (height 2.4m > agent walkableHeight, blocking Recast spans)
+): void {
   const wallH = 2.4;
   const pad = 0.06;
 
@@ -88,10 +64,8 @@ function buildArenaGeometry(
         const b1 = botStart + ni;
         const t0 = topStart + i;
         const t1 = topStart + ni;
-        // Side wall quads
         idx.push(b0, t0, b1);
         idx.push(b1, t0, t1);
-        // Top cap (+Y normal, above walkableClimb so disconnected from floor)
         idx.push(topCenter, t1, t0);
       }
     } else {
@@ -112,15 +86,74 @@ function buildArenaGeometry(
       const t2 = pushVertex(x1, wallH, z1);
       const t3 = pushVertex(x0, wallH, z1);
 
-      // 4 vertical side faces
       idx.push(b0, t0, b1, b1, t0, t1);
       idx.push(b1, t1, b2, b2, t1, t2);
       idx.push(b2, t2, b3, b3, t2, t3);
       idx.push(b3, t3, b0, b0, t3, t0);
-      // Top cap
       idx.push(t0, t3, t2, t0, t2, t1);
     }
   }
+}
+
+function buildArenaGeometry(
+  arenaRadius: number,
+  colliders: readonly NavCollider[]
+): { positions: Float32Array; indices: Uint32Array } {
+  const pos: number[] = [];
+  const idx: number[] = [];
+
+  const pushVertex = (x: number, y: number, z: number): number => {
+    const i = pos.length / 3;
+    pos.push(x, y, z);
+    return i;
+  };
+
+  // 1. Circular floor disc at y = 0 with +Y upward normal
+  const floorSegs = 36;
+  const floorR = Math.max(2, arenaRadius - 0.15);
+  const centerIdx = pushVertex(0, 0, 0);
+  const ringStart = pos.length / 3;
+  for (let i = 0; i < floorSegs; i++) {
+    const a = (i / floorSegs) * Math.PI * 2;
+    pushVertex(Math.cos(a) * floorR, 0, Math.sin(a) * floorR);
+  }
+  for (let i = 0; i < floorSegs; i++) {
+    const curr = ringStart + i;
+    const next = ringStart + ((i + 1) % floorSegs);
+    idx.push(centerIdx, next, curr);
+  }
+
+  extrudeColliders(pos, idx, pushVertex, colliders);
+
+  return {
+    positions: new Float32Array(pos),
+    indices: new Uint32Array(idx),
+  };
+}
+
+function buildRectGeometry(
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  colliders: readonly NavCollider[]
+): { positions: Float32Array; indices: Uint32Array } {
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const pushVertex = (x: number, y: number, z: number): number => {
+    const i = pos.length / 3;
+    pos.push(x, y, z);
+    return i;
+  };
+
+  const v0 = pushVertex(minX, 0, minZ);
+  const v1 = pushVertex(maxX, 0, minZ);
+  const v2 = pushVertex(maxX, 0, maxZ);
+  const v3 = pushVertex(minX, 0, maxZ);
+  // +Y upward normal in right-handed XZ plane
+  idx.push(v0, v3, v2, v0, v2, v1);
+
+  extrudeColliders(pos, idx, pushVertex, colliders);
 
   return {
     positions: new Float32Array(pos),
@@ -165,6 +198,45 @@ export class ArenaNavMesh {
       maxSimplificationError: 1.1,
       minRegionArea: 4,
       mergeRegionArea: 12,
+      maxVertsPerPoly: 6,
+      detailSampleDist: 6,
+      detailSampleMaxError: 1,
+    });
+
+    if (!result.success || !result.navMesh) {
+      this.ready = false;
+      return false;
+    }
+
+    this.navMesh = result.navMesh;
+    this.query = new NavMeshQuery(this.navMesh);
+    this.ready = true;
+    return true;
+  }
+
+  public async buildFromRect(
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+    colliders: readonly NavCollider[],
+    cellSize = 0.5
+  ): Promise<boolean> {
+    await ensureRecastInitialized();
+    this.dispose();
+
+    const { positions, indices } = buildRectGeometry(minX, maxX, minZ, maxZ, colliders);
+    const result = generateSoloNavMesh(positions, indices, {
+      cs: cellSize,
+      ch: 0.25,
+      walkableSlopeAngle: 45,
+      walkableHeight: 6,
+      walkableClimb: 1,
+      walkableRadius: 1,
+      maxEdgeLen: 20,
+      maxSimplificationError: 1.3,
+      minRegionArea: 4,
+      mergeRegionArea: 16,
       maxVertsPerPoly: 6,
       detailSampleDist: 6,
       detailSampleMaxError: 1,

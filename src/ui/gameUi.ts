@@ -1,4 +1,9 @@
 import {
+  AILMENT_META,
+  getActiveAilmentBadges,
+  getActiveBuildupOrbs,
+} from '../core/combat/ailmentSystem';
+import {
   ALL_DAMAGE_TYPES,
   ALL_RESISTANCE_TYPES,
   BaseAttributes,
@@ -25,12 +30,20 @@ import {
 } from '../core/items/itemDefinitions';
 import { DiagnosticLogger } from '../core/logging/logger';
 import { clamp } from '../core/math/vec2';
+import { SaveSummaryInfo } from '../core/persistence/saveSystem';
 import {
   ALL_HOTBAR_SLOTS,
   ALL_SUPPORT_GEM_IDS,
   HotbarSlotId,
+  JEWELLER_ORB_META,
+  JewellerOrbKind,
+  MAX_SKILL_SOCKETS,
+  SKILL_GEM_CIRCLES,
   SUPPORT_GEM_DEFINITIONS,
+  SUPPORT_GEM_TIERS,
+  SupportGemAttribute,
   SupportGemId,
+  canExpandSkillSocketsWithOrb,
 } from '../core/skills/activeSkillsAndSockets';
 import {
   PassiveNodeTierKind,
@@ -38,8 +51,33 @@ import {
 } from '../core/skills/classSkillTree';
 import { AppStateMachine } from '../core/state/appStateMachine';
 import {
+  ACT1_BOSS_ARENA_CENTER,
+  ACT1_BRIDGE_CENTER,
+  ACT1_FORD_CENTER,
+  ACT1_HUB_PORTAL_POS,
+  ACT1_RIFT_POS,
+  ACT1_SWORD_POS,
+  ACT1_VILLAGE_GATE_POS,
+} from '../core/world/act1Data';
+import {
+  ALL_HUB_NPCS,
+  GAMBLER_CASINO_SLOTS,
+  HUB_NPC_DEFINITIONS,
+  HubNpcId,
+  STARTER_QUESTS,
+  computeGamblerSlotCost,
+  computeItemVendorSellGold,
+} from '../core/world/hubNpcSystem';
+import { VendorShopSystem } from '../core/world/vendorShopSystem';
+import {
+  VILLAGE_HUB_EXIT_POS,
+  VILLAGE_HUB_STASH_POS,
+  VILLAGE_HUB_WAYPOINT_POS,
+} from '../core/world/villageHubData';
+import {
   CHARACTER_APPEARANCES,
   CharacterAppearanceId,
+  GroundLootDrop,
   InteractiveStationKind,
   InterpolatedPlayerView,
   PolygonWorld,
@@ -169,7 +207,7 @@ function buildEnergyShieldRingSvg(): string {
   `;
 }
 
-export type ActiveBuildWindowId = 'none' | 'passives' | 'active_tree' | 'sockets';
+export type ActiveBuildWindowId = 'none' | 'passives' | 'active_tree' | 'support_gems' | 'sockets';
 
 export interface UiCallbacks {
   onSettingsUpdated: (next: GameSettings) => void;
@@ -181,6 +219,20 @@ export interface UiCallbacks {
   onStationLabelClicked: (kind: InteractiveStationKind) => void;
   onStationClosedByUi: () => void;
   onHotbarSkillClicked?: (slot: HotbarSlotId) => void;
+  onContinueSavedGame?: () => void;
+  onStartNewGame?: () => void;
+  onOpenClassSelect?: () => void;
+  onStartPrologueHero?: (appearanceId: CharacterAppearanceId) => void;
+  onStartSandboxPolygon?: () => void;
+  onHubNpcClicked?: (npcId: HubNpcId) => void;
+  onWaypointClicked?: () => void;
+  onPortalTransitionClicked?: (targetMode: 'village_hub' | 'act1_prologue') => void;
+  onHubStashClicked?: () => void;
+  onVendorPurchased?: () => void;
+  onManualSaveGame?: () => void;
+  onAutoSaveRequested?: () => void;
+  onWeaponSetSwapped?: () => void;
+  onGroundLootClicked?: (dropId: string) => void;
 }
 
 interface FloatingDamageEntry {
@@ -294,6 +346,12 @@ export class GameUiController {
   private lastFlaskSig = '';
 
   private mainMenuEl!: HTMLElement;
+  private classSelectEl!: HTMLElement;
+  private classSelectPedestalsEl!: HTMLElement;
+  private classSelectInfoEl!: HTMLElement;
+  private hoveredClassSlot = 0;
+  private selectedClassSlot = 0;
+  private lastRenderedClassSlotKey = '';
   private storyModalEl!: HTMLElement;
   private codexModalEl!: HTMLElement;
   private codexTabViewEl!: HTMLElement;
@@ -302,7 +360,27 @@ export class GameUiController {
   private pauseModalEl!: HTMLElement;
   private settingsModalEl!: HTMLElement;
   private polygonHudEl!: HTMLElement;
+  private zoneNameEl!: HTMLElement;
   private inspectorEl!: HTMLElement;
+  private invGoldReadoutEl!: HTMLElement;
+  private monologueBannerEl!: HTMLElement;
+  private monologueSpeakerEl!: HTMLElement;
+  private monologueTextEl!: HTMLElement;
+  private lastMonologueKey = '';
+  private tabMapOverlayEl!: HTMLElement;
+  private tabMapCanvasEl!: HTMLCanvasElement;
+  private tabMapHeld = false;
+  private hubNpcDrawerEl!: HTMLElement;
+  private hubNpcContentEl!: HTMLElement;
+  private lastRenderedNpcKey = '';
+  private lastOpenedNpcId: HubNpcId | null = null;
+  private vendorActiveTab = 0;
+  private vendorViewMode: 'shop' | 'quest' = 'shop';
+  private vendorSearchQuery = '';
+  private vendorFeedbackMsg = '';
+  private lastGamblerReveal: { name: string; rarity: ItemRarity; jackpot: boolean } | null = null;
+  private questTrackerEl!: HTMLElement;
+  private lastQuestTrackerKey = '';
 
   // 3 Dedicated Build Windows ([P], [K], [G])
   private passiveTreeWinEl!: HTMLElement;
@@ -314,6 +392,12 @@ export class GameUiController {
   private activePtsBadgeEl!: HTMLElement;
   private activeBoardEl!: HTMLElement;
   private activeInspectorEl!: HTMLElement;
+
+  private supportGemsWinEl!: HTMLElement;
+  private supportGemsBadgeEl!: HTMLElement;
+  private supportGemsBodyEl!: HTMLElement;
+  private selectedSupportAttrTab: SupportGemAttribute = 'str';
+  private socketFeedbackMsg = '';
 
   private skillSocketsWinEl!: HTMLElement;
   private socketsListEl!: HTMLElement;
@@ -347,24 +431,39 @@ export class GameUiController {
   private tooltipEl!: HTMLElement;
   private heldGhostEl!: HTMLElement;
   private worldLabelsEl!: HTMLElement;
+  private lootLabelsLayerEl!: HTMLElement;
+  private heroStatusBarEl!: HTMLElement;
+  private continueGameBtnEl!: HTMLButtonElement;
+  private wsTab1El!: HTMLButtonElement;
+  private wsTab2El!: HTMLButtonElement;
+  private badgeAttrEl!: HTMLElement;
+  private badgePassiveEl!: HTMLElement;
+  private badgeGemsEl!: HTMLElement;
   private enemyBarsLayerEl!: HTMLElement;
   private topEnemyBarEl!: HTMLElement;
   private zoneSubEl!: HTMLElement;
   private deathOverlayEl!: HTMLElement;
   private deathKillerTextEl!: HTMLElement;
   private respawnBtnEl!: HTMLButtonElement;
+  private readonly lootLabelEls = new Map<string, HTMLElement>();
   private readonly enemyOverheadEls = new Map<
     string,
     {
       el: HTMLElement;
+      buildupEl: HTMLElement;
       nameEl: HTMLElement;
       fillEl: HTMLElement;
+      statusEl: HTMLElement;
       lastName: string;
       lastPct: string;
       lastHovered: boolean;
+      lastBuildupKey: string;
+      lastStatusKey: string;
+      lastRarity: string;
     }
   >();
   private lastTopEnemyKey = '';
+  private lastHeroStatusKey = '';
   private debugOverlayEl!: HTMLElement;
   private debugStatsEl!: HTMLElement;
   private debugLogsEl!: HTMLElement;
@@ -602,8 +701,13 @@ export class GameUiController {
         </div>
 
         <nav class="menu-nav" aria-label="Главное меню">
-          <button id="btn-menu-play" class="gothic-btn">Играть</button>
-          <button id="btn-menu-polygon" class="gothic-btn polygon-highlight">
+          <button id="btn-menu-continue" class="gothic-btn polygon-highlight hidden">
+            Продолжить
+          </button>
+          <button id="btn-menu-play" class="gothic-btn polygon-highlight">
+            Новая игра
+          </button>
+          <button id="btn-menu-polygon" class="gothic-btn">
             Тест-полигон <span class="btn-badge">DEV LAB</span>
           </button>
           <button id="btn-menu-settings" class="gothic-btn">Настройки</button>
@@ -616,6 +720,18 @@ export class GameUiController {
         <div class="menu-footer">
           Версия ${CURRENT_GAME_VERSION}
         </div>
+      </section>
+
+      <!-- 3D CLASS SELECTION SCREEN OVERLAY -->
+      <section id="screen-class-select" class="class-select-screen hidden">
+        <div class="class-select-header">
+          <div class="class-select-eyebrow">Пролог &bull; Выброшенные Разломом</div>
+          <h2 class="class-select-title">Выберите героя</h2>
+        </div>
+
+        <div id="class-select-pedestals" class="class-select-pedestals-ui"></div>
+
+        <div id="class-select-info" class="class-select-info-card"></div>
       </section>
 
       <!-- 2-TAB VERSION CODEX & CHANGELOG MODAL (UNDER "НАСТРОЙКИ") -->
@@ -656,11 +772,30 @@ export class GameUiController {
         </div>
       </section>
 
-      <!-- TEST POLYGON HUD & OVERLAYS -->
+      <!-- TEST POLYGON & ACT 1 HUD & OVERLAYS -->
       <section id="hud-polygon" class="polygon-hud hidden">
         <div id="world-labels" class="world-labels-layer"></div>
+        <div id="loot-labels-layer" class="loot-labels-layer"></div>
         <div id="enemy-bars-layer" class="enemy-bars-layer"></div>
         <div id="top-enemy-bar" class="top-enemy-bar hidden"></div>
+        <div id="hero-status-bar" class="hero-status-bar hidden"></div>
+
+        <!-- [TAB] SEMI-TRANSPARENT VECTOR CONTOUR MAP OVERLAY -->
+        <div id="act1-tab-map-overlay" class="act1-tab-map-overlay hidden">
+          <canvas id="act1-tab-map-canvas" class="act1-tab-map-canvas"></canvas>
+        </div>
+
+        <!-- CHARACTER MONOLOGUE SUBTITLE BANNER -->
+        <div id="monologue-banner" class="monologue-banner hidden">
+          <div class="monologue-portrait">🥋</div>
+          <div>
+            <div id="monologue-speaker" class="monologue-speaker">Лёва Младший</div>
+            <div id="monologue-text" class="monologue-text"></div>
+          </div>
+        </div>
+
+        <!-- ACTIVE QUESTS TRACKER -->
+        <div id="act1-quest-tracker" class="act1-quest-tracker hidden"></div>
 
         <!-- HERO DEATH DARKENING OVERLAY -->
         <div id="death-screen-overlay" class="death-screen-overlay hidden">
@@ -671,18 +806,18 @@ export class GameUiController {
 
         <div class="hud-top-bar">
           <div class="zone-plaque">
-            <div class="zone-name">Святилище Руин &bull; v${CURRENT_GAME_VERSION}</div>
+            <div id="hud-zone-name" class="zone-name">Святилище Руин &bull; v${CURRENT_GAME_VERSION}</div>
             <div id="hud-zone-sub" class="zone-sub">
-              WASD: Бег &bull; Space: Перекат &bull; F: Взаимодействие &bull; C: Статы &bull; P: Пассивки &bull; K: Скиллы &bull; G: Сокеты &bull; I: Рюкзак
+              WASD: Бег &bull; Space: Перекат &bull; Tab: Карта &bull; F: Действие &bull; C: Статы &bull; P: Пассивки &bull; K: Скиллы &bull; G: Сокеты &bull; I: Рюкзак
             </div>
           </div>
           <div class="hud-quick-buttons">
-            <button id="btn-hud-stats" class="small-btn primary">Статы [C]</button>
-            <button id="btn-hud-passives" class="small-btn primary">Пассивки [P]</button>
-            <button id="btn-hud-active-tree" class="small-btn primary">Древо Скиллов [K]</button>
-            <button id="btn-hud-sockets" class="small-btn primary">Скиллы и Сокеты [G]</button>
+            <button id="btn-hud-stats" class="small-btn primary">Статы [C] <span id="badge-hud-attr" class="hud-unspent-badge hidden"></span></button>
+            <button id="btn-hud-passives" class="small-btn primary">Пассивки [P] <span id="badge-hud-passive" class="hud-unspent-badge hidden"></span></button>
+            <button id="btn-hud-active-tree" class="small-btn primary">Камни Скиллов [K] <span id="badge-hud-gems" class="hud-unspent-badge hidden"></span></button>
+            <button id="btn-hud-sockets" class="small-btn primary">Сокеты [G]</button>
             <button id="btn-hud-bag" class="small-btn">Инвентарь [I]</button>
-            <button id="btn-hud-inspector" class="small-btn">Визуал [Tab]</button>
+            <button id="btn-hud-inspector" class="small-btn">Визуал [F2]</button>
             <button id="btn-hud-debug" class="small-btn">Лог [F3]</button>
           </div>
         </div>
@@ -747,6 +882,19 @@ export class GameUiController {
             Надеть тестовый сет
           </button>
 
+          <div class="settings-section-title">Тест Механик (Лут / Элиты / Уровень)</div>
+          <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+            <button id="btn-lab-loot-shower" class="small-btn primary" style="flex: 1; font-size: 11px;">💧 Тест лута</button>
+            <button id="btn-lab-levelup" class="small-btn primary" style="flex: 1; font-size: 11px;">✨ +1 Уровень</button>
+          </div>
+          <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+            <button id="btn-lab-elite-magic" class="small-btn" style="flex: 1; font-size: 11px; color: #90cdf4; border-color: rgba(66,153,225,0.5);">+ Синий Элит</button>
+            <button id="btn-lab-elite-rare" class="small-btn" style="flex: 1; font-size: 11px; color: #ffd166; border-color: rgba(245,158,11,0.55);">+ Жёлтый Элит</button>
+          </div>
+          <button id="btn-lab-grant-gems" class="small-btn" style="width: 100%; font-size: 11px; margin-bottom: 6px; color: #5eead4; border-color: rgba(45,212,191,0.45);">
+            💎 +2 Неогранённых и +3 Камня уровня
+          </button>
+
           <div class="settings-section-title">Камера и Сцена</div>
           <div class="setting-row">
             <label>Угол камеры</label>
@@ -793,8 +941,8 @@ export class GameUiController {
             <button id="btn-chest-close" class="small-btn" style="padding: 4px 10px;">✕</button>
           </div>
           <div class="bag-grid-label">
-            <span>Пустое хранилище (8 &times; 6)</span>
-            <span>Перетащите / ПКМ</span>
+            <span>Хранилище</span>
+            <span>ПКМ — забрать</span>
           </div>
           <div id="poe-chest-grid" class="spatial-grid poe-chest-grid"></div>
           <div style="margin-top: 10px;">
@@ -862,23 +1010,23 @@ export class GameUiController {
           <div class="stat-card-block" style="margin-bottom: 10px;">
             <div class="stat-card-header">1. Параметры предмета</div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
-              <span style="font-size:12.5px;color:#cbbba2;">Уровень предмета (iLvl / Тир):</span>
+              <span style="font-size:12.5px;color:#cbbba2;">Уровень предмета:</span>
               <div id="gen-ilvl-group" class="segmented-group" style="margin:0;flex:1;max-width:430px;">
                 <button data-gen-ilvl="hero" class="seg-btn active">= Ур. героя</button>
-                <button data-gen-ilvl="8" class="seg-btn">iLvl 8 (T5)</button>
-                <button data-gen-ilvl="24" class="seg-btn">iLvl 24 (T4)</button>
-                <button data-gen-ilvl="40" class="seg-btn">iLvl 40 (T3)</button>
-                <button data-gen-ilvl="56" class="seg-btn">iLvl 56 (T2)</button>
-                <button data-gen-ilvl="75" class="seg-btn">iLvl 75 (T1)</button>
+                <button data-gen-ilvl="8" class="seg-btn">iLvl 8 • T5</button>
+                <button data-gen-ilvl="24" class="seg-btn">iLvl 24 • T4</button>
+                <button data-gen-ilvl="40" class="seg-btn">iLvl 40 • T3</button>
+                <button data-gen-ilvl="56" class="seg-btn">iLvl 56 • T2</button>
+                <button data-gen-ilvl="75" class="seg-btn">iLvl 75 • T1</button>
               </div>
             </div>
 
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
               <span style="font-size:12.5px;color:#cbbba2;">Редкость:</span>
               <div id="gen-rarity-group" class="segmented-group" style="margin:0;flex:1;max-width:430px;">
-                <button data-gen-rarity="normal" class="seg-btn active">Белый (0 св.)</button>
-                <button data-gen-rarity="magic" class="seg-btn" style="color:#8eb4ff;">Синий (1–2 св.)</button>
-                <button data-gen-rarity="rare" class="seg-btn" style="color:#f0cf65;">Жёлтый (3–6 св.)</button>
+                <button data-gen-rarity="normal" class="seg-btn active">Обычный</button>
+                <button data-gen-rarity="magic" class="seg-btn" style="color:#8eb4ff;">Магический</button>
+                <button data-gen-rarity="rare" class="seg-btn" style="color:#f0cf65;">Редкий</button>
               </div>
             </div>
 
@@ -897,7 +1045,7 @@ export class GameUiController {
 
             <label style="display:flex;align-items:center;gap:7px;margin-top:8px;font-size:12px;color:#d6c6ae;cursor:pointer;">
               <input id="chk-gen-to-craft" type="checkbox" />
-              Сразу класть созданный предмет в гнездо Стола Крафта (если свободно)
+              Сразу класть в Стол Крафта
             </label>
           </div>
 
@@ -968,7 +1116,11 @@ export class GameUiController {
             <button id="btn-summon-archer-3" class="small-btn" style="flex:1;">+ Отряд (3)</button>
           </div>
 
-          <div class="settings-section-title">Боевые Волны</div>
+          <div class="settings-section-title">Боевые Волны и Элитные Враги</div>
+          <div style="display:flex;gap:8px;margin-bottom:8px;">
+            <button id="btn-summon-elite-magic" class="small-btn" style="flex:1;color:#90cdf4;border-color:rgba(66,153,225,0.55);">+ Синий Элит</button>
+            <button id="btn-summon-elite-rare" class="small-btn" style="flex:1;color:#ffd166;border-color:rgba(245,158,11,0.6);">+ Жёлтый Элит</button>
+          </div>
           <button id="btn-summon-mixed" class="small-btn primary" style="width:100%;margin-bottom:10px;">
             ⚔ Призвать Смешанный Отряд (2 Гоблина + 2 Лучника)
           </button>
@@ -983,24 +1135,32 @@ export class GameUiController {
           </button>
         </aside>
 
+        <!-- VILLAGE HUB NPC VENDOR & QUEST DRAWER -->
+        <aside id="hub-npc-drawer" class="poe-station-drawer hub-npc-drawer hidden">
+          <div id="hub-npc-content"></div>
+        </aside>
+
         <!-- RIGHT MONUMENTAL CARVED-STONE INVENTORY PANEL [I] (12x5 * 54px = 648px GRID + BOTTOM FLASKS) -->
         <aside id="poe-inventory" class="poe-inventory-drawer hidden">
           <div class="inv-header">
-            <span class="inv-title">Инвентарь и Экипировка [I]</span>
-            <button id="btn-inv-close" class="small-btn" style="padding: 4px 10px;">✕</button>
+            <span class="inv-title">Инвентарь [I]</span>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span id="inv-gold-readout" class="inv-gold-pill" title="Золотые монеты">🪙 Золото: 0</span>
+              <button id="btn-inv-close" class="small-btn" style="padding: 4px 10px;">✕</button>
+            </div>
           </div>
 
           <div id="paperdoll-stage" class="paperdoll-stage">
             <div class="weapon-set-tabs">
-              <span class="ws-tab">Оружие I</span>
-              <span class="ws-tab locked">Оружие II</span>
+              <button id="btn-ws-1" type="button" class="ws-tab active" title="Набор оружия I [X]">Оружие I</button>
+              <button id="btn-ws-2" type="button" class="ws-tab" title="Набор оружия II [X]">Оружие II [X]</button>
             </div>
             <div class="cosmetic-badge-note">Снаряжение</div>
           </div>
 
           <div class="bag-grid-label">
-            <span>Рюкзак (12 &times; 5)</span>
-            <span>[Alt] — тиры роллов &bull; ПКМ — надеть / в станок</span>
+            <span>Рюкзак</span>
+            <span>[Alt] &bull; ПКМ</span>
           </div>
           <div id="poe-bag-grid" class="spatial-grid poe-bag-grid"></div>
         </aside>
@@ -1011,18 +1171,19 @@ export class GameUiController {
           <div id="debug-logs" class="debug-log-list"></div>
         </div>
 
-        <!-- WINDOW 1 [P]: PASSIVE TALENT TREE (МАЛЫЕ, БОЛЬШИЕ, ОСОБЫЕ + ВОЗВЫШЕНИЕ) -->
+        <!-- WINDOW 1 [P]: PASSIVE TALENT TREE -->
         <section id="window-passive-tree" class="build-window-backdrop hidden">
           <div class="build-window-panel">
             <div class="build-win-topbar">
               <div class="build-win-switcher">
                 <button type="button" data-open-bwin="passives" class="build-switch-pill active">🌿 Древо Пассивок [P]</button>
-                <button type="button" data-open-bwin="active_tree" class="build-switch-pill">🔥 Древо Активных Скиллов [K]</button>
-                <button type="button" data-open-bwin="sockets" class="build-switch-pill">💎 Скиллы и Сокеты [G]</button>
+                <button type="button" data-open-bwin="active_tree" class="build-switch-pill">💎 Камни Умений [K]</button>
+                <button type="button" data-open-bwin="support_gems" class="build-switch-pill">💠 Камни Поддержки</button>
+                <button type="button" data-open-bwin="sockets" class="build-switch-pill">⚙ Скиллы и Сокеты [G]</button>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span id="passive-pts-badge" class="build-pts-badge">Очки пассивок: 2</span>
-                <button id="btn-passive-grant" type="button" class="small-btn">+3 Очка (Тест)</button>
+                <button id="btn-passive-grant" type="button" class="small-btn">+3 Очка</button>
                 <button id="btn-passive-respec" type="button" class="small-btn">Сброс</button>
                 <button data-close-bwin="1" type="button" class="small-btn primary">Закрыть [Esc]</button>
               </div>
@@ -1042,18 +1203,19 @@ export class GameUiController {
           </div>
         </section>
 
-        <!-- WINDOW 2 [K]: DIABLO II ACTIVE SKILL TREE -->
+        <!-- WINDOW 2 [K]: ACTIVE SKILL GEMS -->
         <section id="window-active-tree" class="build-window-backdrop hidden">
           <div class="build-window-panel">
             <div class="build-win-topbar">
               <div class="build-win-switcher">
                 <button type="button" data-open-bwin="passives" class="build-switch-pill">🌿 Древо Пассивок [P]</button>
-                <button type="button" data-open-bwin="active_tree" class="build-switch-pill active">🔥 Древо Активных Скиллов [K]</button>
-                <button type="button" data-open-bwin="sockets" class="build-switch-pill">💎 Скиллы и Сокеты [G]</button>
+                <button type="button" data-open-bwin="active_tree" class="build-switch-pill active">💎 Камни Умений [K]</button>
+                <button type="button" data-open-bwin="support_gems" class="build-switch-pill">💠 Камни Поддержки</button>
+                <button type="button" data-open-bwin="sockets" class="build-switch-pill">⚙ Скиллы и Сокеты [G]</button>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
-                <span id="active-pts-badge" class="build-pts-badge">Очки скиллов: 2</span>
-                <button id="btn-active-grant" type="button" class="small-btn">+3 Очка (Тест)</button>
+                <span id="active-pts-badge" class="build-pts-badge">Огранка: 1</span>
+                <button id="btn-active-grant" type="button" class="small-btn">+ Камни и Сферы</button>
                 <button id="btn-active-respec" type="button" class="small-btn">Сброс</button>
                 <button data-close-bwin="1" type="button" class="small-btn primary">Закрыть [Esc]</button>
               </div>
@@ -1066,16 +1228,37 @@ export class GameUiController {
           </div>
         </section>
 
-        <!-- WINDOW 3 [G]: POE 2 SKILLS & SUPPORT GEM SOCKETS (NON-BLOCKING, DRAG SKILLS TO HOTBAR) -->
+        <!-- WINDOW 2B: POE 2 SUPPORT GEMS (STR RED / DEX GREEN / INT BLUE-PURPLE) -->
+        <section id="window-support-gems" class="build-window-backdrop hidden">
+          <div class="build-window-panel">
+            <div class="build-win-topbar">
+              <div class="build-win-switcher">
+                <button type="button" data-open-bwin="passives" class="build-switch-pill">🌿 Древо Пассивок [P]</button>
+                <button type="button" data-open-bwin="active_tree" class="build-switch-pill">💎 Камни Умений [K]</button>
+                <button type="button" data-open-bwin="support_gems" class="build-switch-pill active">💠 Камни Поддержки</button>
+                <button type="button" data-open-bwin="sockets" class="build-switch-pill">⚙ Скиллы и Сокеты [G]</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span id="support-gems-badge" class="build-pts-badge">💠 Заготовки: 1</span>
+                <button id="btn-support-grant" type="button" class="small-btn">+ Камни и Сферы</button>
+                <button data-close-bwin="1" type="button" class="small-btn primary">Закрыть [Esc]</button>
+              </div>
+            </div>
+            <div id="support-gems-body" style="padding:14px 18px;overflow-y:auto;flex:1;"></div>
+          </div>
+        </section>
+
+        <!-- WINDOW 3 [G]: POE 2 SKILLS & SUPPORT GEM SOCKETS -->
         <section id="window-skill-sockets" class="skills-floating-panel hidden">
             <div class="build-win-topbar">
               <div class="build-win-switcher">
                 <button type="button" data-open-bwin="passives" class="build-switch-pill">🌿 Древо Пассивок [P]</button>
-                <button type="button" data-open-bwin="active_tree" class="build-switch-pill">🔥 Древо Активных Скиллов [K]</button>
-                <button type="button" data-open-bwin="sockets" class="build-switch-pill active">💎 Скиллы и Сокеты [G]</button>
+                <button type="button" data-open-bwin="active_tree" class="build-switch-pill">💎 Камни Умений [K]</button>
+                <button type="button" data-open-bwin="support_gems" class="build-switch-pill">💠 Камни Поддержки</button>
+                <button type="button" data-open-bwin="sockets" class="build-switch-pill active">⚙ Скиллы и Сокеты [G]</button>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
-                <span style="font-size:12px;color:#cbb898;">Перетащите иконку скилла на ячейку внизу справа • камень снизу → клик по гнезду (ПКМ — вынуть)</span>
+                <span id="sockets-cap-summary" style="font-size:12px;color:#e2d5be;"></span>
                 <button data-close-bwin="1" type="button" class="small-btn primary">Закрыть [Esc]</button>
               </div>
             </div>
@@ -1085,7 +1268,7 @@ export class GameUiController {
             <div class="support-palette-dock">
               <div style="display:flex;justify-content:space-between;align-items:center;">
                 <span style="font-family:Georgia,serif;font-size:13.5px;color:#f5ead6;text-transform:uppercase;letter-spacing:0.08em;">
-                  Камни Поддержки
+                  Открытые Камни Поддержки
                 </span>
                 <span id="selected-sup-hint" style="font-size:12px;color:#ffd57e;font-weight:600;"></span>
               </div>
@@ -1172,7 +1355,7 @@ export class GameUiController {
 
             <div class="skill-rows-stack">
               <div class="skill-row">
-                <button id="btn-skill-inspect" class="poe-skill-slot utility-btn" title="Лаборатория Визуала [Tab]">${HUD_SVG.gear}</button>
+                <button id="btn-skill-inspect" class="poe-skill-slot utility-btn" title="Лаборатория Визуала [F2]">${HUD_SVG.gear}</button>
                 <div data-hud-slot="LMB" class="poe-skill-slot primary-lmb" title="Слот умения [ЛКМ]">
                   <span class="hud-slot-icon">✊</span>
                   <span class="slot-bind">ЛКМ</span>
@@ -1246,6 +1429,7 @@ export class GameUiController {
           <p class="panel-desc">Версия ${CURRENT_GAME_VERSION} &bull; Тест-полигон приостановлен.</p>
           <div class="menu-nav" style="width: 100%;">
             <button id="btn-pause-resume" class="gothic-btn">Продолжить</button>
+            <button id="btn-pause-save" class="gothic-btn polygon-highlight">Сохранить персонажа</button>
             <button id="btn-pause-settings" class="gothic-btn">Настройки</button>
             <button id="btn-pause-codex" class="gothic-btn">О версии (${CURRENT_GAME_VERSION})</button>
             <button id="btn-pause-mainmenu" class="gothic-btn">В главное меню</button>
@@ -1390,6 +1574,9 @@ export class GameUiController {
     });
 
     this.mainMenuEl = this.q('#screen-main-menu');
+    this.classSelectEl = this.q('#screen-class-select');
+    this.classSelectPedestalsEl = this.q('#class-select-pedestals');
+    this.classSelectInfoEl = this.q('#class-select-info');
     this.storyModalEl = this.q('#modal-story');
     this.codexModalEl = this.q('#modal-codex');
     this.codexTabViewEl = this.q('#view-codex-tab');
@@ -1398,7 +1585,18 @@ export class GameUiController {
     this.pauseModalEl = this.q('#modal-pause');
     this.settingsModalEl = this.q('#modal-settings');
     this.polygonHudEl = this.q('#hud-polygon');
+    this.zoneNameEl = this.q('#hud-zone-name');
     this.inspectorEl = this.q('#polygon-inspector');
+    this.invGoldReadoutEl = this.q('#inv-gold-readout');
+    this.monologueBannerEl = this.q('#monologue-banner');
+    this.monologueSpeakerEl = this.q('#monologue-speaker');
+    this.monologueTextEl = this.q('#monologue-text');
+    this.tabMapOverlayEl = this.q('#act1-tab-map-overlay');
+    this.tabMapCanvasEl = this.q<HTMLCanvasElement>('#act1-tab-map-canvas');
+    this.hubNpcDrawerEl = this.q('#hub-npc-drawer');
+    this.hubNpcContentEl = this.q('#hub-npc-content');
+    this.questTrackerEl = this.q('#act1-quest-tracker');
+    this.buildClassSelectOverlayDom();
 
     this.statsDrawerEl = this.q('#poe-char-sheet');
     this.statsHeroBannerEl = this.q('#stats-hero-banner');
@@ -1427,7 +1625,25 @@ export class GameUiController {
     this.tooltipEl = this.q('#poe-tooltip');
     this.heldGhostEl = this.q('#held-item-ghost');
     this.worldLabelsEl = this.q('#world-labels');
+    this.lootLabelsLayerEl = this.q('#loot-labels-layer');
+    this.heroStatusBarEl = this.q('#hero-status-bar');
+    this.continueGameBtnEl = this.q<HTMLButtonElement>('#btn-menu-continue');
+    this.wsTab1El = this.q<HTMLButtonElement>('#btn-ws-1');
+    this.wsTab2El = this.q<HTMLButtonElement>('#btn-ws-2');
+    this.badgeAttrEl = this.q('#badge-hud-attr');
+    this.badgePassiveEl = this.q('#badge-hud-passive');
+    this.badgeGemsEl = this.q('#badge-hud-gems');
     this.enemyBarsLayerEl = this.q('#enemy-bars-layer');
+
+    const switchWeaponSet = (targetSet: 1 | 2): void => {
+      if (this.world.inventory.setActiveWeaponSet(targetSet)) {
+        this.world.syncVitalsWithEquipment();
+        this.callbacks.onWeaponSetSwapped?.();
+        this.renderInventoryChestAndStats(true);
+      }
+    };
+    this.wsTab1El.addEventListener('click', () => switchWeaponSet(1));
+    this.wsTab2El.addEventListener('click', () => switchWeaponSet(2));
     this.topEnemyBarEl = this.q('#top-enemy-bar');
     this.zoneSubEl = this.q('#hud-zone-sub');
     this.deathOverlayEl = this.q('#death-screen-overlay');
@@ -1458,6 +1674,16 @@ export class GameUiController {
     this.activePtsBadgeEl = this.q('#active-pts-badge');
     this.activeBoardEl = this.q('#active-tree-board');
     this.activeInspectorEl = this.q('#active-skill-inspector');
+
+    this.supportGemsWinEl = this.q('#window-support-gems');
+    this.supportGemsBadgeEl = this.q('#support-gems-badge');
+    this.supportGemsBodyEl = this.q('#support-gems-body');
+    this.q('#btn-support-grant').addEventListener('click', () => {
+      this.world.inventory.grantSandboxSkillGems();
+      this.callbacks.onEquipAudio('jewelry', true);
+      this.renderBuildWindowsDom();
+      this.renderInventoryChestAndStats(true);
+    });
 
     this.skillSocketsWinEl = this.q('#window-skill-sockets');
     this.socketsListEl = this.q('#poe2-sockets-list');
@@ -1596,15 +1822,54 @@ export class GameUiController {
     `;
   }
 
+  public setSaveSummary(summary: SaveSummaryInfo | null): void {
+    if (!summary) {
+      this.continueGameBtnEl.classList.add('hidden');
+      return;
+    }
+    this.continueGameBtnEl.innerHTML = `Продолжить <span class="btn-badge">Ур. ${summary.level} • ${summary.classTitle}</span>`;
+    this.continueGameBtnEl.classList.remove('hidden');
+  }
+
+  public onInventoryMutated(): void {
+    this.renderInventoryChestAndStats(true);
+    this.lastRenderedNpcKey = '';
+    this.renderHubNpcDrawerDom();
+    if (this.activeBuildWindow === 'active_tree') {
+      this.renderActiveSkillTreeDom();
+    } else if (this.activeBuildWindow === 'support_gems') {
+      this.renderSupportGemsDom();
+    } else if (this.activeBuildWindow === 'sockets') {
+      this.renderSkillSocketsDom();
+    } else if (this.activeBuildWindow === 'passives') {
+      this.renderPassiveTreeDom();
+    }
+  }
+
   private wireMainMenuAndCodex(): void {
+    this.continueGameBtnEl.addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.callbacks.onContinueSavedGame?.();
+    });
+
     this.q('#btn-menu-play').addEventListener('click', () => {
       this.callbacks.onUiSound(true);
-      this.stateMachine.transitionTo('STORY_PREVIEW');
+      if (this.callbacks.onOpenClassSelect) {
+        this.callbacks.onOpenClassSelect();
+      } else {
+        this.stateMachine.transitionTo('CLASS_SELECT');
+      }
     });
 
     this.q('#btn-menu-polygon').addEventListener('click', () => {
       this.callbacks.onUiSound(true);
-      this.stateMachine.transitionTo('TEST_POLYGON');
+      if (this.callbacks.onStartSandboxPolygon) {
+        this.callbacks.onStartSandboxPolygon();
+      } else if (this.callbacks.onStartNewGame) {
+        this.callbacks.onStartNewGame();
+      } else {
+        this.stateMachine.transitionTo('TEST_POLYGON');
+      }
     });
 
     this.q('#btn-menu-settings').addEventListener('click', () => {
@@ -1691,6 +1956,11 @@ export class GameUiController {
       this.stateMachine.transitionTo('TEST_POLYGON');
     });
 
+    this.q('#btn-pause-save').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.callbacks.onManualSaveGame?.();
+    });
+
     this.q('#btn-pause-settings').addEventListener('click', () => {
       this.callbacks.onUiSound();
       this.stateMachine.setSettingsOpen(true);
@@ -1698,6 +1968,7 @@ export class GameUiController {
 
     this.q('#btn-pause-mainmenu').addEventListener('click', () => {
       this.callbacks.onUiSound();
+      this.callbacks.onAutoSaveRequested?.();
       this.setInventoryOpen(false);
       this.setStatsSheetOpen(false);
       this.openBuildWindow('none');
@@ -2335,9 +2606,141 @@ export class GameUiController {
       this.renderPassiveTreeDom();
     } else if (this.activeBuildWindow === 'active_tree') {
       this.renderActiveSkillTreeDom();
+    } else if (this.activeBuildWindow === 'support_gems') {
+      this.renderSupportGemsDom();
     } else if (this.activeBuildWindow === 'sockets') {
       this.renderSkillSocketsDom();
     }
+  }
+
+  private renderSupportGemsDom(): void {
+    const inv = this.world.inventory;
+    const classId = inv.getActiveClassId();
+    const uncutSup = inv.getUncutSupportGems();
+    const { capacity, used } = inv.getSupportGemCapacitySummary(classId);
+    const sheet = inv.computeManualSheet();
+
+    this.supportGemsBadgeEl.textContent = `💠 Заготовки поддержки: ${uncutSup}`;
+
+    const tabs: Array<{ attr: SupportGemAttribute; label: string; color: string; val: number }> = [
+      { attr: 'str', label: '🔴 Сила', color: '#f56565', val: sheet.attributes.str },
+      { attr: 'dex', label: '🟢 Ловкость', color: '#48bb78', val: sheet.attributes.dex },
+      { attr: 'int', label: '🔵 Интеллект', color: '#818cf8', val: sheet.attributes.int },
+    ];
+
+    const tabsHtml = tabs
+      .map((t) => {
+        const active = t.attr === this.selectedSupportAttrTab;
+        return `
+          <button
+            type="button"
+            data-sup-attr-tab="${t.attr}"
+            class="build-switch-pill${active ? ' active' : ''}"
+            style="border-color:${active ? t.color : 'rgba(180,150,100,0.28)'};"
+          >
+            ${t.label} • ${used[t.attr]}/${capacity[t.attr]}
+          </button>
+        `;
+      })
+      .join('');
+
+    const curAttr = this.selectedSupportAttrTab;
+    const curTabMeta = tabs.find((t) => t.attr === curAttr)!;
+    const gemsForAttr = ALL_SUPPORT_GEM_IDS.map((id) => SUPPORT_GEM_DEFINITIONS[id]).filter(
+      (g) => g.attribute === curAttr
+    );
+
+    const tiersHtml = SUPPORT_GEM_TIERS.map((tierDef) => {
+      const list = gemsForAttr.filter((g) => g.tier === tierDef.tier);
+      const cardsHtml = list
+        .map((g) => {
+          const unlocked = inv.isSupportGemUnlocked(g.id);
+          const chk = inv.checkSupportGemCutState(g.id);
+          return `
+            <div style="background:rgba(16,18,26,0.92);border:1px solid ${unlocked ? g.colorHex : 'rgba(160,140,110,0.24)'};border-left:4px solid ${g.colorHex};border-radius:6px;padding:10px 12px;display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <strong style="color:#fff4df;font-size:13.5px;">${g.icon} ${g.name}</strong>
+                  <span style="font-size:11px;color:#90cdf4;">Мана &times;${g.manaCostMultiplier.toFixed(2)}</span>
+                </div>
+                <div style="font-size:12px;color:#cbbba2;margin-top:4px;line-height:1.35;">${g.description}</div>
+                <div style="font-size:11px;color:#8e9aad;margin-top:5px;">
+                  Треб.: Ур. ${g.reqLevel}
+                </div>
+              </div>
+              <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;">
+                ${
+                  unlocked
+                    ? `<span style="font-size:11.5px;color:#68d391;font-weight:700;">✓ Открыт</span>
+                       <button type="button" data-goto-sockets="${g.id}" class="small-btn primary">В сокеты [G]</button>`
+                    : `<button type="button" data-cut-sup="${g.id}" class="small-btn${chk.canCut ? ' primary' : ''}" ${chk.canCut ? '' : 'disabled'} title="${chk.reason ?? ''}">
+                         ${chk.canCut ? '💠 Вырезать' : (chk.reason ?? 'Недоступно')}
+                       </button>`
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `
+        <div style="margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;border-bottom:1px solid rgba(196,158,92,0.24);padding-bottom:4px;">
+            <span style="font-family:Georgia,serif;font-size:14px;color:#f5d58e;letter-spacing:0.04em;">${tierDef.title}</span>
+            <span style="font-size:11.5px;color:#9ea9ba;">Ур. ${tierDef.reqLevel}+</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px;">
+            ${cardsHtml}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    this.supportGemsBodyEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;padding:10px 12px;background:rgba(20,18,16,0.75);border:1px solid rgba(196,158,92,0.28);border-radius:6px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">${tabsHtml}</div>
+        <div style="font-size:12px;color:#d6c7ad;">
+          Вместимость: <strong>1 камень за каждые 5 статов</strong> &bull;
+          <span style="color:${curTabMeta.color};font-weight:700;">${curTabMeta.label}: ${curTabMeta.val} → ${used[curAttr]}/${capacity[curAttr]}</span>
+        </div>
+      </div>
+      ${tiersHtml}
+    `;
+
+    this.supportGemsBodyEl
+      .querySelectorAll<HTMLButtonElement>('[data-sup-attr-tab]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.selectedSupportAttrTab = btn.dataset.supAttrTab as SupportGemAttribute;
+          this.callbacks.onUiSound();
+          this.renderSupportGemsDom();
+        });
+      });
+
+    this.supportGemsBodyEl
+      .querySelectorAll<HTMLButtonElement>('[data-cut-sup]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const gid = btn.dataset.cutSup as SupportGemId;
+          const res = inv.cutSupportGem(gid);
+          if (res.ok) {
+            this.selectedSupportGemId = gid;
+            this.callbacks.onEquipAudio('jewelry', true);
+            this.renderSupportGemsDom();
+            this.renderInventoryChestAndStats(true);
+          }
+        });
+      });
+
+    this.supportGemsBodyEl
+      .querySelectorAll<HTMLButtonElement>('[data-goto-sockets]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.selectedSupportGemId = btn.dataset.gotoSockets as SupportGemId;
+          this.callbacks.onUiSound();
+          this.openBuildWindow('sockets');
+        });
+      });
   }
 
   private renderPassiveTreeDom(): void {
@@ -2564,65 +2967,95 @@ export class GameUiController {
     const inv = this.world.inventory;
     const classId = inv.getActiveClassId();
     const defs = inv.getClassActiveSkillDefs(classId);
-    const pts = inv.getAvailableActiveSkillPoints(classId);
+    const heroLvl = inv.getLevel();
+    const uncut = inv.getUncutSkillGems();
+    const levelGems = inv.getSkillLevelGems();
 
-    this.activePtsBadgeEl.textContent = `Очки скиллов: ${pts}`;
+    const levelGemEntries = Object.entries(levelGems)
+      .filter(([, count]) => count > 0)
+      .sort((a, b) => Number(a[0]) - Number(b[0]));
+    const lvlGemsLabel =
+      levelGemEntries.length > 0
+        ? levelGemEntries.map(([lvl, cnt]) => `Ур.${lvl}×${cnt}`).join(' ')
+        : 'нет';
+
+    this.activePtsBadgeEl.innerHTML = `💎 Неогранённые: <strong style="color:#5eead4;">${uncut}</strong> &bull; ⬆ Камни ур.: <strong style="color:#d8b4fe;">${lvlGemsLabel}</strong>`;
 
     if (!this.selectedActiveSkillId || !defs.some((d) => d.id === this.selectedActiveSkillId)) {
       this.selectedActiveSkillId = defs[0]?.id ?? null;
     }
 
-    const lines: string[] = [];
-    for (const def of defs) {
-      for (const preId of def.prerequisites) {
-        const parent = defs.find((p) => p.id === preId);
-        if (!parent) continue;
-        const pRank = inv.getActiveSkillRank(parent.id, classId);
-        const cRank = inv.getActiveSkillRank(def.id, classId);
-        const lit = pRank > 0 && cRank > 0;
-        lines.push(
-          `<line x1="${parent.xPct}" y1="${parent.yPct}" x2="${def.xPct}" y2="${def.yPct}" stroke="${lit ? '#ffd57e' : pRank > 0 ? '#a8824c' : '#3d352a'}" stroke-width="${lit ? '0.9' : '0.55'}" />`
-        );
-      }
-    }
+      const sectorsHtml = SKILL_GEM_CIRCLES.map((sec) => {
+      const sectorUnlocked = heroLvl >= sec.reqLevel;
+      const sectorSkills = defs.filter((d) => d.sector === sec.sector);
+      const cardsHtml =
+        sectorSkills.length > 0
+          ? sectorSkills
+              .map((def) => {
+                const r = inv.getActiveSkillRank(def.id, classId);
+                const cutChk = inv.checkSkillGemCutState(def.id, classId);
+                const upChk = inv.checkSkillGemUpgradeState(def.id, undefined, classId);
+                const stCls =
+                  r > 0
+                    ? 'state-allocated'
+                    : cutChk.canCut
+                      ? 'state-available'
+                      : 'state-locked';
+                const selCls = this.selectedActiveSkillId === def.id ? ' selected' : '';
+                const ailBadge = def.ailmentTag
+                  ? `<span class="gem-ailment-tag" style="border-color:${AILMENT_META[def.ailmentTag].colorHex};color:${AILMENT_META[def.ailmentTag].colorHex};">${AILMENT_META[def.ailmentTag].shortIcon} ${AILMENT_META[def.ailmentTag].nameRu}</span>`
+                  : '';
 
-    const cardsHtml = defs
-      .map((def) => {
-        const r = inv.getActiveSkillRank(def.id, classId);
-        const chk = inv.checkActiveSkillUnlockState(def.id, classId);
-        const stCls =
-          r > 0 ? 'state-allocated' : chk.canAllocate ? 'state-available' : 'state-locked';
-        const selCls = this.selectedActiveSkillId === def.id ? ' selected' : '';
-        return `
-          <div
-            data-askill="${def.id}"
-            class="d2-skill-card ${stCls}${selCls}"
-            style="left:${def.xPct}%;top:${def.yPct}%;border-left:4px solid ${def.accentHex};"
-          >
-            <div class="d2-skill-icon-box">${def.icon}</div>
-            <div style="flex:1;min-width:0;">
-              <div style="font-family:Georgia,serif;font-size:13.5px;font-weight:700;color:#fff2dc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                ${def.name}
-              </div>
-              <div style="font-size:11.5px;color:#cbbba2;margin-top:2px;">
-                Ур. скилла: <strong style="color:#ffd57e;">${r}/${def.maxRank}</strong> &bull; Герой ${def.reqLevel}+
-              </div>
-            </div>
-            ${
-              chk.canAllocate
-                ? `<button type="button" data-alloc-askill="${def.id}" class="d2-skill-plus-btn" title="Повысить ранг скилла">+</button>`
-                : ''
-            }
-          </div>`;
-      })
-      .join('');
+                let actionBtn = '';
+                if (r <= 0 && cutChk.canCut) {
+                  actionBtn = `<button type="button" data-cut-askill="${def.id}" class="gem-action-btn cut" title="Вырезать из Неогранённого камня умения">💎 Вырезать</button>`;
+                } else if (r > 0 && upChk.canUpgrade && upChk.targetLevel !== null) {
+                  actionBtn = `<button type="button" data-up-askill="${def.id}" data-up-lvl="${upChk.targetLevel}" class="gem-action-btn upgrade" title="Повысить Камнем уровня умения">⬆ Ур.${upChk.targetLevel}</button>`;
+                }
 
-    this.activeBoardEl.innerHTML = `
-      <svg class="tree-links-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
-        ${lines.join('')}
-      </svg>
-      ${cardsHtml}
-    `;
+                return `
+                  <div
+                    data-askill="${def.id}"
+                    class="poe2-gem-card ${stCls}${selCls}"
+                    style="border-left:4px solid ${def.accentHex};"
+                  >
+                    <div class="d2-skill-icon-box">${def.icon}</div>
+                    <div style="flex:1;min-width:0;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span style="font-family:Georgia,serif;font-size:13.5px;font-weight:700;color:#fff2dc;">${def.name}</span>
+                        ${ailBadge}
+                      </div>
+                      <div style="font-size:11.5px;color:#cbbba2;margin-top:3px;">
+                        ${
+                          r > 0
+                            ? `Камень: <strong style="color:#ffd57e;">Ур. ${r}/${def.maxRank}</strong>`
+                            : `<span style="color:#94a3b8;">Не вырезано</span>`
+                        } &bull; Мана: ${
+                          def.baseManaCost <= 0
+                            ? 0
+                            : Math.round(def.baseManaCost * (1 + (Math.max(1, r) - 1) * 0.05))
+                        }
+                      </div>
+                    </div>
+                    ${actionBtn}
+                  </div>`;
+              })
+              .join('')
+          : `<div class="poe2-circle-reserved">Ячейка прогрессии зарезервирована под камни умений Круга ${sec.sector} (открывается с ${sec.reqLevel} ур. героя)</div>`;
+
+      return `
+        <div class="poe2-gem-sector ${sectorUnlocked ? 'unlocked' : 'locked'}">
+          <div class="poe2-sector-head">
+            <span class="poe2-sector-title">${sec.title}</span>
+            <span class="poe2-sector-sub">${sectorUnlocked ? sec.subtitle : `Закрыто • нужен ${sec.reqLevel} ур. героя`}</span>
+          </div>
+          <div class="poe2-sector-grid">
+            ${cardsHtml}
+          </div>
+        </div>`;
+    }).join('');
+
+    this.activeBoardEl.innerHTML = `<div class="poe2-gem-pool-scroll">${sectorsHtml}</div>`;
 
     this.activeBoardEl.querySelectorAll<HTMLElement>('[data-askill]').forEach((card) => {
       const sid = card.dataset.askill!;
@@ -2631,25 +3064,42 @@ export class GameUiController {
           this.selectedActiveSkillId = sid;
           this.renderActiveSkillInspector();
           this.activeBoardEl
-            .querySelectorAll('.d2-skill-card')
+            .querySelectorAll('.poe2-gem-card')
             .forEach((c) => c.classList.toggle('selected', (c as HTMLElement).dataset.askill === sid));
         }
       });
       card.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('[data-alloc-askill]')) return;
+        if ((e.target as HTMLElement).closest('button')) return;
         this.selectedActiveSkillId = sid;
         this.callbacks.onUiSound();
         this.renderActiveSkillTreeDom();
       });
     });
 
-    this.activeBoardEl.querySelectorAll<HTMLButtonElement>('[data-alloc-askill]').forEach((btn) => {
+    this.activeBoardEl.querySelectorAll<HTMLButtonElement>('[data-cut-askill]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const sid = btn.dataset.allocAskill!;
+        const sid = btn.dataset.cutAskill!;
         this.selectedActiveSkillId = sid;
-        if (inv.allocateActiveSkillRank(sid, classId)) {
+        const res = inv.cutSkillGem(sid, classId);
+        if (res.ok) {
           this.callbacks.onUiSound(true);
+          this.callbacks.onAutoSaveRequested?.();
+          this.renderActiveSkillTreeDom();
+        }
+      });
+    });
+
+    this.activeBoardEl.querySelectorAll<HTMLButtonElement>('[data-up-askill]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = btn.dataset.upAskill!;
+        const targetLvl = Number(btn.dataset.upLvl);
+        this.selectedActiveSkillId = sid;
+        const res = inv.upgradeSkillWithLevelGem(sid, targetLvl, classId);
+        if (res.ok) {
+          this.callbacks.onUiSound(true);
+          this.callbacks.onAutoSaveRequested?.();
           this.renderActiveSkillTreeDom();
         }
       });
@@ -2666,22 +3116,52 @@ export class GameUiController {
     if (!def) return;
 
     const r = inv.getActiveSkillRank(def.id, classId);
-    const chk = inv.checkActiveSkillUnlockState(def.id, classId);
+    const st = inv.getActiveSkillState(def.id, classId);
+    const cutChk = inv.checkSkillGemCutState(def.id, classId);
+    const upChk = inv.checkSkillGemUpgradeState(def.id, undefined, classId);
     const previewRank = Math.max(1, r);
     const dmgPct = Math.round(
       def.baseDamageMultiplier * (1 + ((previewRank - 1) * def.damagePerRankPct) / 100) * 100
     );
+    const rankManaCost =
+      def.baseManaCost <= 0
+        ? 0
+        : Math.max(1, Math.round(def.baseManaCost * (1 + (previewRank - 1) * 0.05)));
+    const ailInfo = def.ailmentTag
+      ? `<div>&bull; Статус: <strong style="color:${AILMENT_META[def.ailmentTag].colorHex};">${AILMENT_META[def.ailmentTag].shortIcon} ${AILMENT_META[def.ailmentTag].nameRu} (${def.ailmentChancePct ?? 50}%)</strong></div>`
+      : '';
+
+    let actionHtml = '';
+    if (r <= 0) {
+      actionHtml = cutChk.canCut
+        ? `<button id="btn-insp-cut-gem" type="button" class="gothic-btn" style="width:100%;text-align:center;padding:10px;">
+            💎 Вырезать камень (Ур. 1)
+          </button>`
+        : `<div style="padding:8px 10px;background:rgba(48,22,22,0.55);border:1px solid #8a4343;font-size:12px;color:#feb2b2;text-align:center;">
+            ${cutChk.reason ?? 'Недоступно'}
+          </div>`;
+    } else {
+      actionHtml = upChk.canUpgrade && upChk.targetLevel !== null
+        ? `<button id="btn-insp-upgrade-gem" type="button" class="gothic-btn" style="width:100%;text-align:center;padding:10px;">
+            ⬆ Повысить Камнем уровня до Ур. ${upChk.targetLevel}
+          </button>`
+        : `<div style="padding:8px 10px;background:rgba(34,28,44,0.65);border:1px solid #6b46c1;font-size:12px;color:#d8b4fe;text-align:center;">
+            ${upChk.reason ?? 'Выбивайте Камни уровня выше текущего с врагов'}
+          </div>`;
+    }
 
     this.activeInspectorEl.innerHTML = `
       <div>
         <div style="font-size:10.5px;letter-spacing:0.14em;text-transform:uppercase;color:${def.accentHex};margin-bottom:5px;">
-          Активное умение
+          Круг ${def.sector} &bull; Камень умения (PoE 2)
         </div>
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
           <span style="font-size:32px;">${def.icon}</span>
           <div>
             <div style="font-family:Georgia,serif;font-size:18px;font-weight:700;color:#fff3de;">${def.name}</div>
-            <div style="font-size:12px;color:#cbbba2;">Уровень умения: <strong>${r} / ${def.maxRank}</strong> &bull; Треб. ур. героя: ${def.reqLevel}</div>
+            <div style="font-size:12px;color:#cbbba2;">
+              ${r > 0 ? `Уровень камня: <strong>${r} / ${def.maxRank}</strong> &bull; Гнёзд: <strong>${st?.socketCount ?? 1}</strong>` : `Требуется ${def.reqLevel} ур. героя`}
+            </div>
           </div>
         </div>
 
@@ -2690,27 +3170,20 @@ export class GameUiController {
         </div>
 
         <div style="padding:10px 12px;background:rgba(12,15,22,0.92);border-left:3px solid ${def.accentHex};font-size:12.5px;line-height:1.6;">
-          <div>&bull; Множитель урона атаки: <strong style="color:#ffd57e;">${dmgPct}%</strong> (+${def.damagePerRankPct}% за ранг)</div>
-          <div>&bull; Базовая стоимость маны: <strong style="color:#90cdf4;">${def.baseManaCost} MP</strong></div>
-          <div>&bull; Перезарядка: <strong>${def.baseCooldownSec > 0 ? `${def.baseCooldownSec.toFixed(1)} сек.` : 'Мгновенно (по скор. атаки)'}</strong></div>
-          <div>&bull; Радиус поражения: <strong>${def.baseRadius.toFixed(1)} м</strong></div>
+          <div>&bull; Множитель урона: <strong style="color:#ffd57e;">${dmgPct}%</strong> (+${def.damagePerRankPct}% за ур. камня)</div>
+          <div>&bull; Стоимость маны (Ур. ${previewRank}): <strong style="color:#90cdf4;">${rankManaCost} MP</strong></div>
+          <div>&bull; Перезарядка: <strong>${def.baseCooldownSec > 0 ? `${def.baseCooldownSec.toFixed(1)} сек.` : 'Мгновенно'}</strong></div>
+          <div>&bull; Радиус: <strong>${def.baseRadius.toFixed(1)} м</strong></div>
+          ${ailInfo}
         </div>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px;">
-        ${
-          chk.canAllocate
-            ? `<button id="btn-insp-alloc-active" type="button" class="gothic-btn" style="width:100%;text-align:center;padding:10px;">
-                ${r === 0 ? 'Изучить умение (Ур. 1)' : `Повысить до Ур. ${r + 1}`}
-              </button>`
-            : `<div style="padding:8px 10px;background:rgba(48,22,22,0.55);border:1px solid #8a4343;font-size:12px;color:#feb2b2;text-align:center;">
-                ${chk.reason ?? 'Недоступно'}
-              </div>`
-        }
+        ${actionHtml}
         ${
           r > 0
             ? `<button id="btn-goto-sockets" type="button" class="small-btn primary" style="width:100%;padding:8px;">
-                💎 Настроить сокеты и слот в окне [G] &rarr;
+                💎 Настроить гнёзда поддержки в окне [G] &rarr;
               </button>`
             : ''
         }
@@ -2718,10 +3191,21 @@ export class GameUiController {
     `;
 
     this.activeInspectorEl
-      .querySelector<HTMLButtonElement>('#btn-insp-alloc-active')
+      .querySelector<HTMLButtonElement>('#btn-insp-cut-gem')
       ?.addEventListener('click', () => {
-        if (inv.allocateActiveSkillRank(def.id, classId)) {
+        if (inv.cutSkillGem(def.id, classId).ok) {
           this.callbacks.onUiSound(true);
+          this.callbacks.onAutoSaveRequested?.();
+          this.renderActiveSkillTreeDom();
+        }
+      });
+
+    this.activeInspectorEl
+      .querySelector<HTMLButtonElement>('#btn-insp-upgrade-gem')
+      ?.addEventListener('click', () => {
+        if (inv.upgradeSkillWithLevelGem(def.id, undefined, classId).ok) {
+          this.callbacks.onUiSound(true);
+          this.callbacks.onAutoSaveRequested?.();
           this.renderActiveSkillTreeDom();
         }
       });
@@ -2786,17 +3270,39 @@ export class GameUiController {
               >${hb.label}</button>`
           ).join('');
 
+          const orbButtonsHtml = (['lesser', 'greater', 'perfect'] as JewellerOrbKind[])
+            .map((ok) => {
+              const meta = JEWELLER_ORB_META[ok];
+              const count = inv.getJewellerOrbCount(ok);
+              const chk = canExpandSkillSocketsWithOrb(st.socketCount, ok);
+              if (!chk.ok && st.socketCount >= meta.targetSockets) return '';
+              const enabled = chk.ok && count > 0;
+              return `
+                <button
+                  type="button"
+                  data-orb-skill="${def.id}"
+                  data-orb-kind="${ok}"
+                  class="small-btn${enabled ? ' primary' : ''}"
+                  ${enabled ? '' : 'disabled'}
+                  style="padding:3px 7px;font-size:11px;"
+                  title="${meta.name}: до ${meta.targetSockets} гнёзд"
+                >${meta.icon} →${meta.targetSockets} [${count}]</button>
+              `;
+            })
+            .filter(Boolean)
+            .join('');
+
           return `
             <div class="poe2-skill-row" style="border-left-color:${def.accentHex};">
               <div>
                 <div style="display:flex;align-items:center;gap:10px;">
-                  <div class="d2-skill-icon-box skill-drag-handle" data-drag-skill="${def.id}" data-drag-icon="${def.icon}" title="Перетащите на ячейку внизу справа" style="border-color:${def.accentHex};">${def.icon}</div>
+                  <div class="d2-skill-icon-box skill-drag-handle" data-drag-skill="${def.id}" data-drag-icon="${def.icon}" style="border-color:${def.accentHex};">${def.icon}</div>
                   <div>
                     <div style="font-family:Georgia,serif;font-size:16px;font-weight:700;color:#fff3de;">
-                      ${def.name} <span style="font-size:12px;color:#ffd57e;">(Ур. ${comp.rank})</span>
+                      ${def.name} <span style="font-size:12px;color:#ffd57e;">Ур. ${comp.rank}</span>
                     </div>
                     <div style="font-size:12px;color:#b8aa95;margin-top:2px;">
-                      Урон удара: <strong style="color:#fbd38d;">~${estHitDmg}</strong> &bull; Мана: <strong style="color:#90cdf4;">${comp.finalManaCost}</strong> &bull; КД: <strong>${comp.finalCooldownSec > 0 ? `${comp.finalCooldownSec.toFixed(1)}с` : '0с'}</strong>
+                      Урон: <strong style="color:#fbd38d;">~${estHitDmg}</strong> &bull; Мана: <strong style="color:#90cdf4;">${comp.finalManaCost}</strong> &bull; КД: <strong>${comp.finalCooldownSec > 0 ? `${comp.finalCooldownSec.toFixed(1)}с` : '0с'}</strong>
                     </div>
                   </div>
                 </div>
@@ -2811,9 +3317,10 @@ export class GameUiController {
               </div>
 
               <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
-                <button type="button" data-roll-sockets="${def.id}" class="small-btn" title="Изменить число гнёзд (1–4)">
-                  🎲 Гнёзда: ${st.socketCount}/4
-                </button>
+                <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+                  <span style="font-size:11.5px;color:#ffd57e;font-weight:700;">Гнёзда: ${st.socketCount}/${MAX_SKILL_SOCKETS}</span>
+                  ${orbButtonsHtml}
+                </div>
                 <span style="font-size:11px;color:#9ea9ba;">Радиус: ${comp.effectiveRadius.toFixed(1)}м &bull; Скор.: &times;${comp.speedMultiplier.toFixed(2)}</span>
               </div>
             </div>
@@ -2822,7 +3329,7 @@ export class GameUiController {
         .join('');
     }
 
-    // Wire socket clicks, hotbar bind pills, and socket count reroll buttons
+    // Wire socket clicks, hotbar bind pills, and Jeweller's Orb expansion buttons
     this.socketsListEl.querySelectorAll<HTMLElement>('[data-drag-skill]').forEach((h) => {
       h.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
@@ -2838,13 +3345,15 @@ export class GameUiController {
         sockBtn.addEventListener('click', () => {
           const cur = inv.getActiveSkillState(skillId, classId)?.sockets[idx] ?? null;
           const nextGem = cur === this.selectedSupportGemId ? null : this.selectedSupportGemId;
-          inv.socketSupportGem(skillId, idx, nextGem, classId);
-          this.callbacks.onEquipAudio('jewelry', nextGem !== null);
+          const res = inv.socketSupportGem(skillId, idx, nextGem, classId);
+          this.socketFeedbackMsg = res.ok ? '' : (res.reason ?? 'Нельзя вставить');
+          this.callbacks.onEquipAudio('jewelry', res.ok && nextGem !== null);
           this.renderSkillSocketsDom();
         });
         sockBtn.addEventListener('contextmenu', (e) => {
           e.preventDefault();
           inv.socketSupportGem(skillId, idx, null, classId);
+          this.socketFeedbackMsg = '';
           this.callbacks.onEquipAudio('jewelry', false);
           this.renderSkillSocketsDom();
         });
@@ -2864,22 +3373,36 @@ export class GameUiController {
       });
 
     this.socketsListEl
-      .querySelectorAll<HTMLButtonElement>('[data-roll-sockets]')
-      .forEach((rollBtn) => {
-        rollBtn.addEventListener('click', () => {
-          const skillId = rollBtn.dataset.rollSockets!;
-          inv.rollSkillSockets(skillId, classId);
-          this.callbacks.onEquipAudio('jewelry', true);
+      .querySelectorAll<HTMLButtonElement>('[data-orb-skill]')
+      .forEach((orbBtn) => {
+        orbBtn.addEventListener('click', () => {
+          const skillId = orbBtn.dataset.orbSkill!;
+          const orbKind = orbBtn.dataset.orbKind as JewellerOrbKind;
+          const res = inv.expandSkillSocketsWithOrb(skillId, orbKind, classId);
+          this.socketFeedbackMsg = res.ok ? '' : (res.reason ?? '');
+          this.callbacks.onEquipAudio('jewelry', res.ok);
           this.renderSkillSocketsDom();
+          this.renderInventoryChestAndStats(true);
         });
       });
 
-    // Render bottom 6 Support Gems palette
-    const activeSup = SUPPORT_GEM_DEFINITIONS[this.selectedSupportGemId];
-    this.q('#selected-sup-hint').textContent =
-      `Активен для вставки: ${activeSup.icon} ${activeSup.shortName} (Мана ×${activeSup.manaCostMultiplier.toFixed(2)})`;
+    // Render attribute capacity summary & bottom unlocked Support Gems palette
+    const { capacity, used } = inv.getSupportGemCapacitySummary(classId);
+    const capEl = this.root.querySelector('#sockets-cap-summary');
+    if (capEl) {
+      capEl.innerHTML = `<span style="color:#f56565;">🔴 ${used.str}/${capacity.str}</span> &bull; <span style="color:#48bb78;">🟢 ${used.dex}/${capacity.dex}</span> &bull; <span style="color:#818cf8;">🔵 ${used.int}/${capacity.int}</span>`;
+    }
 
-    this.supportPaletteEl.innerHTML = ALL_SUPPORT_GEM_IDS.map((gid) => {
+    const unlockedList = inv.getUnlockedSupportGems();
+    if (unlockedList.length > 0 && !inv.isSupportGemUnlocked(this.selectedSupportGemId)) {
+      this.selectedSupportGemId = unlockedList[0]!;
+    }
+    const activeSup = SUPPORT_GEM_DEFINITIONS[this.selectedSupportGemId];
+    this.q('#selected-sup-hint').textContent = this.socketFeedbackMsg
+      ? `⚠ ${this.socketFeedbackMsg}`
+      : `${activeSup.icon} ${activeSup.shortName} • Мана ×${activeSup.manaCostMultiplier.toFixed(2)}`;
+
+    this.supportPaletteEl.innerHTML = unlockedList.map((gid) => {
       const g = SUPPORT_GEM_DEFINITIONS[gid];
       const isSel = gid === this.selectedSupportGemId;
       return `
@@ -3351,6 +3874,9 @@ export class GameUiController {
 
     const inv = this.world.inventory;
     const heldId = this.heldState?.item.instanceId ?? null;
+    if (this.invGoldReadoutEl) {
+      this.invGoldReadoutEl.textContent = `🪙 Золото: ${inv.getGold()}`;
+    }
 
     // 1. Paperdoll Slots (10 Combat + 1 Cosmetic + 2 Flasks directly under Belt!)
     const flaskHud = this.world.getFlaskHudState();
@@ -3595,9 +4121,9 @@ export class GameUiController {
     `;
 
     const attrSpecs: Array<{ key: keyof BaseAttributes; name: string; hex: string }> = [
-      { key: 'str', name: 'Сила (STR)', hex: '#E53E3E' },
-      { key: 'dex', name: 'Ловкость (DEX)', hex: '#38A169' },
-      { key: 'int', name: 'Интеллект (INT)', hex: '#3182CE' },
+      { key: 'str', name: 'Сила', hex: '#E53E3E' },
+      { key: 'dex', name: 'Ловкость', hex: '#38A169' },
+      { key: 'int', name: 'Интеллект', hex: '#3182CE' },
     ];
 
     this.attrListEl.innerHTML =
@@ -3656,29 +4182,29 @@ export class GameUiController {
 
     this.statsTablesColEl.innerHTML = `
       <div class="stat-card-block">
-        <div class="stat-card-header">Ресурсы и Восстановление (Ур. ${sheet.level})</div>
+        <div class="stat-card-header">Ресурсы и Восстановление</div>
         <div class="stat-kv-row">
-          <span>Здоровье (HP)</span>
-          <span class="stat-kv-val">${Math.floor(p.hp)} / ${sheet.maxHp} <span style="color:#68d391;font-size:11.5px;">(+${sheet.hpRegenPerSec.toFixed(1)}/с)</span></span>
+          <span>Здоровье</span>
+          <span class="stat-kv-val">${Math.floor(p.hp)} / ${sheet.maxHp} <span style="color:#68d391;font-size:11.5px;">+${sheet.hpRegenPerSec.toFixed(1)}/с</span></span>
         </div>
         <div class="stat-kv-row">
           <span style="color:#63b3ed;">Энергетический щит</span>
           <span class="stat-kv-val" style="color:#63b3ed;">${Math.floor(p.energyShield)} / ${sheet.maxEnergyShield}</span>
         </div>
         <div class="stat-kv-row">
-          <span>Мана (MP)</span>
-          <span class="stat-kv-val">${Math.floor(p.mana)} / ${sheet.maxMana} <span style="color:#63b3ed;font-size:11.5px;">(+${sheet.manaRegenPerSec.toFixed(2)}/с, +${sheet.manaOnHit} за удар)</span></span>
+          <span>Мана</span>
+          <span class="stat-kv-val">${Math.floor(p.mana)} / ${sheet.maxMana} <span style="color:#63b3ed;font-size:11.5px;">+${sheet.manaRegenPerSec.toFixed(2)}/с</span></span>
         </div>
       </div>
 
       <div class="stat-card-block">
         <div class="stat-card-header">Защита и Мобильность</div>
         <div class="stat-kv-row">
-          <span style="color:#A0AEC0;">🛡 Броня (Срез физ. урона)</span>
+          <span style="color:#A0AEC0;">🛡 Броня</span>
           <span class="stat-kv-val">${sheet.armor} &rarr; <span style="color:#ffd07b;">${sheet.physDamageReductionPct.toFixed(1)}%</span></span>
         </div>
         <div class="stat-kv-row">
-          <span style="color:#68d391;">🍃 Уворот (Шанс уклонения)</span>
+          <span style="color:#68d391;">🍃 Уворот</span>
           <span class="stat-kv-val">${sheet.evasion} &rarr; <span style="color:#68d391;">${sheet.estimatedEvadeChancePct.toFixed(1)}%</span></span>
         </div>
         <div class="stat-kv-row">
@@ -3692,12 +4218,12 @@ export class GameUiController {
       </div>
 
       <div class="stat-card-block">
-        <div class="stat-card-header">5 Сопротивлений (Базовый кап 75%)</div>
+        <div class="stat-card-header">Сопротивления</div>
         <div class="res-grid">${resHtml}</div>
       </div>
 
       <div class="stat-card-block">
-        <div class="stat-card-header">Атака (DPS: ${sheet.estimatedDps.toFixed(1)}) и 6 Типов Урона</div>
+        <div class="stat-card-header">Атака &bull; DPS ${sheet.estimatedDps.toFixed(1)}</div>
         <div class="stat-kv-row">
           <span>Меткость / Скорость атаки</span>
           <span class="stat-kv-val">${sheet.accuracy} / ${sheet.attackSpeed.toFixed(2)} уд./с</span>
@@ -3737,12 +4263,15 @@ export class GameUiController {
       card.style.height = `${item.def.gridHeight * CELL_PX}px`;
       card.innerHTML = `<div class="eq-item-glyph">${item.def.iconGlyph}</div>`;
 
+      const sellGold = computeItemVendorSellGold(item.def);
       const hint =
         sourceKind === 'chest'
           ? 'Перетащите ЛКМ | ПКМ — забрать в рюкзак'
-          : this.world.craftingTable.isOpen
-            ? 'Перетащите ЛКМ | ПКМ — в Стол Крафта | Ctrl+ЛКМ — надеть'
-            : 'Перетащите ЛКМ | ПКМ — надеть | [Alt] — тиры';
+          : this.world.activeHubNpc !== null
+            ? `ПКМ — продать за 🪙 ${sellGold} золота | ЛКМ — переместить`
+            : this.world.craftingTable.isOpen
+              ? 'Перетащите ЛКМ | ПКМ — в Стол Крафта | Ctrl+ЛКМ — надеть'
+              : 'Перетащите ЛКМ | ПКМ — надеть | [Alt] — тиры';
       this.attachTooltipHandlers(card, item, hint);
 
       card.addEventListener('pointerdown', (e) => {
@@ -3761,6 +4290,27 @@ export class GameUiController {
               this.callbacks.onEquipAudio(res.audioMaterial, false);
               this.hideTooltip();
               this.renderInventoryChestAndStats(true);
+            }
+          } else if (this.world.activeHubNpc !== null && e.button === 2 && !e.ctrlKey) {
+            const res = this.world.inventory.sellBagItemForGold(item.instanceId);
+            if (res.ok) {
+              this.callbacks.onEquipAudio('jewelry', true);
+              this.hideTooltip();
+              this.vendorFeedbackMsg = `Продано: +${res.goldEarned ?? 0} 🪙 золота`;
+              this.lastRenderedNpcKey = '';
+              this.renderInventoryChestAndStats(true);
+              this.renderHubNpcDrawerDom();
+              this.callbacks.onAutoSaveRequested?.();
+            }
+          } else if (item.def.skillGem && e.button === 2 && !e.ctrlKey) {
+            this.callbacks.onUiSound(true);
+            this.hideTooltip();
+            if (item.def.skillGem.kind === 'uncut_support') {
+              this.openBuildWindow('support_gems');
+            } else if (item.def.skillGem.kind === 'jeweller_orb') {
+              this.openBuildWindow('sockets');
+            } else {
+              this.openBuildWindow('active_tree');
             }
           } else if (this.world.craftingTable.isOpen && e.button === 2 && !e.ctrlKey) {
             // Right-clicking a bag item while Crafting Table is open sends it directly into the Crafting Altar!
@@ -4136,6 +4686,18 @@ export class GameUiController {
       refreshSummonCount();
     });
 
+    this.q('#btn-summon-elite-magic').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnEliteEnemy('goblin', getSummonLevel(), 'magic');
+      refreshSummonCount();
+    });
+
+    this.q('#btn-summon-elite-rare').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnEliteEnemy('goblin', getSummonLevel(), 'rare');
+      refreshSummonCount();
+    });
+
     this.q('#btn-summon-mixed').addEventListener('click', () => {
       this.callbacks.onUiSound(true);
       this.world.spawnMixedSquad(getSummonLevel());
@@ -4167,6 +4729,33 @@ export class GameUiController {
       this.world.syncVitalsWithEquipment();
       this.callbacks.onEquipAudio('iron', true);
       this.renderInventoryChestAndStats(true);
+    });
+
+    this.q('#btn-lab-loot-shower').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnTestLootShower();
+    });
+
+    this.q('#btn-lab-levelup').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.grantSandboxLevelUp();
+      this.renderInventoryChestAndStats(true);
+    });
+
+    this.q('#btn-lab-elite-magic').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnEliteEnemy('goblin', this.world.inventory.getLevel(), 'magic');
+    });
+
+    this.q('#btn-lab-elite-rare').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.spawnEliteEnemy('goblin', this.world.inventory.getLevel(), 'rare');
+    });
+
+    this.q('#btn-lab-grant-gems').addEventListener('click', () => {
+      this.callbacks.onUiSound(true);
+      this.world.inventory.grantSandboxSkillGems();
+      this.onInventoryMutated();
     });
 
     this.q('#btn-insp-reset-pos').addEventListener('click', () => {
@@ -4239,6 +4828,50 @@ export class GameUiController {
     this.staminaFillEl.style.width = `${stamPct}%`;
     this.xpFillEl.style.width = `${Math.round(p.xpRatio * 100)}%`;
     this.levelPlaqueEl.innerHTML = `УР. ${sheet.level} &bull; ${appMeta.name}`;
+
+    // Sync Weapon Set I / II active tab indicator
+    const activeSet = this.world.inventory.getActiveWeaponSet();
+    this.wsTab1El.classList.toggle('active', activeSet === 1);
+    this.wsTab2El.classList.toggle('active', activeSet === 2);
+
+    // Sync HUD +N Unspent Badges ([C] Attrs, [P] Passives, [K] Skill Gems)
+    const unspentAttrs = this.world.inventory.getUnallocatedAttrPoints();
+    this.badgeAttrEl.textContent = `+${unspentAttrs}`;
+    this.badgeAttrEl.classList.toggle('hidden', unspentAttrs <= 0);
+
+    const unspentPassives = this.world.inventory.getAvailableSkillPoints();
+    this.badgePassiveEl.textContent = `+${unspentPassives}`;
+    this.badgePassiveEl.classList.toggle('hidden', unspentPassives <= 0);
+
+    const availableGems =
+      this.world.inventory.getUncutSkillGems() + this.world.inventory.getTotalSkillLevelGems();
+    this.badgeGemsEl.textContent = `${availableGems}`;
+    this.badgeGemsEl.classList.toggle('hidden', availableGems <= 0);
+
+    // Sync Hero Active Status Ailments Bar
+    const heroBadges = getActiveAilmentBadges(p.ailments);
+    const heroStatusKey = heroBadges
+      .map((b) => `${b.type}:${b.stacks}:${b.remainingSec.toFixed(1)}`)
+      .join('|');
+    if (heroStatusKey !== this.lastHeroStatusKey) {
+      this.lastHeroStatusKey = heroStatusKey;
+      if (heroBadges.length === 0) {
+        this.heroStatusBarEl.classList.add('hidden');
+        this.heroStatusBarEl.innerHTML = '';
+      } else {
+        this.heroStatusBarEl.classList.remove('hidden');
+        this.heroStatusBarEl.innerHTML = heroBadges
+          .map(
+            (b) => `
+            <div class="status-badge-pill" style="border-color:${b.colorHex};" title="${b.label}">
+              <span class="status-badge-ico">${b.icon}</span>
+              ${b.stacks > 1 ? `<span class="status-badge-stack">×${b.stacks}</span>` : ''}
+              <span class="status-badge-time">${b.remainingSec.toFixed(1)}с</span>
+            </div>`
+          )
+          .join('');
+      }
+    }
 
     // 1a. Live Interactive Flasks [1] & [2] Sync (including Tier bottle silhouette updates!)
     const flaskHud = this.world.getFlaskHudState();
@@ -4398,56 +5031,96 @@ export class GameUiController {
       this.previewViewport.render(playerView, dt);
     }
 
-    // 3. World Labels for All 4 Sanctuary Interactive Stations!
+    // 3. World Labels (Sanctuary Stations in Sandbox OR Act 1 Forest Portals OR Separate Village Hub!)
+    const isAct1 = this.world.worldMode === 'act1_prologue';
+    const isVillageHub = this.world.worldMode === 'village_hub';
+    const isCampaign = isAct1 || isVillageHub;
+    this.polygonHudEl.classList.toggle('intro-cinematic-hide', isAct1 && this.world.isInputLockedByIntro());
+
+    const px = playerView.position.x;
+    const pz = playerView.position.z;
+    const distRift = Math.hypot(px - ACT1_RIFT_POS.x, pz - ACT1_RIFT_POS.z);
+    const distArena = Math.hypot(px - ACT1_BOSS_ARENA_CENTER.x, pz - ACT1_BOSS_ARENA_CENTER.z);
+    const targetZoneTitle = isVillageHub
+      ? 'Лагерь у частокола • Хаб'
+      : !isAct1
+        ? `Святилище Руин • v${CURRENT_GAME_VERSION}`
+        : distRift < 14
+          ? 'Выжженная прогалина • Ур. 1'
+          : distArena < 18
+            ? 'Волчья просека (Арена) • Ур. 1'
+            : 'Пепельный тракт • Ур. 1';
+    if (this.zoneNameEl && this.zoneNameEl.textContent !== targetZoneTitle) {
+      this.zoneNameEl.textContent = targetZoneTitle;
+    }
+
+    this.updateMonologueBannerDom();
+    this.updateQuestTrackerDom();
+    this.renderHubNpcDrawerDom();
+    if (this.tabMapHeld) {
+      this.renderTabOverlayMap(playerView);
+    }
+
     const stationSpecs: Array<{
       kind: InteractiveStationKind;
       x: number;
       y: number;
       z: number;
       text: string;
-    }> = [
-      {
-        kind: 'craft',
-        x: this.world.craftingTable.x,
-        y: 1.72,
-        z: this.world.craftingTable.z,
-        text: this.world.craftingTable.label,
-      },
-      {
-        kind: 'generator',
-        x: this.world.itemGenerator.x,
-        y: 1.85,
-        z: this.world.itemGenerator.z,
-        text: this.world.itemGenerator.label,
-      },
-      {
-        kind: 'mirror',
-        x: this.world.appearanceMirror.x,
-        y: 2.48,
-        z: this.world.appearanceMirror.z,
-        text:
-          p.appearanceId === 'leva_junior'
-            ? '🪞 Зеркало: Лёва младший [F]'
-            : '🪞 Зеркало: Лёва младший / Облик [F]',
-      },
-      {
-        kind: 'summon',
-        x: this.world.summoningAltar.x,
-        y: 2.18,
-        z: this.world.summoningAltar.z,
-        text: this.world.summoningAltar.label,
-      },
-      {
-        kind: 'chest',
-        x: this.world.chest.x,
-        y: 1.18,
-        z: this.world.chest.z,
-        text:
-          this.world.chest.grid.getPlacements().length > 0
-            ? `📦 Сундук (${this.world.chest.grid.getPlacements().length}) [F]`
-            : '📦 Сундук [F]',
-      },
-    ];
+    }> = isCampaign
+      ? []
+      : [
+          {
+            kind: 'craft',
+            x: this.world.craftingTable.x,
+            y: 1.72,
+            z: this.world.craftingTable.z,
+            text: this.world.craftingTable.label,
+          },
+          {
+            kind: 'generator',
+            x: this.world.itemGenerator.x,
+            y: 1.85,
+            z: this.world.itemGenerator.z,
+            text: this.world.itemGenerator.label,
+          },
+          {
+            kind: 'mirror',
+            x: this.world.appearanceMirror.x,
+            y: 2.48,
+            z: this.world.appearanceMirror.z,
+            text:
+              p.appearanceId === 'leva_junior'
+                ? '🪞 Зеркало: Лёва младший [F]'
+                : '🪞 Зеркало: Лёва младший / Облик [F]',
+          },
+          {
+            kind: 'summon',
+            x: this.world.summoningAltar.x,
+            y: 2.18,
+            z: this.world.summoningAltar.z,
+            text: this.world.summoningAltar.label,
+          },
+          {
+            kind: 'chest',
+            x: this.world.chest.x,
+            y: 1.18,
+            z: this.world.chest.z,
+            text:
+              this.world.chest.grid.getPlacements().length > 0
+                ? `📦 Сундук (${this.world.chest.grid.getPlacements().length}) [F]`
+                : '📦 Сундук [F]',
+          },
+        ];
+
+    if (isCampaign) {
+      this.worldLabelsEl
+        .querySelectorAll<HTMLElement>('[data-station-craft],[data-station-generator],[data-station-mirror],[data-station-summon],[data-station-chest]')
+        .forEach((n) => n.remove());
+      this.updateAct1WorldLabels(playerView, projectFn);
+    } else {
+      this.worldLabelsEl.querySelectorAll<HTMLElement>('[data-act1-label]').forEach((n) => n.remove());
+    }
 
     for (const st of stationSpecs) {
       const attrName = `data-station-${st.kind}`;
@@ -4492,7 +5165,8 @@ export class GameUiController {
       f.el.style.opacity = String(1 - Math.pow(f.age / f.maxAge, 1.6));
     }
 
-    // 5. Enemy Top-Center Target Bar & Floating Overhead HP Bars (driven by Settings -> HUD!)
+    // 5. Ground Loot PoE 2 Labels + Enemy Top Target Bar & Overhead Bars (with Elite Buildup Orbs!)
+    this.updateGroundLootLabels(projectFn);
     this.updateEnemyBarsHud(hoveredEnemyId, projectFn);
 
     // 6. Hero Death Darkening Screen & Respawn Button
@@ -4512,21 +5186,169 @@ export class GameUiController {
     }
   }
 
+  private updateGroundLootLabels(
+    projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
+  ): void {
+    const activeIds = new Set<string>();
+    const placed: Array<{ drop: GroundLootDrop; x: number; y: number; w: number }> = [];
+
+    for (const drop of this.world.groundLoot) {
+      const proj = projectFn(drop.x, drop.y + 0.56, drop.z);
+      if (!proj.visible) continue;
+      if (proj.x < -120 || proj.x > window.innerWidth + 120 || proj.y < -60 || proj.y > window.innerHeight + 60) {
+        continue;
+      }
+      activeIds.add(drop.id);
+      const estW = Math.min(260, Math.max(96, drop.label.length * 7.6 + 24));
+      placed.push({ drop, x: proj.x, y: proj.y, w: estW });
+    }
+
+    // Non-overlapping vertical stack resolver (bottom-to-top push)
+    placed.sort((a, b) => b.y - a.y);
+    const ROW_H = 25;
+    for (let i = 0; i < placed.length; i++) {
+      const cur = placed[i]!;
+      for (let j = 0; j < i; j++) {
+        const prev = placed[j]!;
+        const xOverlap = Math.abs(cur.x - prev.x) < (cur.w + prev.w) * 0.48;
+        const yOverlap = Math.abs(cur.y - prev.y) < ROW_H;
+        if (xOverlap && yOverlap) {
+          cur.y = prev.y - ROW_H;
+        }
+      }
+    }
+
+    for (const entry of placed) {
+      const { drop } = entry;
+      let el = this.lootLabelEls.get(drop.id);
+      if (!el) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        el = btn;
+        const rarityCls =
+          drop.kind === 'gold_coins'
+            ? 'loot-pill-gold'
+            : drop.kind === 'uncut_skill_gem'
+              ? 'loot-pill-uncut-gem'
+              : drop.kind === 'skill_level_gem'
+                ? 'loot-pill-level-gem'
+                : `loot-pill-${drop.rarity}`;
+        el.className = `loot-label ${rarityCls}`;
+        const glyph =
+          drop.kind === 'gold_coins'
+            ? '🪙 '
+            : drop.kind === 'uncut_skill_gem'
+              ? '💎 '
+              : drop.kind === 'skill_level_gem'
+                ? '⬆ '
+                : '';
+        el.textContent = `${glyph}${drop.label}`;
+
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.hideTooltip();
+          this.callbacks.onGroundLootClicked?.(drop.id);
+        });
+        el.addEventListener('pointerenter', (e) => {
+          if (drop.item) {
+            this.renderTooltipContent(drop.item, 'ЛКМ — подобрать предмет', e.clientX, e.clientY);
+          } else if (drop.kind === 'gold_coins') {
+            this.tooltipEl.classList.remove('hidden');
+            this.tooltipEl.innerHTML = `
+              <div class="tt-header rarity-rare">
+                <div class="tt-name">🪙 ${drop.label}</div>
+                <div class="tt-type">Валюта торговли</div>
+              </div>
+              <div class="tt-body" style="padding:10px;font-size:12px;color:#d6cbb8;">
+                Подбирается автоматически при приближении или кликом ЛКМ. Используется у торговцев в лагере.
+              </div>`;
+            this.positionTooltip(e.clientX, e.clientY);
+          } else {
+            this.tooltipEl.classList.remove('hidden');
+            this.tooltipEl.innerHTML = `
+              <div class="tt-header rarity-${drop.rarity}">
+                <div class="tt-name">${drop.label}</div>
+                <div class="tt-type">${drop.kind === 'uncut_skill_gem' ? 'Неогранённый камень умения (PoE 2)' : 'Камень повышения уровня умения'}</div>
+              </div>
+              <div class="tt-body" style="padding:10px;font-size:12px;color:#d6cbb8;">
+                ${
+                  drop.kind === 'uncut_skill_gem'
+                    ? 'Используйте в окне [K], чтобы вырезать новое активное умение из открытого сектора уровня.'
+                    : `Используйте в окне [K], чтобы повысить уровень изученного камня умения до Ур. ${drop.gemLevel}.`
+                }
+              </div>`;
+            this.positionTooltip(e.clientX, e.clientY);
+          }
+        });
+        el.addEventListener('pointermove', (e) => {
+          this.positionTooltip(e.clientX, e.clientY);
+        });
+        el.addEventListener('pointerleave', () => {
+          this.hideTooltip();
+        });
+
+        this.lootLabelsLayerEl.appendChild(el);
+        this.lootLabelEls.set(drop.id, el);
+      }
+      el.style.transform = `translate3d(${Math.round(entry.x)}px, ${Math.round(entry.y)}px, 0) translate(-50%, -100%)`;
+    }
+
+    for (const [id, el] of this.lootLabelEls.entries()) {
+      if (!activeIds.has(id)) {
+        el.remove();
+        this.lootLabelEls.delete(id);
+      }
+    }
+  }
+
+  private renderBuildupOrbsHtml(orbs: ReturnType<typeof getActiveBuildupOrbs>): string {
+    if (orbs.length === 0) return '';
+    return orbs
+      .map(
+        (o) => `
+        <div
+          class="buildup-orb-ring"
+          style="--orb-col:${o.colorHex};--pct:${o.pct.toFixed(1)};"
+          title="${AILMENT_META[o.type].nameRu}: ${Math.round(o.pct)}%"
+        >
+          <span class="buildup-orb-inner">${o.icon}</span>
+        </div>`
+      )
+      .join('');
+  }
+
+  private renderAilmentBadgesHtml(badges: ReturnType<typeof getActiveAilmentBadges>): string {
+    if (badges.length === 0) return '';
+    return badges
+      .map(
+        (b) => `
+        <span class="enemy-status-pill" style="border-color:${b.colorHex};" title="${b.label}">
+          <span>${b.icon}</span>${b.stacks > 1 ? `<b>×${b.stacks}</b>` : ''}<em>${b.remainingSec.toFixed(1)}с</em>
+        </span>`
+      )
+      .join('');
+  }
+
   private updateEnemyBarsHud(
     hoveredEnemyId: string | null,
     projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
   ): void {
     const hud = this.settings.hud;
 
-    // 5a. Top-Center Enemy Nameplate (memoized — zero DOM thrash when HP/target unchanged!)
+    // 5a. Top-Center Enemy Nameplate (memoized + Elite Buildup Orbs + Active Statuses!)
     const focusId = hoveredEnemyId ?? this.world.lastHitEnemyId;
     const focusEnemy = focusId ? this.world.getEnemyById(focusId) : null;
     if (hud.topEnemyBar && focusEnemy && focusEnemy.aiState !== 'dead') {
       const hpCeil = Math.ceil(focusEnemy.hp);
-      const topKey = `${focusEnemy.id}|${hpCeil}|${focusEnemy.maxHp}`;
+      const focusOrbs = focusEnemy.rarity !== 'normal' ? getActiveBuildupOrbs(focusEnemy.ailments) : [];
+      const focusBadges = getActiveAilmentBadges(focusEnemy.ailments);
+      const orbKey = focusOrbs.map((o) => `${o.type}:${Math.round(o.pct)}`).join(',');
+      const badKey = focusBadges.map((b) => `${b.type}:${b.stacks}:${b.remainingSec.toFixed(1)}`).join(',');
+      const topKey = `${focusEnemy.id}|${hpCeil}|${focusEnemy.maxHp}|${focusEnemy.rarity}|${orbKey}|${badKey}`;
       if (this.lastTopEnemyKey !== topKey) {
         this.lastTopEnemyKey = topKey;
         const pct = Math.max(0, Math.min(100, (focusEnemy.hp / Math.max(1, focusEnemy.maxHp)) * 100));
+        this.topEnemyBarEl.className = `top-enemy-bar rarity-${focusEnemy.rarity}`;
         this.topEnemyBarEl.innerHTML = `
           <div class="top-enemy-header">
             <span class="top-enemy-name">${focusEnemy.name}</span>
@@ -4537,6 +5359,14 @@ export class GameUiController {
             <div class="top-enemy-hp-text">${hpCeil} / ${focusEnemy.maxHp}</div>
           </div>
           <div class="top-enemy-sub">${focusEnemy.subtitle}</div>
+          ${
+            focusOrbs.length > 0 || focusBadges.length > 0
+              ? `<div class="top-enemy-statuses">
+                  ${this.renderBuildupOrbsHtml(focusOrbs)}
+                  ${this.renderAilmentBadgesHtml(focusBadges)}
+                </div>`
+              : ''
+          }
         `;
       }
       this.topEnemyBarEl.classList.remove('hidden');
@@ -4547,19 +5377,25 @@ export class GameUiController {
       this.topEnemyBarEl.classList.add('hidden');
     }
 
-    // 5b. Floating Overhead HP Bars (GPU translate3d + cached nodes -> ZERO layout reflow!)
+    // 5b. Floating Overhead HP Bars + Elite/Boss Circular Filling Buildup Orbs + Active Status Icons!
     const activeIds = new Set<string>();
     for (const enemy of this.world.enemies) {
       if (enemy.aiState === 'dead') continue;
       const isHovered = enemy.id === hoveredEnemyId;
+      const isElite = enemy.rarity !== 'normal';
+      const orbs = isElite ? getActiveBuildupOrbs(enemy.ailments) : [];
+      const badges = getActiveAilmentBadges(enemy.ailments);
       const shouldShow =
+        isElite ||
+        badges.length > 0 ||
         hud.overheadEnemyBars === 'always' ||
         (hud.overheadEnemyBars === 'damaged' && (enemy.hp < enemy.maxHp || isHovered)) ||
         (hud.overheadEnemyBars === 'hover' && isHovered);
 
       if (!shouldShow) continue;
 
-      const barY = enemy.kind === 'skeleton_archer' ? 1.88 : 1.52;
+      const baseBarY = enemy.kind === 'skeleton_archer' ? 1.88 : 1.52;
+      const barY = baseBarY * enemy.scale;
       const proj = projectFn(enemy.x, barY, enemy.z);
       if (!proj.visible) continue;
 
@@ -4567,19 +5403,26 @@ export class GameUiController {
       let rec = this.enemyOverheadEls.get(enemy.id);
       if (!rec) {
         const el = document.createElement('div');
-        el.className = 'enemy-overhead-bar';
+        el.className = `enemy-overhead-bar rarity-${enemy.rarity}`;
         el.innerHTML = `
+          <div class="enemy-buildup-orbs"></div>
           <div class="enemy-overhead-name"></div>
           <div class="enemy-overhead-track"><div class="enemy-overhead-fill"></div></div>
+          <div class="enemy-status-icons"></div>
         `;
         this.enemyBarsLayerEl.appendChild(el);
         rec = {
           el,
-          nameEl: el.firstElementChild as HTMLElement,
-          fillEl: el.lastElementChild!.firstElementChild as HTMLElement,
+          buildupEl: el.children[0] as HTMLElement,
+          nameEl: el.children[1] as HTMLElement,
+          fillEl: (el.children[2] as HTMLElement).firstElementChild as HTMLElement,
+          statusEl: el.children[3] as HTMLElement,
           lastName: '',
           lastPct: '',
           lastHovered: false,
+          lastBuildupKey: '',
+          lastStatusKey: '',
+          lastRarity: enemy.rarity,
         };
         this.enemyOverheadEls.set(enemy.id, rec);
       }
@@ -4590,7 +5433,7 @@ export class GameUiController {
         rec.lastHovered = isHovered;
         rec.el.classList.toggle('hovered', isHovered);
       }
-      const nextName = isHovered ? `${enemy.name} (${enemy.level})` : '';
+      const nextName = isHovered || isElite ? `${enemy.name} (${enemy.level})` : '';
       if (rec.lastName !== nextName) {
         rec.lastName = nextName;
         rec.nameEl.textContent = nextName;
@@ -4599,6 +5442,20 @@ export class GameUiController {
       if (rec.lastPct !== nextPct) {
         rec.lastPct = nextPct;
         rec.fillEl.style.width = nextPct;
+      }
+
+      // Circular Filling Buildup Orbs directly above Elite & Boss enemies!
+      const bKey = orbs.map((o) => `${o.type}:${Math.round(o.pct)}`).join(',');
+      if (rec.lastBuildupKey !== bKey) {
+        rec.lastBuildupKey = bKey;
+        rec.buildupEl.innerHTML = this.renderBuildupOrbsHtml(orbs);
+      }
+
+      // Active Status Icons + Countdown Timers underneath HP bar
+      const sKey = badges.map((b) => `${b.type}:${b.stacks}:${b.remainingSec.toFixed(1)}`).join(',');
+      if (rec.lastStatusKey !== sKey) {
+        rec.lastStatusKey = sKey;
+        rec.statusEl.innerHTML = this.renderAilmentBadgesHtml(badges);
       }
     }
 
@@ -4621,6 +5478,7 @@ export class GameUiController {
     const openSt = this.world.getActiveOpenStation();
 
     this.mainMenuEl.classList.toggle('hidden', state !== 'MAIN_MENU');
+    this.classSelectEl.classList.toggle('hidden', state !== 'CLASS_SELECT');
     this.storyModalEl.classList.toggle('hidden', state !== 'STORY_PREVIEW');
     this.codexModalEl.classList.toggle('hidden', !this.codexModalOpen);
     this.polygonHudEl.classList.toggle('hidden', state !== 'TEST_POLYGON' && state !== 'PAUSED');
@@ -4629,6 +5487,22 @@ export class GameUiController {
       state !== 'PAUSED' || settingsOpen || this.codexModalOpen
     );
     this.settingsModalEl.classList.toggle('hidden', !settingsOpen);
+
+    const isAct1 = this.world.worldMode === 'act1_prologue';
+    this.q('#btn-hud-inspector').classList.toggle('hidden', isAct1);
+    this.q('#btn-skill-inspect').classList.toggle('hidden', isAct1);
+    this.q('#btn-passive-grant').classList.toggle('hidden', isAct1);
+    this.q('#btn-active-grant').classList.toggle('hidden', isAct1);
+    this.q('#btn-support-grant').classList.toggle('hidden', isAct1);
+
+    this.hubNpcDrawerEl.classList.toggle(
+      'hidden',
+      state !== 'TEST_POLYGON' || this.world.activeHubNpc === null
+    );
+    this.tabMapOverlayEl.classList.toggle(
+      'hidden',
+      state !== 'TEST_POLYGON' || !this.tabMapHeld
+    );
 
     this.statsDrawerEl.classList.toggle(
       'hidden',
@@ -4674,7 +5548,7 @@ export class GameUiController {
       state !== 'TEST_POLYGON' || !this.stateMachine.isDebugOverlayOpen()
     );
 
-    // 3 Dedicated Build Windows ([P] Passives, [K] Active Tree, [G] PoE 2 Sockets)
+    // 4 Dedicated Build Windows ([P] Passives, [K] Active Gems, Support Gems, [G] Sockets)
     this.passiveTreeWinEl.classList.toggle(
       'hidden',
       state !== 'TEST_POLYGON' || this.activeBuildWindow !== 'passives'
@@ -4682,6 +5556,10 @@ export class GameUiController {
     this.activeTreeWinEl.classList.toggle(
       'hidden',
       state !== 'TEST_POLYGON' || this.activeBuildWindow !== 'active_tree'
+    );
+    this.supportGemsWinEl.classList.toggle(
+      'hidden',
+      state !== 'TEST_POLYGON' || this.activeBuildWindow !== 'support_gems'
     );
     this.skillSocketsWinEl.classList.toggle(
       'hidden',
@@ -4756,5 +5634,839 @@ export class GameUiController {
     this.debugLogsEl.innerHTML = recent
       .map((e) => `[${e.level}] ${e.category}:${e.eventId} — ${e.message}`)
       .join('<br/>');
+  }
+
+  // =========================================================================
+  // 3D CLASS SELECTION OVERLAY, [TAB] MAP, MONOLOGUES & VILLAGE HUB NPCS
+  // =========================================================================
+
+  private buildClassSelectOverlayDom(): void {
+    this.classSelectPedestalsEl.innerHTML = '';
+    for (let i = 0; i < 6; i++) {
+      const card = document.createElement('div');
+      card.className = `pedestal-hit-card ${i === 0 ? 'active-hero selected' : 'locked-hero'}`;
+      card.dataset.classSlot = String(i);
+      card.innerHTML = `<span class="pedestal-slot-tag">${
+        i === 0 ? 'Лёва Младший • Монах' : 'В разработке'
+      }</span>`;
+      card.addEventListener('pointerenter', () => {
+        this.setHoveredClassSlot(i);
+      });
+      card.addEventListener('click', () => {
+        if (i === 0) {
+          this.selectedClassSlot = 0;
+          this.callbacks.onUiSound(true);
+          this.renderClassSelectInfoCard();
+        } else {
+          this.callbacks.onUiSound(false);
+        }
+      });
+      card.addEventListener('dblclick', () => {
+        if (i === 0) {
+          this.callbacks.onUiSound(true);
+          this.callbacks.onStartPrologueHero?.('leva_junior');
+        }
+      });
+      this.classSelectPedestalsEl.appendChild(card);
+    }
+    this.renderClassSelectInfoCard();
+  }
+
+  public setHoveredClassSlot(slotIndex: number): void {
+    const next = slotIndex >= 0 ? slotIndex : this.selectedClassSlot;
+    if (this.hoveredClassSlot === next) return;
+    this.hoveredClassSlot = next;
+    this.classSelectPedestalsEl
+      .querySelectorAll<HTMLElement>('.pedestal-hit-card')
+      .forEach((el, idx) => {
+        el.classList.toggle('selected', idx === this.selectedClassSlot || idx === next);
+      });
+    this.renderClassSelectInfoCard();
+  }
+
+  public getHoveredClassSlot(): number {
+    return this.hoveredClassSlot;
+  }
+
+  private renderClassSelectInfoCard(): void {
+    const slot = this.hoveredClassSlot >= 0 ? this.hoveredClassSlot : 0;
+    const key = `${slot}|${this.selectedClassSlot}`;
+    if (this.lastRenderedClassSlotKey === key) return;
+    this.lastRenderedClassSlotKey = key;
+
+    if (slot === 0) {
+      this.classSelectInfoEl.innerHTML = `
+        <div class="class-info-top">
+          <span class="class-info-name">Лёва Младший</span>
+          <span class="class-info-role">Монах &bull; Ловкость / Интеллект</span>
+        </div>
+        <div class="class-info-desc">
+          Невозмутимый и слегка наивный парень с сервера, выброшенный пространственным разломом в ночной лес. Быстрые серии ударов, перекаты и энергия Ци.
+        </div>
+        <div class="class-info-stats">
+          <span class="class-stat-chip" style="color:#fca5a5;">Сила: 6</span>
+          <span class="class-stat-chip" style="color:#86efac;">Ловкость: 14</span>
+          <span class="class-stat-chip" style="color:#93c5fd;">Интеллект: 10 (ЭЩ 10)</span>
+          <span class="class-stat-chip" style="color:#fde68a;">Уровень 1 &bull; Чистый старт</span>
+        </div>
+        <div class="class-select-actions">
+          <button id="btn-class-back" type="button" class="small-btn">Назад [Esc]</button>
+          <button id="btn-class-start" type="button" class="gothic-btn polygon-highlight" style="width:auto;padding:10px 28px;">
+            Начать игру
+          </button>
+        </div>
+      `;
+      this.classSelectInfoEl.querySelector('#btn-class-start')?.addEventListener('click', () => {
+        this.callbacks.onUiSound(true);
+        this.callbacks.onStartPrologueHero?.('leva_junior');
+      });
+    } else {
+      this.classSelectInfoEl.innerHTML = `
+        <div class="class-info-top">
+          <span class="class-info-name" style="color:#94a3b8;">Неизвестный силуэт #${slot + 1}</span>
+          <span class="class-info-role" style="color:#64748b;">В разработке</span>
+        </div>
+        <div class="class-info-desc">
+          Этот герой ещё скрыт за пеленой Разлома и появится в следующих главах. Выберите Лёву Младшего на первом пьедестале.
+        </div>
+        <div class="class-select-actions">
+          <button id="btn-class-back" type="button" class="small-btn">Назад [Esc]</button>
+          <button id="btn-class-focus-leva" type="button" class="small-btn primary">Выбрать Лёву Младшего</button>
+        </div>
+      `;
+      this.classSelectInfoEl.querySelector('#btn-class-focus-leva')?.addEventListener('click', () => {
+        this.callbacks.onUiSound();
+        this.selectedClassSlot = 0;
+        this.setHoveredClassSlot(0);
+      });
+    }
+
+    this.classSelectInfoEl.querySelector('#btn-class-back')?.addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.stateMachine.transitionTo('MAIN_MENU');
+    });
+  }
+
+  public updateClassSelectProjections(
+    projectPedestalFn: (slotIdx: number) => ScreenProjection
+  ): void {
+    if (this.stateMachine.getState() !== 'CLASS_SELECT') return;
+    const cards = this.classSelectPedestalsEl.querySelectorAll<HTMLElement>('.pedestal-hit-card');
+    cards.forEach((card, idx) => {
+      const proj = projectPedestalFn(idx);
+      card.style.left = `${Math.round(proj.x)}px`;
+      card.style.top = `${Math.round(proj.y)}px`;
+      card.classList.toggle('hidden', !proj.visible);
+    });
+  }
+
+  public setTabMapHeld(held: boolean): void {
+    if (this.tabMapHeld === held) return;
+    this.tabMapHeld = held;
+    this.syncVisibility();
+  }
+
+  public isTabMapHeld(): boolean {
+    return this.tabMapHeld;
+  }
+
+  private renderTabOverlayMap(playerView: InterpolatedPlayerView): void {
+    const canvas = this.tabMapCanvasEl;
+    const w = Math.max(320, window.innerWidth);
+    const h = Math.max(240, window.innerHeight);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const px = playerView.position.x;
+    const pz = playerView.position.z;
+    const azRad = (this.settings.gameplay.cameraAzimuthDeg * Math.PI) / 180;
+    const sinA = Math.sin(azRad);
+    const cosA = Math.cos(azRad);
+    const pxPerMeter = Math.min(w, h) / 118;
+    const isoScaleY = 0.74;
+
+    const toScreen = (wx: number, wz: number): { x: number; y: number } => {
+      const dx = wx - px;
+      const dz = wz - pz;
+      return {
+        x: cx + (dx * cosA - dz * sinA) * pxPerMeter,
+        y: cy + (dx * sinA + dz * cosA) * pxPerMeter * isoScaleY,
+      };
+    };
+
+    if (this.world.worldMode === 'act1_prologue' && this.world.act1Layout) {
+      const fow = this.world.fogOfWar;
+      const contours = this.world.act1Layout.mapContours;
+
+      // 1. Subtle explored ground tint dots for Fog-of-War clarity
+      const cellW = (fow.maxX - fow.minX) / fow.cols;
+      const cellH = (fow.maxZ - fow.minZ) / fow.rows;
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.055)';
+      for (let r = 0; r < fow.rows; r += 2) {
+        const wz = fow.minZ + (r + 0.5) * cellH;
+        for (let c = 0; c < fow.cols; c += 2) {
+          if (fow.cells[r * fow.cols + c] === 1) {
+            const wx = fow.minX + (c + 0.5) * cellW;
+            const s = toScreen(wx, wz);
+            ctx.fillRect(s.x - 3, s.y - 2, 6, 4);
+          }
+        }
+      }
+
+      // 2. Vector Contour Polylines clipped by Fog of War (including River & Bridge!)
+      for (const line of contours) {
+        ctx.strokeStyle =
+          line.kind === 'river'
+            ? 'rgba(56, 189, 248, 0.55)'
+            : line.kind === 'bridge'
+              ? 'rgba(246, 173, 85, 0.92)'
+              : line.kind === 'village_wall'
+                ? 'rgba(251, 211, 141, 0.78)'
+                : line.kind === 'road'
+                  ? 'rgba(203, 213, 225, 0.62)'
+                  : line.kind === 'ruins'
+                    ? 'rgba(148, 163, 184, 0.68)'
+                    : 'rgba(148, 163, 184, 0.5)';
+        ctx.lineWidth =
+          line.kind === 'river'
+            ? 5.5
+            : line.kind === 'bridge'
+              ? 3.2
+              : line.kind === 'village_wall'
+                ? 2.4
+                : line.kind === 'road'
+                  ? 1.7
+                  : 1.8;
+        if (line.kind === 'road') ctx.setLineDash([5, 5]);
+        else ctx.setLineDash([]);
+
+        const pts = line.points;
+        const totalSegs = line.closed ? pts.length : pts.length - 1;
+        ctx.beginPath();
+        let penDown = false;
+        for (let i = 0; i < totalSegs; i++) {
+          const a = pts[i]!;
+          const b = pts[(i + 1) % pts.length]!;
+          const mx = (a.x + b.x) * 0.5;
+          const mz = (a.z + b.z) * 0.5;
+          if (
+            fow.isExploredWorld(a.x, a.z) ||
+            fow.isExploredWorld(b.x, b.z) ||
+            fow.isExploredWorld(mx, mz)
+          ) {
+            const sa = toScreen(a.x, a.z);
+            const sb = toScreen(b.x, b.z);
+            if (!penDown) {
+              ctx.moveTo(sa.x, sa.y);
+              penDown = true;
+            }
+            ctx.lineTo(sb.x, sb.y);
+          } else {
+            penDown = false;
+          }
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // 3. Explored Landmarks: Rift, Sword, Bridge, Ford, Boss Arena & Northern Hub Gate
+      const drawBadge = (wx: number, wz: number, color: string, label: string, r = 4.5) => {
+        if (!fow.isExploredWorld(wx, wz)) return;
+        const s = toScreen(wx, wz);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.font = 'bold 11px Georgia, serif';
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, s.x, s.y - 8);
+      };
+
+      drawBadge(ACT1_RIFT_POS.x, ACT1_RIFT_POS.z, '#a78bfa', 'Разлом');
+      if (!this.world.prologueSwordPickedUp) {
+        drawBadge(ACT1_SWORD_POS.x, ACT1_SWORD_POS.z, '#fde68a', 'Меч');
+      }
+      drawBadge(ACT1_BRIDGE_CENTER.x, ACT1_BRIDGE_CENTER.z, '#f6ad55', 'Мост', 4.5);
+      drawBadge(ACT1_FORD_CENTER.x, ACT1_FORD_CENTER.z, '#38bdf8', 'Брод', 4.0);
+      drawBadge(ACT1_BOSS_ARENA_CENTER.x, ACT1_BOSS_ARENA_CENTER.z, '#fc8181', 'Волчья просека', 4.5);
+      drawBadge(
+        ACT1_VILLAGE_GATE_POS.x,
+        ACT1_VILLAGE_GATE_POS.z,
+        this.world.villageGateOpen ? '#68d391' : '#f97316',
+        this.world.villageGateOpen ? 'Вход в Лагерь' : 'Врата лагеря',
+        5.5
+      );
+    } else if (this.world.worldMode === 'village_hub' && this.world.villageHubLayout) {
+      // Dedicated Independent Village Hub Contours (always fully revealed!)
+      for (const line of this.world.villageHubLayout.mapContours) {
+        ctx.strokeStyle =
+          line.kind === 'village_wall'
+            ? 'rgba(251, 211, 141, 0.82)'
+            : 'rgba(203, 213, 225, 0.62)';
+        ctx.lineWidth = line.kind === 'village_wall' ? 2.6 : 1.8;
+        ctx.setLineDash(line.kind === 'road' ? [5, 5] : []);
+        ctx.beginPath();
+        for (let i = 0; i < line.points.length; i++) {
+          const s = toScreen(line.points[i]!.x, line.points[i]!.z);
+          if (i === 0) ctx.moveTo(s.x, s.y);
+          else ctx.lineTo(s.x, s.y);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      const drawHubBadge = (wx: number, wz: number, color: string, label: string, r = 5) => {
+        const s = toScreen(wx, wz);
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.font = 'bold 11.5px Georgia, serif';
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.92)';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, s.x, s.y - 9);
+      };
+      drawHubBadge(VILLAGE_HUB_WAYPOINT_POS.x, VILLAGE_HUB_WAYPOINT_POS.z, '#38bdf8', 'Обелиск', 5.5);
+      drawHubBadge(VILLAGE_HUB_STASH_POS.x, VILLAGE_HUB_STASH_POS.z, '#fde68a', 'Сундук', 4.5);
+      drawHubBadge(VILLAGE_HUB_EXIT_POS.x, VILLAGE_HUB_EXIT_POS.z, '#68d391', 'На Пепельный тракт', 5.5);
+      for (const npc of ALL_HUB_NPCS) {
+        drawHubBadge(npc.x, npc.z, npc.accentHex, npc.name, 5);
+      }
+    } else {
+      // Sandbox Sanctuary ring contour
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i <= 48; i++) {
+        const a = (i / 48) * Math.PI * 2;
+        const s = toScreen(Math.cos(a) * this.world.arenaRadius, Math.sin(a) * this.world.arenaRadius);
+        if (i === 0) ctx.moveTo(s.x, s.y);
+        else ctx.lineTo(s.x, s.y);
+      }
+      ctx.stroke();
+    }
+
+    // 4. Crisp Directional Hero Arrow at Center
+    const fx = Math.sin(playerView.facingAngle);
+    const fz = Math.cos(playerView.facingAngle);
+    const dirX = fx * cosA - fz * sinA;
+    const dirY = (fx * sinA + fz * cosA) * isoScaleY;
+    const dirAng = Math.atan2(dirY, dirX);
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(dirAng);
+    ctx.fillStyle = '#fde047';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(9, 0);
+    ctx.lineTo(-6, -5.5);
+    ctx.lineTo(-3.2, 0);
+    ctx.lineTo(-6, 5.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private updateMonologueBannerDom(): void {
+    const active = this.world.monologues.getActive();
+    if (!active || this.world.activeHubNpc !== null) {
+      if (this.lastMonologueKey !== '') {
+        this.lastMonologueKey = '';
+        this.monologueBannerEl.classList.add('hidden');
+      }
+      return;
+    }
+    const key = `${active.characterId}|${active.entry.triggerId}`;
+    if (this.lastMonologueKey !== key) {
+      this.lastMonologueKey = key;
+      this.monologueSpeakerEl.textContent = `${active.entry.speakerName} • ${active.entry.speakerTitle}`;
+      this.monologueTextEl.textContent = active.entry.text;
+      this.monologueBannerEl.classList.remove('hidden');
+    }
+  }
+
+  private updateQuestTrackerDom(): void {
+    const isCampaign =
+      this.world.worldMode === 'act1_prologue' || this.world.worldMode === 'village_hub';
+    if (!isCampaign || this.world.acceptedQuests.size === 0) {
+      if (this.lastQuestTrackerKey !== '') {
+        this.lastQuestTrackerKey = '';
+        this.questTrackerEl.classList.add('hidden');
+      }
+      return;
+    }
+    const accepted = Array.from(this.world.acceptedQuests);
+    const completed = Array.from(this.world.completedQuests);
+    const key = `${accepted.join(',')}|${completed.join(',')}`;
+    if (this.lastQuestTrackerKey === key) return;
+    this.lastQuestTrackerKey = key;
+
+    const rows = accepted
+      .map((qid) => {
+        const q = STARTER_QUESTS[qid];
+        const done = this.world.completedQuests.has(qid);
+        return `<div class="quest-tracker-item${done ? ' done' : ''}">
+          <strong>${done ? '✓' : '◆'} ${q.title}</strong><br/>
+          <span style="font-size:11px;color:#94a3b8;">${q.objectiveSummary}</span>
+        </div>`;
+      })
+      .join('');
+    this.questTrackerEl.innerHTML = `<div class="quest-tracker-hdr">Задания лагеря</div>${rows}`;
+    this.questTrackerEl.classList.remove('hidden');
+  }
+
+  public renderHubNpcDrawerDom(): void {
+    const npcId = this.world.activeHubNpc;
+    if (!npcId) {
+      if (this.lastRenderedNpcKey !== '') {
+        this.lastRenderedNpcKey = '';
+        this.lastOpenedNpcId = null;
+        this.vendorFeedbackMsg = '';
+        this.lastGamblerReveal = null;
+        this.syncVisibility();
+      }
+      return;
+    }
+
+    if (this.lastOpenedNpcId !== npcId) {
+      this.hideTooltip();
+      this.lastOpenedNpcId = npcId;
+      this.vendorActiveTab = 0;
+      this.vendorViewMode = 'shop';
+      this.vendorSearchQuery = '';
+      this.vendorFeedbackMsg = '';
+      this.lastGamblerReveal = null;
+    }
+
+    if (!this.inventoryOpen) {
+      this.inventoryOpen = true;
+      this.syncVisibility();
+      this.renderInventoryChestAndStats(true);
+    } else if (this.hubNpcDrawerEl.classList.contains('hidden')) {
+      this.syncVisibility();
+    }
+
+    const npc = HUB_NPC_DEFINITIONS[npcId];
+    const quest = STARTER_QUESTS[npc.questId];
+    const gold = this.world.inventory.getGold();
+    const heroLvl = this.world.inventory.getLevel();
+    const sheet = this.world.inventory.computeManualSheet();
+    this.world.vendorShop.ensureStockForHeroLevel(heroLvl, this.world.seed);
+    const stockLvl = this.world.vendorShop.getStockHeroLevel();
+    const questAccepted = this.world.acceptedQuests.has(npc.questId);
+    const questDone = this.world.completedQuests.has(npc.questId);
+    const tabCount = this.world.vendorShop.getTabCount(npcId);
+    if (this.vendorActiveTab >= tabCount) this.vendorActiveTab = 0;
+
+    const gridSig =
+      npc.shopMode === 'poe2_tabs' && (npcId === 'blacksmith' || npcId === 'herbalist')
+        ? this.world.vendorShop
+            .getTabGrid(npcId, this.vendorActiveTab)
+            .getPlacements()
+            .map((p) => p.item.instanceId)
+            .join(',')
+        : 'casino';
+
+    const key = `${npcId}|${gold}|${heroLvl}|${stockLvl}|${this.vendorActiveTab}|${this.vendorViewMode}|${this.vendorSearchQuery}|${questAccepted ? 1 : 0}|${questDone ? 1 : 0}|${this.vendorFeedbackMsg}|${gridSig}`;
+    if (this.lastRenderedNpcKey === key) return;
+    this.lastRenderedNpcKey = key;
+
+    const VENDOR_CELL_PX = 42;
+    const isPoe2Grid = npc.shopMode === 'poe2_tabs' && (npcId === 'blacksmith' || npcId === 'herbalist');
+
+    // Header + Mode Toggle (Trade / Quest)
+    const headerHtml = `
+      <div class="inv-header" style="margin-bottom:8px;">
+        <div>
+          <div class="inv-title" style="color:${npc.accentHex};">${npc.icon} ${npc.name}</div>
+          <div style="font-size:11px;color:#94a3b8;">${npc.roleTitle} &bull; ${isPoe2Grid ? `Ассортимент Ур. ${stockLvl} (обновится на Ур. ${heroLvl + 1})` : `Ставки по Ур. ${heroLvl}`}</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="inv-gold-pill">🪙 ${gold}</span>
+          <button id="btn-close-npc" type="button" class="small-btn" style="padding:4px 9px;">✕</button>
+        </div>
+      </div>
+
+      <div class="poe2-vendor-mode-bar">
+        <button id="btn-vendor-mode-shop" type="button" class="poe2-mode-btn${this.vendorViewMode === 'shop' ? ' active' : ''}">
+          ${isPoe2Grid ? 'Покупка и Продажа' : '🎲 Тайный Торг (Казино)'}
+        </button>
+        <button id="btn-vendor-mode-quest" type="button" class="poe2-mode-btn${this.vendorViewMode === 'quest' ? ' active' : ''}">
+          📜 Задание${questDone ? ' ✓' : !questAccepted ? ' !' : ''}
+        </button>
+        <span style="margin-left:auto;font-size:10.5px;color:#94a3b8;">ПКМ в рюкзаке — продать</span>
+      </div>
+    `;
+
+    let bodyHtml = '';
+    if (this.vendorViewMode === 'quest') {
+      bodyHtml = `
+        <div class="npc-greeting-box" style="border-left-color:${npc.accentHex};">
+          ${npc.greeting}
+        </div>
+        <div class="npc-quest-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <strong style="color:#86efac;font-size:14px;">📜 ${quest.title}</strong>
+            <span style="font-size:12px;color:#fde68a;">Награда: 🪙 ${quest.rewardGold}</span>
+          </div>
+          <div style="font-size:12.5px;color:#cbd5e1;line-height:1.45;margin-bottom:10px;">
+            ${quest.introDialogue}
+          </div>
+          ${
+            questDone
+              ? `<div style="font-size:12.5px;font-weight:700;color:#68d391;">✓ Задание выполнено</div>`
+              : questAccepted
+                ? `<div style="font-size:12.5px;color:#fbd38d;">В процессе: ${quest.objectiveSummary}</div>`
+                : `<button id="btn-accept-npc-quest" type="button" class="small-btn primary">Принять задание</button>`
+          }
+        </div>
+      `;
+    } else if (isPoe2Grid) {
+      const tabLabels = npc.tabLabels ?? ['1', '2', '3'];
+      const tabsHtml = tabLabels
+        .map(
+          (lbl, idx) =>
+            `<button type="button" data-vendor-tab="${idx}" class="poe2-vendor-tab${idx === this.vendorActiveTab ? ' active' : ''}">-${lbl}-</button>`
+        )
+        .join('');
+
+      bodyHtml = `
+        <div class="poe2-vendor-tabs-strip">${tabsHtml}</div>
+        ${
+          this.vendorFeedbackMsg
+            ? `<div class="poe2-vendor-feedback">${this.vendorFeedbackMsg}</div>`
+            : ''
+        }
+        <div
+          id="poe2-vendor-grid"
+          class="poe2-vendor-grid"
+          style="width:${VendorShopSystem.GRID_COLS * VENDOR_CELL_PX}px;height:${VendorShopSystem.GRID_ROWS * VENDOR_CELL_PX}px;background-size:${VENDOR_CELL_PX}px ${VENDOR_CELL_PX}px;"
+        ></div>
+        <div class="poe2-vendor-search-row">
+          <span style="color:#94a3b8;font-size:13px;">🔍</span>
+          <input
+            id="poe2-vendor-search"
+            type="text"
+            class="poe2-vendor-search-input"
+            placeholder="Поиск по названию или свойству..."
+            value="${this.vendorSearchQuery.replace(/"/g, '&quot;')}"
+          />
+          ${
+            this.vendorSearchQuery
+              ? `<button id="btn-vendor-clear-search" type="button" class="small-btn" style="padding:2px 7px;font-size:11px;">✕</button>`
+              : ''
+          }
+        </div>
+      `;
+    } else {
+      // Gambler Voron: Pure Casino UI (18 slot cards!)
+      const revealHtml = this.lastGamblerReveal
+        ? `<div class="gambler-reveal-banner rarity-${this.lastGamblerReveal.rarity}">
+            ${this.lastGamblerReveal.jackpot ? '★ ДЖЕКПОТ! ' : 'Выпало: '}<strong>${this.lastGamblerReveal.name}</strong> (добавлено в рюкзак [I])
+          </div>`
+        : this.vendorFeedbackMsg
+          ? `<div class="poe2-vendor-feedback">${this.vendorFeedbackMsg}</div>`
+          : '';
+
+      const cardsHtml = GAMBLER_CASINO_SLOTS.map((slot) => {
+        const cost = computeGamblerSlotCost(slot, heroLvl);
+        const canAfford = gold >= cost;
+        return `
+          <button
+            type="button"
+            data-gamble-slot="${slot.id}"
+            class="gambler-slot-card${canAfford ? '' : ' unaffordable'}"
+            ${canAfford ? '' : 'disabled'}
+            title="Случайная вещь: Магическая / Редкая / Джекпот (+2 iLvl)"
+          >
+            <span class="gambler-card-q">?</span>
+            <span class="gambler-card-ico">${slot.icon}</span>
+            <span class="gambler-card-name">${slot.label}</span>
+            <span class="gambler-card-price">🪙 ${cost}</span>
+          </button>
+        `;
+      }).join('');
+
+      bodyHtml = `
+        <div class="npc-greeting-box" style="border-left-color:${npc.accentHex};margin-bottom:8px;">
+          ${npc.greeting}
+        </div>
+        ${revealHtml}
+        <div class="gambler-casino-grid">${cardsHtml}</div>
+      `;
+    }
+
+    this.hubNpcContentEl.innerHTML = `${headerHtml}${bodyHtml}`;
+
+    // Wire Header & Mode Buttons
+    this.hubNpcContentEl.querySelector('#btn-close-npc')?.addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.hideTooltip();
+      this.world.closeHubNpcModal();
+      this.syncVisibility();
+    });
+
+    this.hubNpcContentEl.querySelector('#btn-vendor-mode-shop')?.addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.vendorViewMode = 'shop';
+      this.lastRenderedNpcKey = '';
+      this.renderHubNpcDrawerDom();
+    });
+
+    this.hubNpcContentEl.querySelector('#btn-vendor-mode-quest')?.addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.vendorViewMode = 'quest';
+      this.lastRenderedNpcKey = '';
+      this.renderHubNpcDrawerDom();
+    });
+
+    this.hubNpcContentEl.querySelector('#btn-accept-npc-quest')?.addEventListener('click', () => {
+      if (this.world.acceptStarterQuest(quest.id)) {
+        this.callbacks.onUiSound(true);
+        this.vendorFeedbackMsg = `Принято задание «${quest.title}»`;
+        this.lastRenderedNpcKey = '';
+        this.renderHubNpcDrawerDom();
+        this.updateQuestTrackerDom();
+        this.callbacks.onAutoSaveRequested?.();
+      }
+    });
+
+    // Populate PoE 2 Spatial Vendor Grid DOM
+    if (this.vendorViewMode === 'shop' && isPoe2Grid && (npcId === 'blacksmith' || npcId === 'herbalist')) {
+      this.hubNpcContentEl
+        .querySelectorAll<HTMLButtonElement>('[data-vendor-tab]')
+        .forEach((btn) => {
+          btn.addEventListener('click', () => {
+            this.callbacks.onUiSound();
+            this.vendorActiveTab = Number(btn.dataset.vendorTab) || 0;
+            this.vendorFeedbackMsg = '';
+            this.lastRenderedNpcKey = '';
+            this.renderHubNpcDrawerDom();
+          });
+        });
+
+      const searchInput = this.hubNpcContentEl.querySelector<HTMLInputElement>('#poe2-vendor-search');
+      if (searchInput) {
+        searchInput.addEventListener('input', () => {
+          this.vendorSearchQuery = searchInput.value;
+          const q = this.vendorSearchQuery.trim().toLowerCase();
+          this.hubNpcContentEl
+            .querySelectorAll<HTMLElement>('.poe2-vendor-item')
+            .forEach((el) => {
+              const hay = el.dataset.searchText ?? '';
+              el.classList.toggle('search-match', q.length > 0 && hay.includes(q));
+              el.classList.toggle('search-dimmed', q.length > 0 && !hay.includes(q));
+            });
+        });
+      }
+      this.hubNpcContentEl.querySelector('#btn-vendor-clear-search')?.addEventListener('click', () => {
+        this.vendorSearchQuery = '';
+        this.lastRenderedNpcKey = '';
+        this.renderHubNpcDrawerDom();
+      });
+
+      const gridEl = this.hubNpcContentEl.querySelector<HTMLElement>('#poe2-vendor-grid');
+      if (gridEl) {
+        const grid = this.world.vendorShop.getTabGrid(npcId, this.vendorActiveTab);
+        const q = this.vendorSearchQuery.trim().toLowerCase();
+        for (const pl of grid.getPlacements()) {
+          const item = pl.item;
+          const d = item.def;
+          const price = this.world.vendorShop.getItemPrice(item.instanceId);
+          const meetsReq =
+            (!d.reqStr || sheet.attributes.str >= d.reqStr) &&
+            (!d.reqDex || sheet.attributes.dex >= d.reqDex) &&
+            (!d.reqInt || sheet.attributes.int >= d.reqInt);
+          const canAfford = gold >= price;
+
+          const el = document.createElement('div');
+          const searchHay = `${d.name} ${d.typeLine} ${d.affixes.map((a) => a.label).join(' ')}`.toLowerCase();
+          const isMatch = q.length > 0 && searchHay.includes(q);
+          const isDim = q.length > 0 && !isMatch;
+
+          el.className = `poe2-vendor-item rarity-${d.rarity} ${meetsReq ? 'vendor-slot-usable' : 'vendor-slot-unmet'}${canAfford ? '' : ' unaffordable'}${isMatch ? ' search-match' : ''}${isDim ? ' search-dimmed' : ''}`;
+          el.dataset.vendorItemId = item.instanceId;
+          el.dataset.searchText = searchHay;
+          el.style.left = `${pl.col * VENDOR_CELL_PX + 2}px`;
+          el.style.top = `${pl.row * VENDOR_CELL_PX + 2}px`;
+          el.style.width = `${d.gridWidth * VENDOR_CELL_PX - 4}px`;
+          el.style.height = `${d.gridHeight * VENDOR_CELL_PX - 4}px`;
+          el.innerHTML = `
+            <span class="vendor-item-glyph">${d.iconGlyph}</span>
+            <span class="vendor-item-price">🪙${price}</span>
+          `;
+
+          this.attachTooltipHandlers(
+            el,
+            item,
+            `🪙 Цена: ${price} золота • ЛКМ — купить${meetsReq ? '' : ' (не хватает статов)'}`
+          );
+
+          el.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            const res = this.world.buyVendorGridItem(npcId, this.vendorActiveTab, item.instanceId);
+            this.vendorFeedbackMsg = res.message;
+            if (res.ok) {
+              this.hideTooltip();
+              this.callbacks.onEquipAudio(d.audioMaterial, true);
+              this.callbacks.onVendorPurchased?.();
+              this.renderInventoryChestAndStats(true);
+            } else {
+              this.callbacks.onUiSound(false);
+            }
+            this.lastRenderedNpcKey = '';
+            this.renderHubNpcDrawerDom();
+          });
+
+          gridEl.appendChild(el);
+        }
+      }
+    }
+
+    // Wire Gambler Casino Buttons
+    if (this.vendorViewMode === 'shop' && !isPoe2Grid) {
+      this.hubNpcContentEl
+        .querySelectorAll<HTMLButtonElement>('[data-gamble-slot]')
+        .forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const slotId = btn.dataset.gambleSlot!;
+            const res = this.world.buyGamblerCasinoSlot(slotId);
+            this.vendorFeedbackMsg = res.message;
+            if (res.ok && res.item) {
+              this.lastGamblerReveal = {
+                name: res.item.def.name,
+                rarity: res.item.def.rarity,
+                jackpot: Boolean(res.jackpot),
+              };
+              this.callbacks.onEquipAudio('jewelry', true);
+              this.callbacks.onVendorPurchased?.();
+              this.renderInventoryChestAndStats(true);
+              this.updateQuestTrackerDom();
+            } else {
+              this.lastGamblerReveal = null;
+              this.callbacks.onUiSound(false);
+            }
+            this.lastRenderedNpcKey = '';
+            this.renderHubNpcDrawerDom();
+          });
+        });
+    }
+  }
+
+  private updateAct1WorldLabels(
+    playerView: InterpolatedPlayerView,
+    projectFn: (wx: number, wy: number, wz: number) => ScreenProjection
+  ): void {
+    const px = playerView.position.x;
+    const pz = playerView.position.z;
+
+    const specs: Array<{
+      id: string;
+      x: number;
+      y: number;
+      z: number;
+      text: string;
+      onClick: () => void;
+      hide: boolean;
+    }> =
+      this.world.worldMode === 'village_hub'
+        ? [
+            {
+              id: 'hub_waypoint',
+              x: VILLAGE_HUB_WAYPOINT_POS.x,
+              y: 3.55,
+              z: VILLAGE_HUB_WAYPOINT_POS.z,
+              text: this.world.waypointActivated
+                ? '🔷 Обелиск странствий ✓'
+                : '🔷 Обелиск странствий [F]',
+              onClick: () => this.callbacks.onWaypointClicked?.(),
+              hide: Math.hypot(VILLAGE_HUB_WAYPOINT_POS.x - px, VILLAGE_HUB_WAYPOINT_POS.z - pz) > 26,
+            },
+            {
+              id: 'hub_stash',
+              x: VILLAGE_HUB_STASH_POS.x,
+              y: 1.35,
+              z: VILLAGE_HUB_STASH_POS.z,
+              text:
+                this.world.chest.grid.getPlacements().length > 0
+                  ? `📦 Сундук (${this.world.chest.grid.getPlacements().length}) [F]`
+                  : '📦 Сундук [F]',
+              onClick: () => this.callbacks.onHubStashClicked?.(),
+              hide:
+                this.world.chest.isOpen ||
+                Math.hypot(VILLAGE_HUB_STASH_POS.x - px, VILLAGE_HUB_STASH_POS.z - pz) > 22,
+            },
+            {
+              id: 'hub_exit_act1',
+              x: VILLAGE_HUB_EXIT_POS.x,
+              y: 2.8,
+              z: VILLAGE_HUB_EXIT_POS.z,
+              text: '🚪 На Пепельный тракт [F]',
+              onClick: () => this.callbacks.onPortalTransitionClicked?.('act1_prologue'),
+              hide: Math.hypot(VILLAGE_HUB_EXIT_POS.x - px, VILLAGE_HUB_EXIT_POS.z - pz) > 26,
+            },
+            ...ALL_HUB_NPCS.map((npc) => ({
+              id: `npc_${npc.id}`,
+              x: npc.x,
+              y: 2.35,
+              z: npc.z,
+              text: `${npc.icon} ${npc.name} [F]`,
+              onClick: () => this.callbacks.onHubNpcClicked?.(npc.id),
+              hide:
+                this.world.activeHubNpc === npc.id ||
+                Math.hypot(npc.x - px, npc.z - pz) > 26,
+            })),
+          ]
+        : [
+            {
+              id: 'act1_enter_hub',
+              x: ACT1_HUB_PORTAL_POS.x,
+              y: 2.8,
+              z: ACT1_HUB_PORTAL_POS.z,
+              text: '🚪 Войти в Лагерь у частокола [F]',
+              onClick: () => this.callbacks.onPortalTransitionClicked?.('village_hub'),
+              hide:
+                !this.world.villageGateOpen ||
+                Math.hypot(ACT1_HUB_PORTAL_POS.x - px, ACT1_HUB_PORTAL_POS.z - pz) > 24,
+            },
+          ];
+
+    const validIds = new Set(specs.filter((s) => !s.hide).map((s) => s.id));
+    this.worldLabelsEl.querySelectorAll<HTMLElement>('[data-act1-label]').forEach((el) => {
+      if (!validIds.has(el.dataset.act1Label ?? '')) {
+        el.remove();
+      }
+    });
+
+    for (const sp of specs) {
+      if (sp.hide) continue;
+      let el = this.worldLabelsEl.querySelector<HTMLElement>(`[data-act1-label="${sp.id}"]`);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.act1Label = sp.id;
+        el.className = 'loot-label';
+        this.worldLabelsEl.appendChild(el);
+        el.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          sp.onClick();
+        });
+      }
+      el.textContent = sp.text;
+      const proj = projectFn(sp.x, sp.y, sp.z);
+      el.style.left = `${proj.x}px`;
+      el.style.top = `${proj.y}px`;
+      el.classList.toggle('hidden', !proj.visible);
+    }
   }
 }

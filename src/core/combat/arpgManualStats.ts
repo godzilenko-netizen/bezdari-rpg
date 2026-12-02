@@ -312,11 +312,12 @@ export function computeManualCharacterSheet(
     (20 + dex * 2 + bonuses.flatEvasion) * (1 + bonuses.incEvasionPct / 100)
   );
 
-  // Energy Shield: from ES gear OR Monk's "Танец Тростника" (evasionToEsRatio)!
+  // Energy Shield (COMBAT_MANUAL.md Section 2): +1 flat ES and +0.2% max ES per 1 INT,
+  // plus ES gear & Monk's "Танец Тростника" (evasionToEsRatio)!
   const reedDanceFlatEs =
     skillMods.evasionToEsRatio > 0 ? Math.floor(evasion * skillMods.evasionToEsRatio) : 0;
-  const baseEsPool = bonuses.flatEnergyShield + reedDanceFlatEs;
-  const rawEs = baseEsPool > 0 ? baseEsPool + int * 1 : 0;
+  const baseEsPool = bonuses.flatEnergyShield + reedDanceFlatEs + int * 1;
+  const rawEs = baseEsPool;
   const incEsPct = bonuses.incEnergyShieldPct + int * 0.2;
   const maxEnergyShield = Math.floor(rawEs * (1 + incEsPct / 100));
   const esRechargeDelaySec = computeCooldownWithCdr(3.0, bonuses.esRechargeDelayRedPct);
