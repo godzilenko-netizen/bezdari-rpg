@@ -1,9 +1,30 @@
 import * as THREE from 'three';
 import { ArmorVisualId, WeaponTier } from '../../core/items/itemDefinitions';
-import { clamp, damp, dampAngle, wrapAngle } from '../../core/math/vec2';
+import { clamp, damp, wrapAngle } from '../../core/math/vec2';
 import { CharacterAppearanceId, InterpolatedPlayerView } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 import { HeroArmorRigSet } from './heroArmorMeshes';
+import {
+  CombatPhaseCurves,
+  LegIKResult,
+  MainHandVisualKind,
+  RunningFootTarget,
+  SpringScalar,
+  TwoHandedWeaponPose,
+  WEAPON_SPRING_PROFILES,
+  WeaponRibbonTrail,
+  createSpring,
+  createTwoHandedWeaponPose,
+  evaluateCombatPhaseCurves,
+  evaluateRunningFootTarget,
+  evaluateTwoHandedCarryPose,
+  evaluateTwoHandedWeaponPose,
+  pushOutOfTorsoCapsule,
+  resetSpring,
+  solveTwoBoneLegIK,
+  stepAngleSpring,
+  stepSpring,
+} from './proceduralAnim';
 import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
 import { ArticulatedRagdoll } from './ragdollPhysics';
 
@@ -61,8 +82,10 @@ export class WandererRig {
 
   private readonly leftHip = new THREE.Group();
   private readonly leftKnee = new THREE.Group();
+  private readonly leftAnkle = new THREE.Group();
   private readonly rightHip = new THREE.Group();
   private readonly rightKnee = new THREE.Group();
+  private readonly rightAnkle = new THREE.Group();
 
   private readonly capeRoot = new THREE.Group();
   private readonly capeMid = new THREE.Group();
@@ -91,6 +114,8 @@ export class WandererRig {
 
   private readonly leftLowerThighMesh: THREE.Mesh;
   private readonly rightLowerThighMesh: THREE.Mesh;
+  private readonly leftBareShinGroup = new THREE.Group();
+  private readonly rightBareShinGroup = new THREE.Group();
   private readonly leftBareFootGroup = new THREE.Group();
   private readonly rightBareFootGroup = new THREE.Group();
 
@@ -112,11 +137,22 @@ export class WandererRig {
   private readonly focusGroup = new THREE.Group();
   private readonly focusOrbSpin = new THREE.Group();
   private readonly quiverGroup = new THREE.Group();
-  private readonly slashTrailMesh: THREE.Mesh;
-  private readonly slashTrailMat: THREE.MeshBasicMaterial;
+  private readonly weaponRibbon = new WeaponRibbonTrail(20);
+  public readonly weaponTrailMesh: THREE.Mesh = this.weaponRibbon.mesh;
+  private readonly weaponTrailMarkers: Partial<
+    Record<MainHandVisualKind, { hilt: THREE.Object3D; tip: THREE.Object3D }>
+  > = {};
+  private readonly leftFistHiltMarker = new THREE.Object3D();
+  private readonly leftFistTipMarker = new THREE.Object3D();
+  private readonly rightFistHiltMarker = new THREE.Object3D();
+  private readonly rightFistTipMarker = new THREE.Object3D();
+  private readonly trailHiltWorld = new THREE.Vector3();
+  private readonly trailTipWorld = new THREE.Vector3();
+  private activeTrailColorHex = '#ffdf9e';
+  private activeTrailLifetime = 0.16;
   private readonly contactShadow: THREE.Mesh;
 
-  // Scratch vectors/matrices for zero-GC analytical 2-bone arm IK (true two-handed weapon grips!)
+  // Scratch vectors/matrices for zero-GC analytical 2-bone arm IK, Weapon-Driven 2H IK & Torso Anti-Clipping
   private readonly ikInvSpine = new THREE.Matrix4();
   private readonly ikMat4 = new THREE.Matrix4();
   private readonly ikQuat = new THREE.Quaternion();
@@ -128,6 +164,62 @@ export class WandererRig {
   private readonly ikColX = new THREE.Vector3();
   private readonly ikColY = new THREE.Vector3();
   private readonly ikColZ = new THREE.Vector3();
+  private readonly twoHandPose: TwoHandedWeaponPose = createTwoHandedWeaponPose();
+  private readonly armCheckHand = new THREE.Vector3();
+  private readonly armCheckElbow = new THREE.Vector3();
+  private readonly armCheckMid = new THREE.Vector3();
+  private readonly armCheckUpper = new THREE.Vector3();
+  private readonly handInvElbow = new THREE.Matrix4();
+  private readonly handBasisMat = new THREE.Matrix4();
+  private readonly handBasisQuat = new THREE.Quaternion();
+  private readonly weaponDirWorld = new THREE.Vector3();
+  private readonly weaponUpWorld = new THREE.Vector3();
+  private readonly weaponDirLocal = new THREE.Vector3();
+  private readonly weaponUpLocal = new THREE.Vector3();
+  private readonly weaponRightLocal = new THREE.Vector3();
+  private readonly spineNormalMat = new THREE.Matrix3();
+  private readonly elbowNormalMat = new THREE.Matrix3();
+
+  // Scratch objects for zero-GC analytical 2-bone Leg IK & World-Space Foot Locking
+  private readonly legInvPelvis = new THREE.Matrix4();
+  private readonly legTargetWorld = new THREE.Vector3();
+  private readonly legTargetLocal = new THREE.Vector3();
+  private readonly legIkOut: LegIKResult = { hipPitch: 0, hipRoll: 0, kneePitch: 0.08 };
+  private readonly runFootOut: RunningFootTarget = {
+    lx: 0,
+    wy: 0.086,
+    lz: 0,
+    anklePitch: 0,
+    isAirborne: false,
+  };
+  private readonly combatCurvesOut: CombatPhaseCurves = {
+    coil: 0,
+    ext: 0,
+    followThrough: 0,
+    env: 0,
+  };
+  private readonly leftFootLock = {
+    initialized: false,
+    lockedX: 0,
+    lockedZ: 0,
+    startX: 0,
+    startZ: 0,
+    targetX: 0,
+    targetZ: 0,
+    stepProgress: 0,
+    isStepping: false,
+  };
+  private readonly rightFootLock = {
+    initialized: false,
+    lockedX: 0,
+    lockedZ: 0,
+    startX: 0,
+    startZ: 0,
+    targetX: 0,
+    targetZ: 0,
+    stepProgress: 0,
+    isStepping: false,
+  };
 
   // Tiered 3D weapon & off-hand material swap buckets (zero per-frame allocations)
   private readonly weaponMetalMeshes: THREE.Mesh[] = [];
@@ -139,45 +231,66 @@ export class WandererRig {
   private lastMainHandTier: WeaponTier | 0 = 0;
   private lastOffHandTier: WeaponTier | 0 = 0;
 
-  // Continuous zero-allocation joint pose damper for fluid, non-jerky transitions
+  // 2nd-Order Damped Spring Solver state (hierarchical chain lag + weapon weight + overshoot)
   private poseInitialized = false;
   private smoothedStride = 0;
+  private prevPosInitialized = false;
+  private prevWorldX = 0;
+  private prevWorldZ = 0;
+  private velX = 0;
+  private velZ = 0;
+  private prevVelX = 0;
+  private prevVelZ = 0;
+  private lastMainHandVisual: MainHandVisualKind = 'none';
+  private lastComboIndex = 0;
+  private lastIsUnarmedSwing = false;
+
+  private readonly accelPitchSpring: SpringScalar = createSpring(0);
+  private readonly bankRollSpring: SpringScalar = createSpring(0);
+  private readonly splitYawSpring: SpringScalar = createSpring(0);
+  private readonly capeRootXSpring: SpringScalar = createSpring(0.09);
+  private readonly capeRootZSpring: SpringScalar = createSpring(0);
+  private readonly capeMidXSpring: SpringScalar = createSpring(0.05);
+  private readonly capeTipXSpring: SpringScalar = createSpring(0.04);
+
   private readonly sp = {
-    tumbleY: 0.905,
-    pelvisPosX: 0,
-    pelvisX: 0,
-    pelvisY: 0,
-    pelvisZ: 0,
-    spineX: 0,
-    spineY: 0,
-    spineZ: 0,
-    headX: 0,
-    headY: 0,
-    headZ: 0,
-    lShX: 0,
-    lShY: 0,
-    lShZ: 0.11,
-    lElX: -0.22,
-    lElY: 0,
-    lElZ: 0,
-    lHdX: 0,
-    lHdY: 0,
-    lHdZ: 0,
-    rShX: 0,
-    rShY: 0,
-    rShZ: -0.11,
-    rElX: -0.26,
-    rElY: 0,
-    rElZ: 0,
-    rHdX: 0,
-    rHdY: 0,
-    rHdZ: 0,
-    lHipX: 0,
-    lHipZ: 0,
-    lKneeX: 0,
-    rHipX: 0,
-    rHipZ: 0,
-    rKneeX: 0,
+    tumbleY: createSpring(0.905),
+    pelvisPosX: createSpring(0),
+    pelvisX: createSpring(0),
+    pelvisY: createSpring(0),
+    pelvisZ: createSpring(0),
+    spineX: createSpring(0),
+    spineY: createSpring(0),
+    spineZ: createSpring(0),
+    headX: createSpring(0),
+    headY: createSpring(0),
+    headZ: createSpring(0),
+    lShX: createSpring(0),
+    lShY: createSpring(0),
+    lShZ: createSpring(0.11),
+    lElX: createSpring(-0.22),
+    lElY: createSpring(0),
+    lElZ: createSpring(0),
+    lHdX: createSpring(0),
+    lHdY: createSpring(0),
+    lHdZ: createSpring(0),
+    rShX: createSpring(0),
+    rShY: createSpring(0),
+    rShZ: createSpring(-0.11),
+    rElX: createSpring(-0.26),
+    rElY: createSpring(0),
+    rElZ: createSpring(0),
+    rHdX: createSpring(0),
+    rHdY: createSpring(0),
+    rHdZ: createSpring(0),
+    lHipX: createSpring(0),
+    lHipZ: createSpring(0),
+    lKneeX: createSpring(0.08),
+    lAnkleX: createSpring(0),
+    rHipX: createSpring(0),
+    rHipZ: createSpring(0),
+    rKneeX: createSpring(0.08),
+    rAnkleX: createSpring(0),
   };
 
   // 3D Orbiting Monk Qi Resonance Spheres!
@@ -214,7 +327,6 @@ export class WandererRig {
   private currentAppearance: CharacterAppearanceId | null = null;
   private prevYaw = 0;
   private smoothedTurnRate = 0;
-  private smoothedCapeLift = 0;
   private idleClock = 0;
 
   public setFootArcsVisible(visible: boolean): void {
@@ -502,32 +614,22 @@ export class WandererRig {
       this.mageStaffGroup
     );
 
-    this.slashTrailMat = new THREE.MeshBasicMaterial({
-      color: '#ffdf9e',
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const arcGeo = new THREE.RingGeometry(
-      1.18,
-      1.86,
-      22,
-      1,
-      -Math.PI * 0.5 - Math.PI * 0.36,
-      Math.PI * 0.72
-    );
-    this.slashTrailMesh = new THREE.Mesh(arcGeo, this.slashTrailMat);
-    this.slashTrailMesh.rotation.x = -Math.PI / 2;
-    this.slashTrailMesh.position.set(0, 1.04, 0.16);
-    this.root.add(this.slashTrailMesh);
+    // Unarmed martial fist trail markers for dynamic WeaponRibbonTrail
+    this.leftFistHiltMarker.position.set(0, -0.04, -0.02);
+    this.leftFistTipMarker.position.set(0, -0.04, 0.28);
+    this.leftHandSocket.add(this.leftFistHiltMarker, this.leftFistTipMarker);
 
-    // === 6. LEGS ===
+    this.rightFistHiltMarker.position.set(0, -0.04, -0.02);
+    this.rightFistTipMarker.position.set(0, -0.04, 0.28);
+    this.rightHandSocket.add(this.rightFistHiltMarker, this.rightFistTipMarker);
+
+    // === 6. LEGS (Hip -> Knee -> Ankle -> Foot) ===
     const leftLegParts = this.buildLeg(
       mats,
       this.leftHip,
       this.leftKnee,
+      this.leftAnkle,
+      this.leftBareShinGroup,
       this.leftBareFootGroup,
       1
     );
@@ -538,6 +640,8 @@ export class WandererRig {
       mats,
       this.rightHip,
       this.rightKnee,
+      this.rightAnkle,
+      this.rightBareShinGroup,
       this.rightBareFootGroup,
       -1
     );
@@ -553,6 +657,8 @@ export class WandererRig {
       rightElbow: this.rightElbow,
       leftKnee: this.leftKnee,
       rightKnee: this.rightKnee,
+      leftAnkle: this.leftAnkle,
+      rightAnkle: this.rightAnkle,
     });
 
     // Extremity markers for zero-clipping Death Ragdoll floor clamp
@@ -938,10 +1044,16 @@ export class WandererRig {
     runeStrip.position.y = 0.52;
     runeStrip.visible = false;
 
+    const hiltMarker = new THREE.Object3D();
+    hiltMarker.position.set(0, 0.14, 0);
+    const tipMarker = new THREE.Object3D();
+    tipMarker.position.set(0, 1.12, 0);
+    this.weaponTrailMarkers.sword = { hilt: hiltMarker, tip: tipMarker };
+
     this.weaponMetalMeshes.push(blade, tip);
     this.weaponTrimMeshes.push(pommel, guard);
     this.weaponRuneMeshes.push(runeStrip);
-    holder.add(pommel, grip, guard, blade, tip, runeStrip);
+    holder.add(pommel, grip, guard, blade, tip, runeStrip, hiltMarker, tipMarker);
     this.woodenSwordGroup.add(holder);
   }
 
@@ -979,7 +1091,23 @@ export class WandererRig {
     // Lower off-hand grip anchor for true 2-handed martial stance & combo IK
     this.quarterstaffLeftGrip.position.set(0, -0.32, 0);
 
-    holder.add(shaft, gripWrap, capTop, gemTop, capBot, runeRing, this.quarterstaffLeftGrip);
+    const hiltMarker = new THREE.Object3D();
+    hiltMarker.position.set(0, 0.32, 0);
+    const tipMarker = new THREE.Object3D();
+    tipMarker.position.set(0, 1.12, 0);
+    this.weaponTrailMarkers.quarterstaff = { hilt: hiltMarker, tip: tipMarker };
+
+    holder.add(
+      shaft,
+      gripWrap,
+      capTop,
+      gemTop,
+      capBot,
+      runeRing,
+      this.quarterstaffLeftGrip,
+      hiltMarker,
+      tipMarker
+    );
     this.quarterstaffGroup.add(holder);
   }
 
@@ -1013,10 +1141,16 @@ export class WandererRig {
     runeBand.position.y = 0.55;
     runeBand.visible = false;
 
+    const hiltMarker = new THREE.Object3D();
+    hiltMarker.position.set(0, 0.34, 0);
+    const tipMarker = new THREE.Object3D();
+    tipMarker.position.set(0, 0.86, 0);
+    this.weaponTrailMarkers.mace = { hilt: hiltMarker, tip: tipMarker };
+
     this.weaponMetalMeshes.push(core, spike);
     this.weaponTrimMeshes.push(pommel, collar);
     this.weaponRuneMeshes.push(runeBand);
-    holder.add(pommel, haft, grip, collar, core, spike, runeBand);
+    holder.add(pommel, haft, grip, collar, core, spike, runeBand, hiltMarker, tipMarker);
     this.maceGroup.add(holder);
   }
 
@@ -1055,6 +1189,12 @@ export class WandererRig {
     // Lower grip anchor for left-hand 2-bone IK
     this.greathammerLeftGrip.position.set(0, -0.3, 0);
 
+    const hiltMarker = new THREE.Object3D();
+    hiltMarker.position.set(0, 0.42, 0);
+    const tipMarker = new THREE.Object3D();
+    tipMarker.position.set(0, 1.04, 0.08);
+    this.weaponTrailMarkers.greathammer = { hilt: hiltMarker, tip: tipMarker };
+
     holder.add(
       pommel,
       haft,
@@ -1065,7 +1205,9 @@ export class WandererRig {
       backSpike,
       crownSpike,
       runeCore,
-      this.greathammerLeftGrip
+      this.greathammerLeftGrip,
+      hiltMarker,
+      tipMarker
     );
     this.greathammerGroup.add(holder);
   }
@@ -1090,10 +1232,16 @@ export class WandererRig {
     runeEdge.position.y = 0.28;
     runeEdge.visible = false;
 
+    const hiltMarker = new THREE.Object3D();
+    hiltMarker.position.set(0, 0.09, 0);
+    const tipMarker = new THREE.Object3D();
+    tipMarker.position.set(0, 0.61, 0);
+    this.weaponTrailMarkers.dagger = { hilt: hiltMarker, tip: tipMarker };
+
     this.weaponMetalMeshes.push(blade, tip);
     this.weaponTrimMeshes.push(pommel, guard);
     this.weaponRuneMeshes.push(runeEdge);
-    holder.add(pommel, grip, guard, blade, tip, runeEdge);
+    holder.add(pommel, grip, guard, blade, tip, runeEdge, hiltMarker, tipMarker);
     this.daggerGroup.add(holder);
   }
 
@@ -1168,9 +1316,15 @@ export class WandererRig {
     runeHalo.rotation.x = Math.PI * 0.35;
     runeHalo.visible = false;
 
+    const hiltMarker = new THREE.Object3D();
+    hiltMarker.position.set(0, 0.34, 0);
+    const tipMarker = new THREE.Object3D();
+    tipMarker.position.set(0, 0.62, 0);
+    this.weaponTrailMarkers.wand = { hilt: hiltMarker, tip: tipMarker };
+
     this.weaponTrimMeshes.push(ring);
     this.weaponRuneMeshes.push(runeHalo);
-    holder.add(rod, grip, ring, crystal, runeHalo);
+    holder.add(rod, grip, ring, crystal, runeHalo, hiltMarker, tipMarker);
     this.wandGroup.add(holder);
   }
 
@@ -1213,9 +1367,25 @@ export class WandererRig {
     this.mageStaffCrystal.add(gem, haloRing, outerSacredHalo);
     this.mageStaffLeftGrip.position.set(0, -0.28, 0);
 
+    const hiltMarker = new THREE.Object3D();
+    hiltMarker.position.set(0, 0.42, 0);
+    const tipMarker = new THREE.Object3D();
+    tipMarker.position.set(0, 1.06, 0);
+    this.weaponTrailMarkers.staff = { hilt: hiltMarker, tip: tipMarker };
+
     this.weaponTrimMeshes.push(collar, prongL, prongR, haloRing);
     this.weaponRuneMeshes.push(outerSacredHalo);
-    holder.add(shaft, grip, collar, prongL, prongR, this.mageStaffCrystal, this.mageStaffLeftGrip);
+    holder.add(
+      shaft,
+      grip,
+      collar,
+      prongL,
+      prongR,
+      this.mageStaffCrystal,
+      this.mageStaffLeftGrip,
+      hiltMarker,
+      tipMarker
+    );
     this.mageStaffGroup.add(holder);
   }
 
@@ -1274,6 +1444,8 @@ export class WandererRig {
     mats: PixelMaterialSet,
     hip: THREE.Group,
     knee: THREE.Group,
+    ankle: THREE.Group,
+    bareShinGroup: THREE.Group,
     bareFootGroup: THREE.Group,
     side: 1 | -1
   ) {
@@ -1302,16 +1474,22 @@ export class WandererRig {
       mats.skinTone
     );
     bareCalf.position.y = -0.18;
+    bareShinGroup.add(bareCalf);
+    knee.add(bareShinGroup);
+
+    ankle.position.set(0, -0.36, 0);
+    knee.add(ankle);
+
     const bareFoot = this.castMesh(new THREE.BoxGeometry(0.105, 0.068, 0.215), mats.skinTone);
-    bareFoot.position.set(0, -0.4, 0.045);
-    bareFootGroup.add(bareCalf, bareFoot);
-    knee.add(bareFootGroup);
+    bareFoot.position.set(0, -0.04, 0.045);
+    bareFootGroup.add(bareFoot);
+    ankle.add(bareFootGroup);
 
     const heelMarker = new THREE.Object3D();
-    heelMarker.position.set(0, -0.444, -0.07);
+    heelMarker.position.set(0, -0.084, -0.07);
     const toeMarker = new THREE.Object3D();
-    toeMarker.position.set(0, -0.444, 0.165);
-    knee.add(heelMarker, toeMarker);
+    toeMarker.position.set(0, -0.084, 0.165);
+    ankle.add(heelMarker, toeMarker);
     this.soleMarkers.push(heelMarker, toeMarker);
 
     return { lowerThigh, boxerLeg };
@@ -1413,7 +1591,7 @@ export class WandererRig {
     this.spine.rotation.set(0, 0, 0);
     this.headPivot.rotation.set(0, 0, 0);
     this.stunHaloGroup.visible = false;
-    this.slashTrailMat.opacity = 0;
+    this.weaponRibbon.clear();
 
     // leftShoulder is +X -> +PI/2 raises arm horizontally outward left
     // rightShoulder is -X -> -PI/2 raises arm horizontally outward right
@@ -1425,8 +1603,10 @@ export class WandererRig {
 
     this.leftHip.rotation.set(0, 0, 0);
     this.leftKnee.rotation.set(0, 0, 0);
+    this.leftAnkle.rotation.set(0, 0, 0);
     this.rightHip.rotation.set(0, 0, 0);
     this.rightKnee.rotation.set(0, 0, 0);
+    this.rightAnkle.rotation.set(0, 0, 0);
     this.capeRoot.rotation.set(0.08, 0, 0);
     this.capeMid.rotation.set(0.04, 0, 0);
     this.capeTip.rotation.set(0.02, 0, 0);
@@ -1511,6 +1691,8 @@ export class WandererRig {
     this.leftLowerThighMesh.material = thighMat;
     this.rightLowerThighMesh.material = thighMat;
 
+    this.leftBareShinGroup.visible = !hasBoots;
+    this.rightBareShinGroup.visible = !hasBoots;
     this.leftBareFootGroup.visible = !hasBoots;
     this.rightBareFootGroup.visible = !hasBoots;
 
@@ -1599,6 +1781,34 @@ export class WandererRig {
       : 0;
   }
 
+  /**
+   * Injects a physical impact recoil velocity impulse into the active weapon arm & torso springs.
+   * Heavier weapons and critical hits produce a deeper tactile jolt with damped spring recovery.
+   */
+  public triggerHitRecoil(isCrit: boolean): void {
+    if (!this.poseInitialized) return;
+    const profile = WEAPON_SPRING_PROFILES[this.lastMainHandVisual];
+    const mult = isCrit ? 1.45 : 1.0;
+    const imp = profile.recoilImpulse * mult;
+
+    if (this.lastIsUnarmedSwing && this.lastComboIndex === 0) {
+      this.sp.lShX.velocity += imp * 0.72;
+      this.sp.lElX.velocity -= imp * 0.95;
+      this.sp.spineY.velocity += imp * 0.32;
+    } else {
+      const dir = this.lastComboIndex === 1 ? -1 : 1;
+      this.sp.rShX.velocity += imp * 0.65;
+      this.sp.rElX.velocity -= imp * 0.85;
+      this.sp.rHdX.velocity -= imp * 1.15;
+      this.sp.spineY.velocity -= dir * imp * 0.34;
+      this.sp.spineX.velocity -= imp * 0.28;
+    }
+  }
+
+  public dispose(): void {
+    this.weaponRibbon.dispose();
+  }
+
   public update(
     view: InterpolatedPlayerView,
     dt: number,
@@ -1606,12 +1816,49 @@ export class WandererRig {
     onBloodDrip?: (x: number, y: number, z: number) => void
   ): void {
     this.idleClock += dt;
+    this.lastMainHandVisual = view.mainHandVisual;
+    this.lastComboIndex = view.comboIndex;
+    this.lastIsUnarmedSwing = view.isUnarmedSwing;
+
     if (this.wasDeadPrevFrame && !view.isDead) {
       this.clearBloodStains();
     }
     this.wasDeadPrevFrame = view.isDead;
     this.tickBloodDripping(dt, onBloodDrip);
     this.syncAnthropometryAndPaperdoll(view);
+
+    // Derive world velocity & acceleration for acceleration lean, turn banking, and upper/lower split
+    if (!this.prevPosInitialized || dt <= 1e-4) {
+      this.prevWorldX = view.position.x;
+      this.prevWorldZ = view.position.z;
+      this.velX = 0;
+      this.velZ = 0;
+      this.prevVelX = 0;
+      this.prevVelZ = 0;
+      this.prevPosInitialized = true;
+    } else {
+      const dx = view.position.x - this.prevWorldX;
+      const dz = view.position.z - this.prevWorldZ;
+      this.prevWorldX = view.position.x;
+      this.prevWorldZ = view.position.z;
+      // Guard against teleports / respawns
+      if (dx * dx + dz * dz > 6.25) {
+        this.velX = 0;
+        this.velZ = 0;
+        this.prevVelX = 0;
+        this.prevVelZ = 0;
+        this.leftFootLock.initialized = false;
+        this.rightFootLock.initialized = false;
+      } else {
+        const safeDt = Math.max(dt, 1 / 120);
+        const rawVx = clamp(dx / safeDt, -14, 14);
+        const rawVz = clamp(dz / safeDt, -14, 14);
+        this.prevVelX = this.velX;
+        this.prevVelZ = this.velZ;
+        this.velX = damp(this.velX, rawVx, 16, dt);
+        this.velZ = damp(this.velZ, rawVz, 16, dt);
+      }
+    }
 
     this.root.position.set(view.position.x, 0, view.position.z);
     this.root.rotation.y = view.facingAngle;
@@ -1621,6 +1868,30 @@ export class WandererRig {
     this.prevYaw = view.facingAngle;
     const rawTurnRate = dt > 1e-4 ? clamp(angularDelta / dt, -8, 8) : 0;
     this.smoothedTurnRate = damp(this.smoothedTurnRate, rawTurnRate, 10, dt);
+
+    const safeDt = Math.max(dt, 1 / 120);
+    const accelX = clamp((this.velX - this.prevVelX) / safeDt, -24, 24);
+    const accelZ = clamp((this.velZ - this.prevVelZ) / safeDt, -24, 24);
+    const fwdX = Math.sin(view.facingAngle);
+    const fwdZ = Math.cos(view.facingAngle);
+    const rightX = Math.cos(view.facingAngle);
+    const rightZ = -Math.sin(view.facingAngle);
+    const fwdAccel = accelX * fwdX + accelZ * fwdZ;
+    const latAccel = accelX * rightX + accelZ * rightZ;
+
+    const targetAccelPitch = clamp(fwdAccel * 0.011, -0.095, 0.135);
+    const targetBankRoll = clamp(-this.smoothedTurnRate * 0.028 - latAccel * 0.008, -0.145, 0.145);
+    const speed = Math.hypot(this.velX, this.velZ);
+    let targetSplitYaw = 0;
+    if (speed > 0.35 && !view.isDodging) {
+      const moveAngle = Math.atan2(this.velX, this.velZ);
+      const speedWeight = clamp((speed - 0.35) / 2.2, 0, 1);
+      targetSplitYaw = clamp(wrapAngle(moveAngle - view.facingAngle), -0.68, 0.68) * speedWeight;
+    }
+
+    const accelPitch = stepSpring(this.accelPitchSpring, targetAccelPitch, 95, 13, dt);
+    const bankRoll = stepSpring(this.bankRollSpring, targetBankRoll, 110, 14, dt);
+    const splitYaw = stepAngleSpring(this.splitYawSpring, targetSplitYaw, 125, 15, dt);
 
     this.heroLight.intensity = 1.65 * torchMultiplier;
     this.heroLight.color.set('#d8d0c4');
@@ -1633,12 +1904,17 @@ export class WandererRig {
     this.leftHandSocket.rotation.set(0, 0, 0);
     this.rightElbow.rotation.set(0, 0, 0);
     this.rightHandSocket.rotation.set(0, 0, 0);
-    this.slashTrailMat.opacity = 0;
+    this.leftAnkle.rotation.set(0, 0, 0);
+    this.rightAnkle.rotation.set(0, 0, 0);
     this.stunHaloGroup.visible = false;
 
     // === STATE 0: HERO DEATH ARTICULATED FREE-BODY RAGDOLL (ONLY ON DEATH, ZERO FLOOR CLIPPING!) ===
     if (view.isDead) {
       this.poseInitialized = false;
+      this.leftFootLock.initialized = false;
+      this.rightFootLock.initialized = false;
+      this.weaponRibbon.breakStroke();
+      this.weaponRibbon.update(dt);
       if (!this.ragdoll.active) {
         const relAngle = view.deathImpactAngle - view.facingAngle;
         const uniqueSeed =
@@ -1701,6 +1977,10 @@ export class WandererRig {
     // === STATE 0B: SPRINT KNOCKDOWN (4.0s FIXED HAND-CRAFTED 3-PHASE ANIMATION: FALL -> DAZED -> GET UP) ===
     if (view.isKnockedDown) {
       this.poseInitialized = false;
+      this.leftFootLock.initialized = false;
+      this.rightFootLock.initialized = false;
+      this.weaponRibbon.breakStroke();
+      this.weaponRibbon.update(dt);
       const p = view.knockdownProgress;
       this.stunHaloGroup.visible = p < 0.88;
       this.stunHaloGroup.rotation.y = this.idleClock * 5.2;
@@ -1765,30 +2045,93 @@ export class WandererRig {
       return;
     }
 
-    // === STATE A: DODGE ROLL ===
+    // === STATE A: TACTICAL SHOULDER DODGE ROLL (3-phase: Crouch Dive -> Ground Shoulder Roll -> One-Knee Recovery) ===
     if (view.isDodging) {
+      this.leftFootLock.initialized = false;
+      this.rightFootLock.initialized = false;
+      this.weaponRibbon.breakStroke();
+      this.weaponRibbon.update(dt);
+      const p = clamp(view.dodgeProgress, 0, 1);
+
+      if (p < 0.2) {
+        // Phase 1 (0..0.20): Explosive crouch-dive launching onto right shoulder
+        const k = p / 0.2;
+        const ease = k * k * (3 - 2 * k);
+        this.tumblePivot.position.set(0, 0.905 - ease * 0.42, ease * 0.14);
+        this.tumblePivot.rotation.set(ease * 0.85, -ease * 0.3, ease * 0.34);
+        this.spine.rotation.set(0.55 * ease, -0.25 * ease, 0.18 * ease);
+        this.headPivot.rotation.set(0.42 * ease, 0.25 * ease, -0.18 * ease);
+
+        this.leftHip.rotation.set(-0.95 * ease, 0, 0.08 * ease);
+        this.leftKnee.rotation.x = 1.25 * ease;
+        this.leftAnkle.rotation.x = -0.25 * ease;
+        this.rightHip.rotation.set(-0.45 * ease, 0, -0.08 * ease);
+        this.rightKnee.rotation.x = 0.92 * ease;
+        this.rightAnkle.rotation.x = 0.32 * ease;
+
+        this.rightShoulder.rotation.set(-1.35 * ease, 0.28 * ease, -0.35 * ease);
+        this.rightElbow.rotation.x = -1.25 * ease;
+        this.leftShoulder.rotation.set(-0.78 * ease, -0.18 * ease, 0.32 * ease);
+        this.leftElbow.rotation.x = -1.05 * ease;
+        this.contactShadow.scale.setScalar(1.0 + 0.14 * ease);
+      } else if (p < 0.74) {
+        // Phase 2 (0.20..0.74): Compact grounded diagonal shoulder roll across flagstones
+        const k = (p - 0.2) / 0.54;
+        const rollEase = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) * 0.5;
+        const tuck = Math.sin(k * Math.PI);
+        const rollAngle = 0.85 + rollEase * (Math.PI * 2 - 1.12);
+
+        this.tumblePivot.position.set(0, 0.485 - tuck * 0.045, 0.14 * (1 - k * 2));
+        this.tumblePivot.rotation.set(
+          rollAngle,
+          -0.3 * Math.cos(k * Math.PI),
+          0.34 * Math.sin(k * Math.PI)
+        );
+        this.spine.rotation.set(0.68 + 0.18 * tuck, 0, 0.14 * tuck);
+        this.headPivot.rotation.set(0.58 * (0.7 + 0.3 * tuck), 0, -0.15 * tuck);
+
+        this.leftHip.rotation.set(-1.42 - 0.2 * tuck, 0, 0.12);
+        this.rightHip.rotation.set(-1.32 - 0.2 * tuck, 0, -0.12);
+        this.leftKnee.rotation.x = 1.82 + 0.22 * tuck;
+        this.rightKnee.rotation.x = 1.72 + 0.22 * tuck;
+        this.leftAnkle.rotation.x = 0.28;
+        this.rightAnkle.rotation.x = 0.28;
+
+        this.rightShoulder.rotation.set(-1.48, 0.32, -0.32);
+        this.rightElbow.rotation.x = -1.52;
+        this.leftShoulder.rotation.set(-1.28, -0.26, 0.34);
+        this.leftElbow.rotation.x = -1.48;
+        this.contactShadow.scale.setScalar(1.18);
+      } else {
+        // Phase 3 (0.74..1.00): Springy one-knee landing -> crisp upright recovery into combat guard
+        const k = (p - 0.74) / 0.26;
+        const smooth = k * k * k * (k * (k * 6 - 15) + 10);
+        const inv = 1 - smooth;
+
+        this.tumblePivot.position.set(0, 0.485 + smooth * 0.42, -0.14 * inv);
+        this.tumblePivot.rotation.set(-0.27 * inv, 0.18 * inv, 0.12 * inv);
+        this.spine.rotation.set(0.52 * inv + 0.04 * smooth, -0.12 * inv, 0);
+        this.headPivot.rotation.set(-0.18 * inv, 0, 0);
+
+        this.leftHip.rotation.set(-1.12 * inv, 0, 0.06 * inv);
+        this.leftKnee.rotation.x = 1.42 * inv + 0.08 * smooth;
+        this.leftAnkle.rotation.x = -0.28 * inv;
+        this.rightHip.rotation.set(0.32 * inv, 0, -0.06 * inv);
+        this.rightKnee.rotation.x = 0.96 * inv + 0.08 * smooth;
+        this.rightAnkle.rotation.x = 0.22 * inv;
+
+        this.rightShoulder.rotation.set(-0.62 * inv, 0, -0.18 * inv - 0.08 * smooth);
+        this.rightElbow.rotation.x = -0.78 * inv - 0.16 * smooth;
+        this.leftShoulder.rotation.set(-0.48 * inv, 0, 0.18 * inv + 0.08 * smooth);
+        this.leftElbow.rotation.x = -0.68 * inv - 0.14 * smooth;
+        this.contactShadow.scale.setScalar(1.0 + 0.16 * inv);
+        this.clampFeetToGround();
+      }
+
+      this.capeRoot.rotation.set(0.72, 0, 0);
+      this.capeMid.rotation.set(0.4, 0, 0);
+      this.capeTip.rotation.set(0.25, 0, 0);
       this.poseInitialized = false;
-      const p = view.dodgeProgress;
-      const tuck = Math.sin(p * Math.PI);
-      this.tumblePivot.position.set(0, 0.62 + tuck * 0.16, 0);
-      this.tumblePivot.rotation.x = p * Math.PI * 2;
-
-      this.spine.rotation.set(0.55 * tuck, 0, 0);
-      this.headPivot.rotation.set(0.45 * tuck, 0, 0);
-
-      this.leftHip.rotation.x = -1.25 * tuck;
-      this.rightHip.rotation.x = -1.15 * tuck;
-      this.leftKnee.rotation.x = 1.55 * tuck;
-      this.rightKnee.rotation.x = 1.45 * tuck;
-
-      this.leftShoulder.rotation.set(-0.95 * tuck, 0, 0.25);
-      this.rightShoulder.rotation.set(-0.95 * tuck, 0, -0.25);
-      this.leftElbow.rotation.x = -1.1 * tuck;
-      this.rightElbow.rotation.x = -1.1 * tuck;
-
-      this.capeRoot.rotation.set(0.85, 0, 0);
-      this.capeMid.rotation.set(0.45, 0, 0);
-      this.contactShadow.scale.setScalar(0.82);
       return;
     }
 
@@ -1805,27 +2148,28 @@ export class WandererRig {
     // === BASE IDLE BREATHING + WASD LOCOMOTION ===
     const breathWave = Math.sin(this.idleClock * 2.25);
     const idleSway = Math.sin(this.idleClock * 1.15) * (1 - sRun);
-    const runBounce = (Math.abs(Math.sin(phase)) * 0.044 - 0.01) * sRun;
+    const runBounce = (Math.abs(Math.sin(phase)) * 0.062 - 0.015) * sRun;
 
     this.tumblePivot.position.set(0, 0.905 + runBounce, 0);
-    this.pelvis.position.x = Math.sin(phase) * 0.018 * sRun;
-    this.pelvis.rotation.y = Math.sin(phase) * 0.085 * sRun + idleSway * 0.025;
-    this.pelvis.rotation.z = -this.smoothedTurnRate * 0.024 * sRun + idleSway * 0.012;
+    this.pelvis.position.x = Math.sin(phase) * 0.024 * sRun;
+    this.pelvis.rotation.x = accelPitch * 0.35;
+    this.pelvis.rotation.y = Math.sin(phase) * 0.13 * sRun + idleSway * 0.025 + splitYaw * 0.5;
+    this.pelvis.rotation.z = bankRoll * 0.55 + Math.sin(phase) * 0.032 * sRun + idleSway * 0.012;
 
     const chestExpand = 1 + breathWave * 0.024 * (1 - sRun);
-    const sprintLean = view.isSprinting ? 0.27 : 0.19;
+    const sprintLean = view.isSprinting ? 0.31 : 0.21;
     this.spine.scale.set(chestExpand, 1 + breathWave * 0.014 * (1 - sRun), chestExpand);
     this.spine.rotation.x =
-      0.025 * (1 - sRun) + sprintLean * sRun - breathWave * 0.018 * (1 - sRun);
-    this.spine.rotation.y = -Math.sin(phase) * 0.14 * sRun - idleSway * 0.02;
-    this.spine.rotation.z = -this.smoothedTurnRate * 0.035 * sRun;
+      0.025 * (1 - sRun) + sprintLean * sRun - breathWave * 0.018 * (1 - sRun) + accelPitch * 0.85;
+    this.spine.rotation.y = -Math.sin(phase) * 0.22 * sRun - idleSway * 0.02 - splitYaw * 0.42;
+    this.spine.rotation.z = bankRoll * 0.95 - Math.sin(phase) * 0.025 * sRun;
 
     this.headPivot.rotation.x = -this.spine.rotation.x * 0.5 + breathWave * 0.02 * (1 - sRun);
     this.headPivot.rotation.y =
-      Math.sin(this.idleClock * 0.85) * 0.05 * (1 - sRun) - this.spine.rotation.y * 0.6;
-    this.headPivot.rotation.z = 0;
+      Math.sin(this.idleClock * 0.85) * 0.05 * (1 - sRun) - this.spine.rotation.y * 0.65 - splitYaw * 0.12;
+    this.headPivot.rotation.z = -bankRoll * 0.32;
 
-    const strideAmp = (view.isSprinting ? 0.78 : 0.68) * sRun;
+    const strideAmp = (view.isSprinting ? 0.82 : 0.7) * sRun;
     const leftSwing = Math.sin(phase);
     const rightSwing = Math.sin(phase + Math.PI);
     this.leftHip.rotation.set(-leftSwing * strideAmp, 0, 0);
@@ -1833,32 +2177,40 @@ export class WandererRig {
 
     const leftLift = Math.max(0, Math.cos(phase)) * sRun;
     const rightLift = Math.max(0, Math.cos(phase + Math.PI)) * sRun;
-    this.leftKnee.rotation.x = leftLift * 0.92 + 0.08 * sRun;
-    this.rightKnee.rotation.x = rightLift * 0.92 + 0.08 * sRun;
+    this.leftKnee.rotation.x = leftLift * 0.94 + 0.08 * sRun;
+    this.rightKnee.rotation.x = rightLift * 0.94 + 0.08 * sRun;
 
-    const armAmp = (view.isSprinting ? 0.68 : 0.56) * sRun;
-    const idleArmBreath = (breathWave * 0.028 + 0.04) * (1 - sRun);
+    // Natural relaxed idle arms (hanging cleanly down at sides) & smooth running arms
+    const armAmp = (view.isSprinting ? 0.78 : 0.54) * sRun;
+    const idleArmBreath = (breathWave * 0.018 + 0.015) * (1 - sRun);
+    const baseRunElbow = view.isSprinting ? -0.58 : -0.38;
+    const fwdElbowExtra = view.isSprinting ? 0.36 : 0.34;
 
     if (isLevaMonkUnarmed && sRun < 0.15) {
       const monkBlend = 1 - sRun / 0.15;
-      this.leftShoulder.rotation.set(-0.34 * monkBlend, 0.18 * monkBlend, 0.16 + idleArmBreath);
-      this.leftElbow.rotation.x = -0.92 * monkBlend - 0.22 * (1 - monkBlend);
-      this.rightShoulder.rotation.set(-0.26 * monkBlend, -0.18 * monkBlend, -0.16 - idleArmBreath);
-      this.rightElbow.rotation.x = -0.86 * monkBlend - 0.26 * (1 - monkBlend);
+      this.leftShoulder.rotation.set(-0.34 * monkBlend, 0.18 * monkBlend, 0.14 + idleArmBreath);
+      this.leftElbow.rotation.x = -0.92 * monkBlend - 0.14 * (1 - monkBlend);
+      this.rightShoulder.rotation.set(-0.26 * monkBlend, -0.18 * monkBlend, -0.14 - idleArmBreath);
+      this.rightElbow.rotation.x = -0.86 * monkBlend - 0.14 * (1 - monkBlend);
     } else {
+      const leftFwd = Math.max(0, -rightSwing);
+      const rightFwd = Math.max(0, -leftSwing);
+
       this.leftShoulder.rotation.set(
-        rightSwing * armAmp,
-        0,
-        0.11 + idleArmBreath + 0.05 * sRun
+        rightSwing * armAmp - (view.isSprinting ? 0.1 : 0.05) * sRun,
+        -0.06 * leftFwd * sRun,
+        0.07 + idleArmBreath + 0.03 * sRun
       );
-      this.leftElbow.rotation.x = -0.22 - Math.max(0, -rightSwing) * 0.42 * sRun;
+      this.leftElbow.rotation.x =
+        -0.12 * (1 - sRun) + (baseRunElbow - leftFwd * fwdElbowExtra) * sRun;
 
       this.rightShoulder.rotation.set(
-        leftSwing * armAmp,
-        0,
-        -0.11 - idleArmBreath - 0.05 * sRun
+        leftSwing * armAmp - (view.isSprinting ? 0.1 : 0.05) * sRun,
+        0.06 * rightFwd * sRun,
+        -0.07 - idleArmBreath - 0.03 * sRun
       );
-      this.rightElbow.rotation.x = -0.26 - Math.max(0, -leftSwing) * 0.42 * sRun;
+      this.rightElbow.rotation.x =
+        -0.14 * (1 - sRun) + (baseRunElbow - rightFwd * fwdElbowExtra) * sRun;
     }
 
     // Reset bow arrow & string grip draw offsets each frame
@@ -1906,40 +2258,44 @@ export class WandererRig {
 
     let deferredIkSide: 'left' | 'right' | null = null;
     let deferredIkTarget: THREE.Object3D | null = null;
+    let deferredTwoHandReq: {
+      comboIndex: number;
+      coil: number;
+      ext: number;
+      leftGripObj: THREE.Object3D;
+      leftGripOffset: number;
+    } | null = null;
+    let deferredTwoHandCarry: {
+      leftGripObj: THREE.Object3D;
+      leftGripOffset: number;
+    } | null = null;
 
     if (!view.isAttacking) {
-      const carryBob = Math.sin(phase) * 0.065 * sRun;
-      const runTilt = sRun * 0.14;
+      const carryBob = Math.sin(phase) * 0.18 * sRun;
+      const runTilt = sRun * (view.isSprinting ? 0.2 : 0.12);
       if (view.mainHandVisual === 'bow') {
-        // Two-handed Hunter Ready Stance: left hand holds bow diagonally, right hand rests on string/nock via IK
-        this.leftShoulder.rotation.set(-0.54 + carryBob, 0.18, 0.04);
-        this.leftElbow.rotation.x = -0.78 - runTilt * 0.4;
-        this.leftHandSocket.rotation.set(0.86, 0.14, -0.34);
-        deferredIkSide = 'right';
-        deferredIkTarget = this.bowStringGrip;
+        // Torso-clear Hunter Ready Stance: slight archer side-turn so bow sits forward-left (z ~ 0.40)
+        // and right hand reaches to string cleanly IN FRONT of the chest without clipping!
+        const bowIdleTurn = -0.26 * (1 - sRun * 0.55);
+        this.spine.rotation.y += bowIdleTurn;
+        this.headPivot.rotation.y -= bowIdleTurn * 0.85;
+        this.leftShoulder.rotation.set(-0.88 - runTilt * 0.3 + carryBob * 0.75, 0.22, 0.14);
+        this.leftElbow.rotation.x = -0.52 - runTilt * 0.35;
+        this.leftHandSocket.rotation.set(0.95, 0.08, -0.22);
+        // When sprinting with bow, let right arm pump freely like a runner instead of gluing across chest
+        if (sRun < 0.55) {
+          deferredIkSide = 'right';
+          deferredIkTarget = this.bowStringGrip;
+        }
       } else if (view.mainHandVisual === 'greathammer') {
-        // Two-handed Heavy Warhammer Battle Carry: diagonal across torso, left hand locked onto lower grip via IK
-        this.rightShoulder.rotation.set(-0.62 - runTilt + carryBob, 0.16, 0.28);
-        this.rightElbow.rotation.x = -0.96;
-        this.rightHandSocket.rotation.set(-0.58 + runTilt * 0.4, 0, 0.96);
-        deferredIkSide = 'left';
-        deferredIkTarget = this.greathammerLeftGrip;
+        // Anatomical Weapon-Driven 2H Carry: right hand high-right (-X), left hand low-left (+X) — ZERO arm cross!
+        deferredTwoHandCarry = { leftGripObj: this.greathammerLeftGrip, leftGripOffset: 0.3 };
       } else if (view.mainHandVisual === 'quarterstaff') {
-        // Two-handed Martial Monk Bo-Staff Guard: wide diagonal grip across chest, both hands locked on shaft
-        this.rightShoulder.rotation.set(-0.64 - runTilt + carryBob, 0.18, 0.3);
-        this.rightElbow.rotation.x = -0.96;
-        this.rightHandSocket.rotation.set(-0.5 + runTilt * 0.35, 0, 1.04);
-        deferredIkSide = 'left';
-        deferredIkTarget = this.quarterstaffLeftGrip;
+        deferredTwoHandCarry = { leftGripObj: this.quarterstaffLeftGrip, leftGripOffset: 0.32 };
       } else if (view.mainHandVisual === 'staff') {
-        // Two-handed Battle-Mage Staff Stance: crystal framed beside shoulder, left hand locked onto lower shaft via IK
-        this.rightShoulder.rotation.set(-0.6 - runTilt + carryBob, 0.16, 0.28);
-        this.rightElbow.rotation.x = -0.94;
-        this.rightHandSocket.rotation.set(-0.62 + runTilt * 0.35, 0, 0.9);
-        deferredIkSide = 'left';
-        deferredIkTarget = this.mageStaffLeftGrip;
+        deferredTwoHandCarry = { leftGripObj: this.mageStaffLeftGrip, leftGripOffset: 0.28 };
       } else if (view.mainHandVisual === 'wand') {
-        const carryWeight = 1 - sRun * 0.42;
+        const carryWeight = 1 - sRun * 0.65;
         this.rightElbow.rotation.x -= 0.18 * carryWeight;
         this.rightHandSocket.rotation.set(-0.34 * carryWeight, 0, 0.08 * carryWeight);
       }
@@ -1949,33 +2305,80 @@ export class WandererRig {
     if (view.isAttacking) {
       const ikReq = this.applyUniversalAttackPose(view, sRun);
       if (ikReq) {
-        deferredIkSide = ikReq.side;
-        deferredIkTarget = ikReq.target;
+        if (ikReq.mode === 'two_handed_weapon') {
+          deferredTwoHandReq = ikReq;
+          deferredTwoHandCarry = null;
+          deferredIkSide = null;
+          deferredIkTarget = null;
+        } else {
+          deferredTwoHandCarry = null;
+          deferredIkSide = ikReq.side;
+          deferredIkTarget = ikReq.target;
+        }
       }
     }
 
-    // Continuous zero-allocation joint pose damping: eliminates 1-frame snaps across idle/run/attack/combo
-    const poseLambda = view.isAttacking
-      ? view.attackProgress >= 0.26 && view.attackProgress <= 0.5
-        ? 30
-        : 16
-      : 12.5;
-    this.applySmoothedPose(dt, poseLambda);
+    // 2nd-Order Damped Spring Solver with weapon weight profiles & hierarchical chain lag
+    this.applySpringPose(dt, view, sRun);
 
-    // Solve 2-bone IK AFTER smoothing primary arm & torso so the off-hand stays locked on the moving shaft!
-    if (deferredIkSide && deferredIkTarget) {
+    // Solve Weapon-Driven 2H IK (attack OR carry) OR single off-hand 2-bone IK
+    if (deferredTwoHandReq) {
+      const pose = evaluateTwoHandedWeaponPose(
+        deferredTwoHandReq.comboIndex,
+        deferredTwoHandReq.coil,
+        deferredTwoHandReq.ext,
+        deferredTwoHandReq.leftGripOffset,
+        this.twoHandPose
+      );
+      this.applyTwoHandedWeaponPoseIK(pose, deferredTwoHandReq.leftGripObj);
+    } else if (deferredTwoHandCarry) {
+      const pose = evaluateTwoHandedCarryPose(
+        phase,
+        sRun,
+        view.isSprinting,
+        deferredTwoHandCarry.leftGripOffset,
+        this.twoHandPose
+      );
+      this.applyTwoHandedWeaponPoseIK(pose, deferredTwoHandCarry.leftGripObj);
+    } else if (deferredIkSide && deferredIkTarget) {
       this.solveTwoBoneArmIK(deferredIkSide, deferredIkTarget);
     }
 
-    // === CLOAK ===
-    this.smoothedCapeLift = damp(this.smoothedCapeLift, sRun * 0.58, 7.5, dt);
+    // Universal post-animation Torso Anti-Clipping pass during attacks, 2H stances, and running.
+    // Skipped during calm idle & fidgets so hanging arms stay relaxed at sides with zero fidget jitter!
+    if (view.isAttacking || isTwoHandedGripWeapon || sRun >= 0.08) {
+      this.enforceArmTorsoClearance();
+    }
+
+    // Analytical 2-Bone Leg IK + World-Space Foot Locking + Heel-to-Toe Ankle Roll
+    this.solveFootLockingAndLegIK(view, dt, sRun);
+
+    // === SECONDARY SPRING PHYSICS: 3-CHAIN CLOAK ===
+    const spineVelY = this.sp.spineY.velocity;
     const capeWave =
-      Math.sin(phase * 2 - 0.6) * 0.09 * sRun + Math.sin(this.idleClock * 1.7) * 0.025;
-    this.capeRoot.rotation.x = 0.09 + this.smoothedCapeLift + capeWave * 0.5;
-    this.capeRoot.rotation.z = clamp(-this.smoothedTurnRate * 0.065, -0.32, 0.32);
-    this.capeMid.rotation.x =
-      0.05 + this.smoothedCapeLift * 0.38 + Math.sin(phase * 2 - 1.3) * 0.12 * sRun;
-    this.capeTip.rotation.x = 0.04 + Math.sin(phase * 2 - 2.0) * 0.15 * sRun;
+      Math.sin(phase * 2 - 0.6) * 0.085 * sRun + Math.sin(this.idleClock * 1.7) * 0.024;
+    const targetCapeRootX = 0.09 + sRun * 0.56 + Math.max(0, accelPitch) * 0.85 + capeWave * 0.5;
+    const targetCapeRootZ = clamp(
+      -this.smoothedTurnRate * 0.068 - spineVelY * 0.045,
+      -0.38,
+      0.38
+    );
+    const targetCapeMidX =
+      0.05 +
+      Math.max(0, this.capeRootXSpring.value - 0.09) * 0.52 +
+      Math.sin(phase * 2 - 1.3) * 0.13 * sRun;
+    const targetCapeTipX =
+      0.04 +
+      Math.max(0, this.capeMidXSpring.value - 0.05) * 0.45 +
+      Math.sin(phase * 2 - 2.0) * 0.16 * sRun;
+
+    this.capeRoot.rotation.x = stepSpring(this.capeRootXSpring, targetCapeRootX, 78, 8.2, dt);
+    this.capeRoot.rotation.z = stepSpring(this.capeRootZSpring, targetCapeRootZ, 68, 7.6, dt);
+    this.capeMid.rotation.x = stepSpring(this.capeMidXSpring, targetCapeMidX, 56, 6.4, dt);
+    this.capeTip.rotation.x = stepSpring(this.capeTipXSpring, targetCapeTipX, 42, 5.2, dt);
+
+    // Update world-space dynamic weapon ribbon trail from actual weapon hilt/tip world positions
+    this.updateWeaponRibbonTrail(view, dt);
 
     this.contactShadow.scale.setScalar((isLevaMonkUnarmed ? 0.9 : 1) - Math.abs(runBounce) * 1.4);
     this.clampFeetToGround();
@@ -1991,34 +2394,28 @@ export class WandererRig {
   private applyUniversalAttackPose(
     view: InterpolatedPlayerView,
     runClamped: number
-  ): { side: 'left' | 'right'; target: THREE.Object3D } | null {
+  ):
+    | { mode: 'offhand_ik'; side: 'left' | 'right'; target: THREE.Object3D }
+    | {
+        mode: 'two_handed_weapon';
+        comboIndex: number;
+        coil: number;
+        ext: number;
+        leftGripObj: THREE.Object3D;
+        leftGripOffset: number;
+      }
+    | null {
     const t = view.attackProgress;
     const pat = view.activeSkillPattern;
 
-    // Continuous fluid strike curves (no robotic freeze plateau!)
-    let coil = 0;
-    let ext = 0;
-    if (t < 0.3) {
-      const k = t / 0.3;
-      coil = k * k * (3 - 2 * k);
-    } else if (t < 0.46) {
-      const k = (t - 0.3) / 0.16;
-      const ease = 1 - Math.pow(1 - k, 2.8);
-      coil = 1 - ease;
-      ext = ease;
-    } else if (t < 0.64) {
-      const k = (t - 0.46) / 0.18;
-      ext = 1 + 0.09 * Math.sin(k * Math.PI);
-    } else {
-      const k = (t - 0.64) / 0.36;
-      const smoother = k * k * k * (k * (k * 6 - 15) + 10);
-      ext = 1 - smoother;
-    }
-    const env = Math.sin(t * Math.PI);
+    // Non-linear 4-stage kinetic curves preserving exact Hit Frame (~0.40)
+    const curves = evaluateCombatPhaseCurves(t, this.combatCurvesOut);
+    const coil = curves.coil;
+    const ext = curves.ext;
+    const env = curves.env;
 
-    // Reset slash trail orientation before applying hit-specific cut plane
-    this.slashTrailMesh.rotation.set(-Math.PI / 2, 0, 0);
-    this.slashTrailMesh.position.set(0, 1.04, 0.16);
+    this.activeTrailColorHex = '#ffdf9e';
+    this.activeTrailLifetime = 0.15;
 
     // Special Active Skill Spin / Nova poses
     if (pat === 'frost_whirl' || pat === 'qi_nova' || pat === 'seven_strikes') {
@@ -2026,15 +2423,14 @@ export class WandererRig {
       this.pelvis.rotation.y += spinAngle;
       this.spine.rotation.x += 0.22 * env;
       const twoHandGrip = this.getTwoHandedLeftGrip(view.mainHandVisual);
-      this.slashTrailMat.color.set(pat === 'frost_whirl' ? '#63e6be' : '#7ee8ff');
-      this.slashTrailMat.opacity = env * 0.58;
-      this.slashTrailMesh.rotation.z = spinAngle;
+      this.activeTrailColorHex = pat === 'frost_whirl' ? '#63e6be' : '#7ee8ff';
+      this.activeTrailLifetime = 0.22;
       if (twoHandGrip) {
         // Two-handed sweeping helicopter whirl held cleanly in front of chest
-        this.rightShoulder.rotation.set(-1.18 * env - 0.38, 0.14, 0.18);
+        this.rightShoulder.rotation.set(-1.18 * env - 0.38, 0.14, -0.14);
         this.rightElbow.rotation.x = -0.52;
         this.rightHandSocket.rotation.set(0.28, 0, 0.88);
-        return { side: 'left', target: twoHandGrip };
+        return { mode: 'offhand_ik', side: 'left', target: twoHandGrip };
       }
       this.leftShoulder.rotation.set(-1.35 * env, 0.3, 0.65 * env);
       this.rightShoulder.rotation.set(-1.35 * env, -0.3, -0.65 * env);
@@ -2096,15 +2492,9 @@ export class WandererRig {
         this.leftElbow.rotation.x = -1.25 * active;
       }
 
-      if (t >= 0.28 && t <= 0.6) {
-        const a = Math.sin(((t - 0.28) / 0.32) * Math.PI);
-        this.slashTrailMat.color.set(
-          pat === 'thunder_cone' ? '#f6e05e' : pat === 'dash_palm' ? '#68d391' : '#bee3f8'
-        );
-        this.slashTrailMat.opacity = a * (hitIdx === 2 ? 0.52 : 0.28);
-        this.slashTrailMesh.scale.set(hitIdx === 0 ? -0.78 : 0.82, 0.78, 0.78);
-        this.slashTrailMesh.rotation.z = (ext - 0.25) * (hitIdx === 0 ? -0.48 : 0.48);
-      }
+      this.activeTrailColorHex =
+        pat === 'thunder_cone' ? '#f6e05e' : pat === 'dash_palm' ? '#68d391' : '#bee3f8';
+      this.activeTrailLifetime = hitIdx === 2 ? 0.16 : 0.12;
       return null;
     }
 
@@ -2121,7 +2511,7 @@ export class WandererRig {
       this.bowArrowMesh.position.z = -0.24 * draw;
       this.bowStringGrip.position.set(0.025, 0.02, -0.18 - 0.24 * draw);
       if (t < 0.44) {
-        return { side: 'right', target: this.bowStringGrip };
+        return { mode: 'offhand_ik', side: 'right', target: this.bowStringGrip };
       }
       this.rightShoulder.rotation.set(-0.98 * release - 0.45 * (1 - release), -0.32 * release, -0.42 * release);
       this.rightElbow.rotation.x = -0.82 * release - 0.65 * (1 - release);
@@ -2135,16 +2525,12 @@ export class WandererRig {
       this.spine.rotation.x += -0.1 * coil + 0.18 * ext;
       this.headPivot.rotation.y = 0.3 * coil - 0.34 * ext;
       // Forward orbital arc strictly clear of chest while channeling & thrusting with both hands
-      this.rightShoulder.rotation.set(-0.92 * coil - 1.32 * ext - 0.34, 0.12, 0.14 * coil + 0.22 * ext);
+      this.rightShoulder.rotation.set(-0.92 * coil - 1.32 * ext - 0.34, 0.12, -0.12);
       this.rightElbow.rotation.x = -0.95 * coil - 0.26 * ext - 0.22;
       this.rightHandSocket.rotation.set(-0.56 * coil + 0.26 * ext, 0, 0.56 * coil + 0.34 * ext);
-      if (t >= 0.3 && t <= 0.58) {
-        const a = Math.sin(((t - 0.3) / 0.28) * Math.PI);
-        this.slashTrailMat.color.set('#7dd3fc');
-        this.slashTrailMat.opacity = a * 0.48;
-        this.slashTrailMesh.scale.set(0.86, 0.86, 0.86);
-      }
-      return { side: 'left', target: this.mageStaffLeftGrip };
+      this.activeTrailColorHex = '#7dd3fc';
+      this.activeTrailLifetime = 0.17;
+      return { mode: 'offhand_ik', side: 'left', target: this.mageStaffLeftGrip };
     }
 
     // === 1H WAND ARCANE BOLT CAST ANIMATION (Right Wand + Left Focus) ===
@@ -2158,265 +2544,550 @@ export class WandererRig {
       this.rightHandSocket.rotation.set(-0.28 * coil + 0.52 * ext, 0, 0);
       this.leftShoulder.rotation.set(-0.85 * Math.max(coil, Math.min(1, ext)), 0.18, 0.28);
       this.leftElbow.rotation.x = -0.95 * Math.max(coil, Math.min(1, ext));
-      if (t >= 0.3 && t <= 0.58) {
-        const a = Math.sin(((t - 0.3) / 0.28) * Math.PI);
-        this.slashTrailMat.color.set('#7dd3fc');
-        this.slashTrailMat.opacity = a * 0.42;
-        this.slashTrailMesh.scale.set(0.72, 0.72, 0.72);
-      }
+      this.activeTrailColorHex = '#7dd3fc';
+      this.activeTrailLifetime = 0.14;
       return null;
     }
 
-    // === DEDICATED TWO-HANDED 3-HIT MELEE COMBO (Forward-Orbit Torso-Clear Choreography!) ===
+    // === WEAPON-DRIVEN TWO-HANDED 3-HIT MELEE COMBO (Forward-Driving Arc + Both-Hands 2-Bone IK!) ===
     const twoHandGrip = this.getTwoHandedLeftGrip(view.mainHandVisual);
     if (twoHandGrip) {
       const wHit = view.comboIndex;
       const isHammer = view.mainHandVisual === 'greathammer';
+      const leftGripOffset =
+        view.mainHandVisual === 'quarterstaff' ? 0.32 : view.mainHandVisual === 'staff' ? 0.28 : 0.3;
+
       if (wHit === 0) {
-        // Hit 1: Heavy Two-Handed Diagonal Cleave (High Right-Front -> Sweeping Low Left-Front!)
-        this.pelvis.rotation.y = -0.36 * coil + 0.42 * ext;
-        this.spine.rotation.y = -0.68 * coil + 0.76 * ext;
-        this.spine.rotation.x += -0.12 * coil + 0.28 * ext;
-        this.headPivot.rotation.y = 0.42 * coil - 0.52 * ext;
-
-        this.rightShoulder.rotation.set(
-          -1.85 * coil - 1.05 * ext - 0.12,
-          0.18 * ext,
-          -0.1 * coil + 0.28 * ext
-        );
-        this.rightElbow.rotation.x = -0.68 * coil - 0.38 * ext - 0.1;
-        this.rightHandSocket.rotation.set(-0.52 * coil + 0.48 * ext, 0, 0.56 * coil + 0.72 * ext);
-
-        if (t >= 0.28 && t <= 0.64) {
-          const arcAlpha = Math.sin(((t - 0.28) / 0.36) * Math.PI);
-          this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : isHammer ? '#ffd080' : '#ffdf9e');
-          this.slashTrailMat.opacity = arcAlpha * 0.62;
-          this.slashTrailMesh.scale.set(isHammer ? 1.24 : 1.16, isHammer ? 1.24 : 1.16, 1);
-          this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.34, -0.28, (ext - 0.3) * 0.48);
-        }
+        // Hit 1: Heavy Diagonal Cleave (Windup right -> explosive twist left-forward!)
+        this.pelvis.rotation.y = -0.34 * coil + 0.38 * ext;
+        this.spine.rotation.y = -0.58 * coil + 0.66 * ext;
+        this.spine.rotation.x += -0.14 * coil + 0.26 * ext;
+        this.headPivot.rotation.y = 0.38 * coil - 0.48 * ext;
+        this.activeTrailColorHex =
+          pat === 'thunder_cone' ? '#f6e05e' : isHammer ? '#ffd080' : '#ffdf9e';
+        this.activeTrailLifetime = isHammer ? 0.21 : 0.18;
       } else if (wHit === 1) {
-        // Hit 2: Sweeping Two-Handed Reverse Backhand Riposte (Forward-Left -> Wide High Right!)
-        this.pelvis.rotation.y = 0.38 * coil - 0.4 * ext;
-        this.spine.rotation.y = 0.72 * coil - 0.72 * ext;
-        this.spine.rotation.x += 0.14 * coil + 0.14 * ext;
-        this.headPivot.rotation.y = -0.46 * coil + 0.5 * ext;
-
-        this.rightShoulder.rotation.set(
-          -1.08 * coil - 1.42 * ext - 0.12,
-          0.22 * coil - 0.12 * ext,
-          0.34 * coil - 0.22 * ext
-        );
-        this.rightElbow.rotation.x = -0.52 * coil - 0.26 * ext - 0.12;
-        this.rightHandSocket.rotation.set(0.3 * coil + 0.38 * ext, 0, 0.82 * coil + 0.28 * ext);
-
-        if (t >= 0.28 && t <= 0.64) {
-          const arcAlpha = Math.sin(((t - 0.28) / 0.36) * Math.PI);
-          this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : isHammer ? '#ffd080' : '#ffdf9e');
-          this.slashTrailMat.opacity = arcAlpha * 0.62;
-          this.slashTrailMesh.scale.set(isHammer ? -1.24 : -1.16, isHammer ? 1.24 : 1.16, 1);
-          this.slashTrailMesh.rotation.set(-Math.PI / 2 - 0.14, 0.24, -(ext - 0.3) * 0.48);
-        }
+        // Hit 2: Sweeping Reverse Backhand Cleave (Coil left -> whip wide forward-right!)
+        this.pelvis.rotation.y = 0.34 * coil - 0.36 * ext;
+        this.spine.rotation.y = 0.62 * coil - 0.64 * ext;
+        this.spine.rotation.x += 0.12 * coil + 0.14 * ext;
+        this.headPivot.rotation.y = -0.4 * coil + 0.44 * ext;
+        this.activeTrailColorHex =
+          pat === 'thunder_cone' ? '#f6e05e' : isHammer ? '#ffd080' : '#ffdf9e';
+        this.activeTrailLifetime = isHammer ? 0.21 : 0.18;
       } else {
-        // Hit 3: Earthshaker Two-Handed Overhead Executioner Slam (High Overhead -> Ground Smash!)
-        this.pelvis.rotation.x = 0.18 * ext;
-        this.pelvis.rotation.y = -0.1 * coil + 0.14 * ext;
-        this.spine.rotation.x += -0.26 * coil + 0.48 * ext;
-        this.spine.rotation.y = -0.12 * coil + 0.16 * ext;
-        this.headPivot.rotation.x += -0.18 * coil + 0.14 * ext;
-
-        this.rightShoulder.rotation.set(
-          -2.55 * coil - 0.92 * ext - 0.1,
-          0.1 * coil + 0.08 * ext,
-          0.16 * coil + 0.18 * ext
-        );
-        this.rightElbow.rotation.x = -0.64 * coil - 0.24 * ext - 0.1;
-        this.rightHandSocket.rotation.set(-0.52 * coil + 0.66 * ext, 0, 0.36 * coil + 0.26 * ext);
-
-        if (t >= 0.28 && t <= 0.64) {
-          const arcAlpha = Math.sin(((t - 0.28) / 0.36) * Math.PI);
-          this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffcb6b');
-          this.slashTrailMat.opacity = arcAlpha * 0.68;
-          this.slashTrailMesh.scale.set(isHammer ? 1.28 : 1.18, isHammer ? 1.28 : 1.18, 1);
-          this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.68, -0.1, (ext - 0.25) * 0.38);
-        }
+        // Hit 3: Earthshaker Overhead Executioner Slam (High overhead -> ground smash forward!)
+        this.pelvis.rotation.x = 0.16 * ext;
+        this.pelvis.rotation.y = -0.08 * coil + 0.1 * ext;
+        this.spine.rotation.x += -0.26 * coil + 0.44 * ext;
+        this.spine.rotation.y = -0.1 * coil + 0.12 * ext;
+        this.headPivot.rotation.x += -0.18 * coil + 0.12 * ext;
+        this.activeTrailColorHex = pat === 'thunder_cone' ? '#f6e05e' : '#ffcb6b';
+        this.activeTrailLifetime = isHammer ? 0.23 : 0.19;
       }
-      return { side: 'left', target: twoHandGrip };
+
+      return {
+        mode: 'two_handed_weapon',
+        comboIndex: wHit,
+        coil,
+        ext,
+        leftGripObj: twoHandGrip,
+        leftGripOffset,
+      };
     }
 
-    // === WEIGHTY 3-HIT 1H MELEE WEAPON COMBO (1H Sword / Mace / Dagger) ===
+    // === WEIGHTY 3-HIT 1H MELEE WEAPON COMBO (Torso-Clear Forward Arc, zero inward shoulder plunge!) ===
     const wHit = view.comboIndex;
     const active = Math.max(coil, Math.min(1, ext));
 
     if (wHit === 0) {
+      // Hit 1: Diagonal Right-to-Left Slash strictly OUTSIDE chest (rz stays negative/neutral!)
       this.pelvis.rotation.y = -0.34 * coil + 0.38 * ext;
-      this.spine.rotation.y = -0.68 * coil + 0.78 * ext;
-      this.spine.rotation.x += -0.1 * coil + 0.3 * ext;
-      this.headPivot.rotation.y = 0.42 * coil - 0.55 * ext;
+      this.spine.rotation.y = -0.62 * coil + 0.72 * ext;
+      this.spine.rotation.x += -0.1 * coil + 0.26 * ext;
+      this.headPivot.rotation.y = 0.38 * coil - 0.5 * ext;
 
       this.rightShoulder.rotation.set(
-        -2.35 * coil - 0.48 * ext,
-        0,
-        -0.68 * coil + 0.62 * ext
+        -2.25 * coil - 0.72 * ext,
+        -0.18 * coil + 0.36 * ext,
+        -0.58 * coil - 0.14 * ext
       );
-      this.rightElbow.rotation.x = -0.82 * coil - 0.1 * ext;
-      this.rightHandSocket.rotation.set(-0.35 * coil + 0.85 * ext, 0, -0.25 * coil + 0.42 * ext);
+      this.rightElbow.rotation.x = -0.78 * coil - 0.24 * ext;
+      this.rightHandSocket.rotation.set(-0.32 * coil + 0.72 * ext, 0, -0.22 * coil + 0.34 * ext);
 
-      this.leftShoulder.rotation.set(-0.52 * coil + 0.28 * ext, 0, 0.28 * active);
-      this.leftElbow.rotation.x = -0.85 * active;
+      this.leftShoulder.rotation.set(-0.48 * coil + 0.24 * ext, 0, 0.28 * active);
+      this.leftElbow.rotation.x = -0.82 * active;
 
-      if (t >= 0.28 && t <= 0.62) {
-        const arcAlpha = Math.sin(((t - 0.28) / 0.34) * Math.PI);
-        this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffdf9e');
-        this.slashTrailMat.opacity = arcAlpha * 0.56;
-        this.slashTrailMesh.scale.set(1.0, 1.0, 1);
-        this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.36, -0.28, (ext - 0.3) * 0.45);
-      }
+      this.activeTrailColorHex = pat === 'thunder_cone' ? '#f6e05e' : '#ffdf9e';
+      this.activeTrailLifetime = 0.16;
     } else if (wHit === 1) {
-      this.pelvis.rotation.y = 0.36 * coil - 0.36 * ext;
-      this.spine.rotation.y = 0.74 * coil - 0.74 * ext;
-      this.spine.rotation.x += 0.16 * coil + 0.14 * ext;
-      this.headPivot.rotation.y = -0.45 * coil + 0.52 * ext;
+      // Hit 2: Backhand Forward Sweep (arm raised forward-across clear of chest, NO inward +rz!)
+      this.pelvis.rotation.y = 0.34 * coil - 0.36 * ext;
+      this.spine.rotation.y = 0.68 * coil - 0.68 * ext;
+      this.spine.rotation.x += 0.14 * coil + 0.14 * ext;
+      this.headPivot.rotation.y = -0.42 * coil + 0.48 * ext;
 
       this.rightShoulder.rotation.set(
-        -0.72 * coil - 1.32 * ext,
-        0,
-        0.78 * coil - 0.92 * ext
+        -1.28 * coil - 1.38 * ext,
+        0.52 * coil - 0.48 * ext,
+        -0.12 * coil - 0.78 * ext
       );
-      this.rightElbow.rotation.x = -0.65 * coil - 0.08 * ext;
-      this.rightHandSocket.rotation.set(0.55 * coil + 0.88 * ext, 0, 1.05 * coil - 0.95 * ext);
+      this.rightElbow.rotation.x = -0.52 * coil - 0.14 * ext;
+      this.rightHandSocket.rotation.set(0.42 * coil + 0.78 * ext, 0, 0.72 * coil - 0.85 * ext);
 
-      this.leftShoulder.rotation.set(0.22 * coil - 0.62 * ext, 0, 0.34 * active);
-      this.leftElbow.rotation.x = -0.9 * active;
+      this.leftShoulder.rotation.set(0.2 * coil - 0.58 * ext, 0, 0.34 * active);
+      this.leftElbow.rotation.x = -0.88 * active;
 
-      if (t >= 0.28 && t <= 0.62) {
-        const arcAlpha = Math.sin(((t - 0.28) / 0.34) * Math.PI);
-        this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffdf9e');
-        this.slashTrailMat.opacity = arcAlpha * 0.56;
-        this.slashTrailMesh.scale.set(-1.0, 1.0, 1);
-        this.slashTrailMesh.rotation.set(-Math.PI / 2 - 0.14, 0.24, -(ext - 0.3) * 0.45);
-      }
+      this.activeTrailColorHex = pat === 'thunder_cone' ? '#f6e05e' : '#ffdf9e';
+      this.activeTrailLifetime = 0.16;
     } else {
+      // Hit 3: Vertical Overhead Cleave (high overhead -> straight forward-down!)
       this.pelvis.rotation.x = 0.16 * ext;
       this.pelvis.rotation.y = -0.14 * coil + 0.18 * ext;
-      this.spine.rotation.x += -0.28 * coil + 0.46 * ext;
-      this.spine.rotation.y = -0.22 * coil + 0.26 * ext;
+      this.spine.rotation.x += -0.26 * coil + 0.42 * ext;
+      this.spine.rotation.y = -0.2 * coil + 0.24 * ext;
       this.headPivot.rotation.x += -0.18 * coil + 0.12 * ext;
 
       this.rightShoulder.rotation.set(
-        -2.95 * coil - 0.32 * ext,
-        0,
-        -0.16 * coil + 0.14 * ext
+        -2.88 * coil - 0.58 * ext,
+        0.08 * ext,
+        -0.22 * coil - 0.12 * ext
       );
-      this.rightElbow.rotation.x = -0.58 * coil - 0.08 * ext;
-      this.rightHandSocket.rotation.set(-0.48 * coil + 0.98 * ext, 0, 0);
+      this.rightElbow.rotation.x = -0.58 * coil - 0.16 * ext;
+      this.rightHandSocket.rotation.set(-0.46 * coil + 0.88 * ext, 0, 0);
 
-      this.leftShoulder.rotation.set(-1.35 * coil + 0.35 * ext, 0, 0.26 * active);
-      this.leftElbow.rotation.x = -0.75 * coil - 0.4 * ext;
+      this.leftShoulder.rotation.set(-1.3 * coil + 0.32 * ext, 0, 0.28 * active);
+      this.leftElbow.rotation.x = -0.72 * coil - 0.4 * ext;
 
-      if (t >= 0.28 && t <= 0.62) {
-        const arcAlpha = Math.sin(((t - 0.28) / 0.34) * Math.PI);
-        this.slashTrailMat.color.set(pat === 'thunder_cone' ? '#f6e05e' : '#ffd178');
-        this.slashTrailMat.opacity = arcAlpha * 0.62;
-        this.slashTrailMesh.scale.set(1.04, 1.04, 1);
-        this.slashTrailMesh.rotation.set(-Math.PI / 2 + 0.65, -0.12, (ext - 0.25) * 0.35);
-      }
+      this.activeTrailColorHex = pat === 'thunder_cone' ? '#f6e05e' : '#ffd178';
+      this.activeTrailLifetime = 0.18;
     }
     return null;
   }
 
-  private applySmoothedPose(dt: number, lambda: number): void {
+  /**
+   * 2nd-Order Damped Spring Solver with Weapon Weight Profiles & Hierarchical Chain Lag:
+   *   Pelvis (leads) -> Spine (carries weight) -> Head -> Shoulders -> Elbows -> Wrists (whip & overshoot).
+   */
+  private applySpringPose(dt: number, view: InterpolatedPlayerView, sRun: number): void {
     const sp = this.sp;
     if (!this.poseInitialized || dt <= 0) {
-      sp.tumbleY = this.tumblePivot.position.y;
-      sp.pelvisPosX = this.pelvis.position.x;
-      sp.pelvisX = this.pelvis.rotation.x;
-      sp.pelvisY = this.pelvis.rotation.y;
-      sp.pelvisZ = this.pelvis.rotation.z;
-      sp.spineX = this.spine.rotation.x;
-      sp.spineY = this.spine.rotation.y;
-      sp.spineZ = this.spine.rotation.z;
-      sp.headX = this.headPivot.rotation.x;
-      sp.headY = this.headPivot.rotation.y;
-      sp.headZ = this.headPivot.rotation.z;
-      sp.lShX = this.leftShoulder.rotation.x;
-      sp.lShY = this.leftShoulder.rotation.y;
-      sp.lShZ = this.leftShoulder.rotation.z;
-      sp.lElX = this.leftElbow.rotation.x;
-      sp.lElY = this.leftElbow.rotation.y;
-      sp.lElZ = this.leftElbow.rotation.z;
-      sp.lHdX = this.leftHandSocket.rotation.x;
-      sp.lHdY = this.leftHandSocket.rotation.y;
-      sp.lHdZ = this.leftHandSocket.rotation.z;
-      sp.rShX = this.rightShoulder.rotation.x;
-      sp.rShY = this.rightShoulder.rotation.y;
-      sp.rShZ = this.rightShoulder.rotation.z;
-      sp.rElX = this.rightElbow.rotation.x;
-      sp.rElY = this.rightElbow.rotation.y;
-      sp.rElZ = this.rightElbow.rotation.z;
-      sp.rHdX = this.rightHandSocket.rotation.x;
-      sp.rHdY = this.rightHandSocket.rotation.y;
-      sp.rHdZ = this.rightHandSocket.rotation.z;
-      sp.lHipX = this.leftHip.rotation.x;
-      sp.lHipZ = this.leftHip.rotation.z;
-      sp.lKneeX = this.leftKnee.rotation.x;
-      sp.rHipX = this.rightHip.rotation.x;
-      sp.rHipZ = this.rightHip.rotation.z;
-      sp.rKneeX = this.rightKnee.rotation.x;
+      resetSpring(sp.tumbleY, this.tumblePivot.position.y);
+      resetSpring(sp.pelvisPosX, this.pelvis.position.x);
+      resetSpring(sp.pelvisX, this.pelvis.rotation.x);
+      resetSpring(sp.pelvisY, this.pelvis.rotation.y);
+      resetSpring(sp.pelvisZ, this.pelvis.rotation.z);
+      resetSpring(sp.spineX, this.spine.rotation.x);
+      resetSpring(sp.spineY, this.spine.rotation.y);
+      resetSpring(sp.spineZ, this.spine.rotation.z);
+      resetSpring(sp.headX, this.headPivot.rotation.x);
+      resetSpring(sp.headY, this.headPivot.rotation.y);
+      resetSpring(sp.headZ, this.headPivot.rotation.z);
+      resetSpring(sp.lShX, this.leftShoulder.rotation.x);
+      resetSpring(sp.lShY, this.leftShoulder.rotation.y);
+      resetSpring(sp.lShZ, this.leftShoulder.rotation.z);
+      resetSpring(sp.lElX, this.leftElbow.rotation.x);
+      resetSpring(sp.lElY, this.leftElbow.rotation.y);
+      resetSpring(sp.lElZ, this.leftElbow.rotation.z);
+      resetSpring(sp.lHdX, this.leftHandSocket.rotation.x);
+      resetSpring(sp.lHdY, this.leftHandSocket.rotation.y);
+      resetSpring(sp.lHdZ, this.leftHandSocket.rotation.z);
+      resetSpring(sp.rShX, this.rightShoulder.rotation.x);
+      resetSpring(sp.rShY, this.rightShoulder.rotation.y);
+      resetSpring(sp.rShZ, this.rightShoulder.rotation.z);
+      resetSpring(sp.rElX, this.rightElbow.rotation.x);
+      resetSpring(sp.rElY, this.rightElbow.rotation.y);
+      resetSpring(sp.rElZ, this.rightElbow.rotation.z);
+      resetSpring(sp.rHdX, this.rightHandSocket.rotation.x);
+      resetSpring(sp.rHdY, this.rightHandSocket.rotation.y);
+      resetSpring(sp.rHdZ, this.rightHandSocket.rotation.z);
+      resetSpring(sp.lHipX, this.leftHip.rotation.x);
+      resetSpring(sp.lHipZ, this.leftHip.rotation.z);
+      resetSpring(sp.lKneeX, this.leftKnee.rotation.x);
+      resetSpring(sp.lAnkleX, this.leftAnkle.rotation.x);
+      resetSpring(sp.rHipX, this.rightHip.rotation.x);
+      resetSpring(sp.rHipZ, this.rightHip.rotation.z);
+      resetSpring(sp.rKneeX, this.rightKnee.rotation.x);
+      resetSpring(sp.rAnkleX, this.rightAnkle.rotation.x);
       this.poseInitialized = true;
       return;
     }
 
-    sp.tumbleY = damp(sp.tumbleY, this.tumblePivot.position.y, lambda, dt);
-    sp.pelvisPosX = damp(sp.pelvisPosX, this.pelvis.position.x, lambda, dt);
-    sp.pelvisX = dampAngle(sp.pelvisX, this.pelvis.rotation.x, lambda, dt);
-    sp.pelvisY = dampAngle(sp.pelvisY, this.pelvis.rotation.y, lambda, dt);
-    sp.pelvisZ = dampAngle(sp.pelvisZ, this.pelvis.rotation.z, lambda, dt);
-    sp.spineX = dampAngle(sp.spineX, this.spine.rotation.x, lambda, dt);
-    sp.spineY = dampAngle(sp.spineY, this.spine.rotation.y, lambda, dt);
-    sp.spineZ = dampAngle(sp.spineZ, this.spine.rotation.z, lambda, dt);
-    sp.headX = dampAngle(sp.headX, this.headPivot.rotation.x, lambda, dt);
-    sp.headY = dampAngle(sp.headY, this.headPivot.rotation.y, lambda, dt);
-    sp.headZ = dampAngle(sp.headZ, this.headPivot.rotation.z, lambda, dt);
-    sp.lShX = dampAngle(sp.lShX, this.leftShoulder.rotation.x, lambda, dt);
-    sp.lShY = dampAngle(sp.lShY, this.leftShoulder.rotation.y, lambda, dt);
-    sp.lShZ = dampAngle(sp.lShZ, this.leftShoulder.rotation.z, lambda, dt);
-    sp.lElX = dampAngle(sp.lElX, this.leftElbow.rotation.x, lambda, dt);
-    sp.lElY = dampAngle(sp.lElY, this.leftElbow.rotation.y, lambda, dt);
-    sp.lElZ = dampAngle(sp.lElZ, this.leftElbow.rotation.z, lambda, dt);
-    sp.lHdX = dampAngle(sp.lHdX, this.leftHandSocket.rotation.x, lambda, dt);
-    sp.lHdY = dampAngle(sp.lHdY, this.leftHandSocket.rotation.y, lambda, dt);
-    sp.lHdZ = dampAngle(sp.lHdZ, this.leftHandSocket.rotation.z, lambda, dt);
-    sp.rShX = dampAngle(sp.rShX, this.rightShoulder.rotation.x, lambda, dt);
-    sp.rShY = dampAngle(sp.rShY, this.rightShoulder.rotation.y, lambda, dt);
-    sp.rShZ = dampAngle(sp.rShZ, this.rightShoulder.rotation.z, lambda, dt);
-    sp.rElX = dampAngle(sp.rElX, this.rightElbow.rotation.x, lambda, dt);
-    sp.rElY = dampAngle(sp.rElY, this.rightElbow.rotation.y, lambda, dt);
-    sp.rElZ = dampAngle(sp.rElZ, this.rightElbow.rotation.z, lambda, dt);
-    sp.rHdX = dampAngle(sp.rHdX, this.rightHandSocket.rotation.x, lambda, dt);
-    sp.rHdY = dampAngle(sp.rHdY, this.rightHandSocket.rotation.y, lambda, dt);
-    sp.rHdZ = dampAngle(sp.rHdZ, this.rightHandSocket.rotation.z, lambda, dt);
-    sp.lHipX = dampAngle(sp.lHipX, this.leftHip.rotation.x, lambda, dt);
-    sp.lHipZ = dampAngle(sp.lHipZ, this.leftHip.rotation.z, lambda, dt);
-    sp.lKneeX = dampAngle(sp.lKneeX, this.leftKnee.rotation.x, lambda, dt);
-    sp.rHipX = dampAngle(sp.rHipX, this.rightHip.rotation.x, lambda, dt);
-    sp.rHipZ = dampAngle(sp.rHipZ, this.rightHip.rotation.z, lambda, dt);
-    sp.rKneeX = dampAngle(sp.rKneeX, this.rightKnee.rotation.x, lambda, dt);
+    const profile = WEAPON_SPRING_PROFILES[view.mainHandVisual];
+    const isStrikeWhip =
+      view.isAttacking && view.attackProgress >= 0.26 && view.attackProgress <= 0.52;
+    const runBoostK = !view.isAttacking && sRun > 0.1 ? 0.96 + sRun * 0.24 : 0.88;
+    const runBoostD = !view.isAttacking && sRun > 0.1 ? 1.02 + sRun * 0.14 : 0.98;
+    const attackBoostK = isStrikeWhip ? 1.55 : view.isAttacking ? 1.15 : runBoostK;
+    const attackBoostD = isStrikeWhip ? 1.12 : view.isAttacking ? 1.0 : runBoostD;
 
-    this.tumblePivot.position.y = sp.tumbleY;
-    this.pelvis.position.x = sp.pelvisPosX;
-    this.pelvis.rotation.set(sp.pelvisX, sp.pelvisY, sp.pelvisZ);
-    this.spine.rotation.set(sp.spineX, sp.spineY, sp.spineZ);
-    this.headPivot.rotation.set(sp.headX, sp.headY, sp.headZ);
-    this.leftShoulder.rotation.set(sp.lShX, sp.lShY, sp.lShZ);
-    this.leftElbow.rotation.set(sp.lElX, sp.lElY, sp.lElZ);
-    this.leftHandSocket.rotation.set(sp.lHdX, sp.lHdY, sp.lHdZ);
-    this.rightShoulder.rotation.set(sp.rShX, sp.rShY, sp.rShZ);
-    this.rightElbow.rotation.set(sp.rElX, sp.rElY, sp.rElZ);
-    this.rightHandSocket.rotation.set(sp.rHdX, sp.rHdY, sp.rHdZ);
-    this.leftHip.rotation.set(sp.lHipX, 0, sp.lHipZ);
-    this.leftKnee.rotation.x = sp.lKneeX;
-    this.rightHip.rotation.set(sp.rHipX, 0, sp.rHipZ);
-    this.rightKnee.rotation.x = sp.rKneeX;
+    const bodyK = profile.bodyStiffness * attackBoostK;
+    const bodyD = profile.bodyDamping * attackBoostD;
+    const armK = profile.armStiffness * attackBoostK;
+    const armD = profile.armDamping * attackBoostD;
+
+    // 1. Pelvis / Root tier (leads motion)
+    const pelvK = bodyK * 1.15;
+    const pelvD = bodyD * 1.06;
+    stepSpring(sp.tumbleY, this.tumblePivot.position.y, pelvK, pelvD, dt);
+    stepSpring(sp.pelvisPosX, this.pelvis.position.x, pelvK, pelvD, dt);
+    stepAngleSpring(sp.pelvisX, this.pelvis.rotation.x, pelvK, pelvD, dt);
+    stepAngleSpring(sp.pelvisY, this.pelvis.rotation.y, pelvK, pelvD, dt);
+    stepAngleSpring(sp.pelvisZ, this.pelvis.rotation.z, pelvK, pelvD, dt);
+
+    // 2. Spine tier (slight inertial lag behind pelvis)
+    const spineK = bodyK * 0.92;
+    const spineD = bodyD * 0.88;
+    stepAngleSpring(sp.spineX, this.spine.rotation.x, spineK, spineD, dt);
+    stepAngleSpring(sp.spineY, this.spine.rotation.y, spineK, spineD, dt);
+    stepAngleSpring(sp.spineZ, this.spine.rotation.z, spineK, spineD, dt);
+
+    // 3. Head tier (stabilized & subtle follow-through)
+    const headK = bodyK * 0.84;
+    const headD = bodyD * 0.86;
+    stepAngleSpring(sp.headX, this.headPivot.rotation.x, headK, headD, dt);
+    stepAngleSpring(sp.headY, this.headPivot.rotation.y, headK, headD, dt);
+    stepAngleSpring(sp.headZ, this.headPivot.rotation.z, headK, headD, dt);
+
+    // 4. Shoulder tier (weapon-weight driven)
+    const shK = armK * 1.02;
+    const shD = armD * 0.94;
+    stepAngleSpring(sp.lShX, this.leftShoulder.rotation.x, shK, shD, dt);
+    stepAngleSpring(sp.lShY, this.leftShoulder.rotation.y, shK, shD, dt);
+    stepAngleSpring(sp.lShZ, this.leftShoulder.rotation.z, shK, shD, dt);
+    stepAngleSpring(sp.rShX, this.rightShoulder.rotation.x, shK, shD, dt);
+    stepAngleSpring(sp.rShY, this.rightShoulder.rotation.y, shK, shD, dt);
+    stepAngleSpring(sp.rShZ, this.rightShoulder.rotation.z, shK, shD, dt);
+
+    // 5. Elbow tier (lags behind shoulder for organic whip follow-through)
+    const elK = armK * 0.82;
+    const elD = armD * 0.8;
+    stepAngleSpring(sp.lElX, this.leftElbow.rotation.x, elK, elD, dt);
+    stepAngleSpring(sp.lElY, this.leftElbow.rotation.y, elK, elD, dt);
+    stepAngleSpring(sp.lElZ, this.leftElbow.rotation.z, elK, elD, dt);
+    stepAngleSpring(sp.rElX, this.rightElbow.rotation.x, elK, elD, dt);
+    stepAngleSpring(sp.rElY, this.rightElbow.rotation.y, elK, elD, dt);
+    stepAngleSpring(sp.rElZ, this.rightElbow.rotation.z, elK, elD, dt);
+
+    // 6. Wrist / HandSocket tier (lags last for snapping weapon tip & natural overshoot)
+    const hdK = armK * 0.68;
+    const hdD = armD * 0.7;
+    stepAngleSpring(sp.lHdX, this.leftHandSocket.rotation.x, hdK, hdD, dt);
+    stepAngleSpring(sp.lHdY, this.leftHandSocket.rotation.y, hdK, hdD, dt);
+    stepAngleSpring(sp.lHdZ, this.leftHandSocket.rotation.z, hdK, hdD, dt);
+    stepAngleSpring(sp.rHdX, this.rightHandSocket.rotation.x, hdK, hdD, dt);
+    stepAngleSpring(sp.rHdY, this.rightHandSocket.rotation.y, hdK, hdD, dt);
+    stepAngleSpring(sp.rHdZ, this.rightHandSocket.rotation.z, hdK, hdD, dt);
+
+    // 7. Legs fallback springs (overridden by Analytical 2-Bone Leg IK below)
+    stepAngleSpring(sp.lHipX, this.leftHip.rotation.x, pelvK, pelvD, dt);
+    stepAngleSpring(sp.lHipZ, this.leftHip.rotation.z, pelvK, pelvD, dt);
+    stepAngleSpring(sp.lKneeX, this.leftKnee.rotation.x, pelvK, pelvD, dt);
+    stepAngleSpring(sp.lAnkleX, this.leftAnkle.rotation.x, pelvK, pelvD, dt);
+    stepAngleSpring(sp.rHipX, this.rightHip.rotation.x, pelvK, pelvD, dt);
+    stepAngleSpring(sp.rHipZ, this.rightHip.rotation.z, pelvK, pelvD, dt);
+    stepAngleSpring(sp.rKneeX, this.rightKnee.rotation.x, pelvK, pelvD, dt);
+    stepAngleSpring(sp.rAnkleX, this.rightAnkle.rotation.x, pelvK, pelvD, dt);
+
+    this.tumblePivot.position.y = sp.tumbleY.value;
+    this.pelvis.position.x = sp.pelvisPosX.value;
+    this.pelvis.rotation.set(sp.pelvisX.value, sp.pelvisY.value, sp.pelvisZ.value);
+    this.spine.rotation.set(sp.spineX.value, sp.spineY.value, sp.spineZ.value);
+    this.headPivot.rotation.set(sp.headX.value, sp.headY.value, sp.headZ.value);
+    this.leftShoulder.rotation.set(sp.lShX.value, sp.lShY.value, sp.lShZ.value);
+    this.leftElbow.rotation.set(sp.lElX.value, sp.lElY.value, sp.lElZ.value);
+    this.leftHandSocket.rotation.set(sp.lHdX.value, sp.lHdY.value, sp.lHdZ.value);
+    this.rightShoulder.rotation.set(sp.rShX.value, sp.rShY.value, sp.rShZ.value);
+    this.rightElbow.rotation.set(sp.rElX.value, sp.rElY.value, sp.rElZ.value);
+    this.rightHandSocket.rotation.set(sp.rHdX.value, sp.rHdY.value, sp.rHdZ.value);
+    this.leftHip.rotation.set(sp.lHipX.value, 0, sp.lHipZ.value);
+    this.leftKnee.rotation.x = sp.lKneeX.value;
+    this.leftAnkle.rotation.x = sp.lAnkleX.value;
+    this.rightHip.rotation.set(sp.rHipX.value, 0, sp.rHipZ.value);
+    this.rightKnee.rotation.x = sp.rKneeX.value;
+    this.rightAnkle.rotation.x = sp.rAnkleX.value;
+  }
+
+  /**
+   * World-Space Foot Locking + Parabolic Step Arc + Heel-to-Toe Ankle Roll + Analytical 2-Bone Leg IK.
+   * Eliminates ice-skating on flagstones and bends knees organically during crouch, stride & heavy swings.
+   */
+  private solveFootLockingAndLegIK(
+    view: InterpolatedPlayerView,
+    dt: number,
+    sRun: number
+  ): void {
+    const scaleX = this.modelScaleGroup.scale.x;
+    const scaleY = this.modelScaleGroup.scale.y;
+    const soleHeightWorld = 0.086 * scaleY;
+    const speed = Math.hypot(this.velX, this.velZ);
+
+    const cosF = Math.cos(view.facingAngle);
+    const sinF = Math.sin(view.facingAngle);
+    // In WandererRig local frame: +X = left, +Z = forward.
+    // Rotating local (lx, lz) by facingAngle around Y:
+    //   wx = x + lx * cosF + lz * sinF
+    //   wz = z - lx * sinF + lz * cosF
+    const combatStance = view.isAttacking && sRun < 0.25 ? 1 - sRun / 0.25 : 0;
+    const leadX = clamp(this.velX * 0.115, -0.38 * scaleX, 0.38 * scaleX);
+    const leadZ = clamp(this.velZ * 0.115, -0.38 * scaleX, 0.38 * scaleX);
+
+    const leftLocalX = 0.128 * scaleX;
+    const rightLocalX = -0.128 * scaleX;
+    const leftCombatZ = 0.16 * combatStance * scaleX;
+    const rightCombatZ = -0.14 * combatStance * scaleX;
+
+    const idealLX = view.position.x + leftLocalX * cosF + leftCombatZ * sinF + leadX;
+    const idealLZ = view.position.z - leftLocalX * sinF + leftCombatZ * cosF + leadZ;
+    const idealRX = view.position.x + rightLocalX * cosF + rightCombatZ * sinF + leadX;
+    const idealRZ = view.position.z - rightLocalX * sinF + rightCombatZ * cosF + leadZ;
+
+    if (!this.leftFootLock.initialized || !this.rightFootLock.initialized) {
+      this.leftFootLock.lockedX = idealLX;
+      this.leftFootLock.lockedZ = idealLZ;
+      this.leftFootLock.startX = idealLX;
+      this.leftFootLock.startZ = idealLZ;
+      this.leftFootLock.targetX = idealLX;
+      this.leftFootLock.targetZ = idealLZ;
+      this.leftFootLock.stepProgress = 0;
+      this.leftFootLock.isStepping = false;
+      this.leftFootLock.initialized = true;
+
+      this.rightFootLock.lockedX = idealRX;
+      this.rightFootLock.lockedZ = idealRZ;
+      this.rightFootLock.startX = idealRX;
+      this.rightFootLock.startZ = idealRZ;
+      this.rightFootLock.targetX = idealRX;
+      this.rightFootLock.targetZ = idealRZ;
+      this.rightFootLock.stepProgress = 0;
+      this.rightFootLock.isStepping = false;
+      this.rightFootLock.initialized = true;
+    }
+
+    const stepDuration = clamp(0.25 - sRun * 0.08 - (view.isSprinting ? 0.025 : 0), 0.14, 0.26);
+    const stepThreshold =
+      speed > 0.35
+        ? 0.23 * scaleX
+        : Math.abs(this.smoothedTurnRate) > 0.4
+          ? 0.15 * scaleX
+          : 0.09 * scaleX;
+    const otherOverlapLimit = view.isSprinting ? 0.58 : 0.82;
+
+    const stepFoot = (
+      foot: typeof this.leftFootLock,
+      other: typeof this.rightFootLock,
+      idealX: number,
+      idealZ: number
+    ): { wx: number; wy: number; wz: number; anklePitch: number } => {
+      const distToIdeal = Math.hypot(idealX - foot.lockedX, idealZ - foot.lockedZ);
+
+      // Snap if foot drifted impossibly far (e.g. knockback/teleport)
+      if (distToIdeal > 1.35 * scaleX) {
+        foot.lockedX = idealX;
+        foot.lockedZ = idealZ;
+        foot.isStepping = false;
+        foot.stepProgress = 0;
+      }
+
+      if (!foot.isStepping) {
+        const canStep = !other.isStepping || other.stepProgress >= otherOverlapLimit;
+        if (canStep && distToIdeal > stepThreshold) {
+          foot.isStepping = true;
+          foot.stepProgress = 0;
+          foot.startX = foot.lockedX;
+          foot.startZ = foot.lockedZ;
+          foot.targetX = idealX;
+          foot.targetZ = idealZ;
+        }
+      }
+
+      if (foot.isStepping) {
+        foot.stepProgress = Math.min(1, foot.stepProgress + (dt > 0 ? dt / stepDuration : 0));
+        // Continuously blend landing target slightly toward latest ideal so direction changes feel immediate
+        foot.targetX = damp(foot.targetX, idealX, 12, dt);
+        foot.targetZ = damp(foot.targetZ, idealZ, 12, dt);
+        const p = foot.stepProgress;
+        const smoothP = p * p * (3 - 2 * p);
+        foot.lockedX = foot.startX + (foot.targetX - foot.startX) * smoothP;
+        foot.lockedZ = foot.startZ + (foot.targetZ - foot.startZ) * smoothP;
+
+        const liftHeight = (0.12 + 0.08 * sRun + (view.isSprinting ? 0.04 : 0)) * scaleY;
+        const wy = soleHeightWorld + Math.sin(p * Math.PI) * liftHeight;
+
+        // Heel-to-toe ankle roll during airborne stride:
+        //   0..0.30: push off toes (plantarflex +)
+        //   0.30..0.75: mid-swing neutral/slight lift
+        //   0.75..1.00: heel strike (dorsiflex -)
+        let anklePitch = -0.06;
+        if (p < 0.3) {
+          anklePitch = 0.26 * Math.sin((p / 0.3) * Math.PI);
+        } else if (p > 0.72) {
+          anklePitch = -0.22 * Math.sin(((p - 0.72) / 0.28) * Math.PI);
+        }
+
+        if (p >= 1) {
+          foot.isStepping = false;
+          foot.stepProgress = 0;
+          foot.lockedX = foot.targetX;
+          foot.lockedZ = foot.targetZ;
+        }
+        return { wx: foot.lockedX, wy, wz: foot.lockedZ, anklePitch };
+      }
+
+      return { wx: foot.lockedX, wy: soleHeightWorld, wz: foot.lockedZ, anklePitch: 0 };
+    };
+
+    const leftRes = stepFoot(this.leftFootLock, this.rightFootLock, idealLX, idealLZ);
+    const rightRes = stepFoot(this.rightFootLock, this.leftFootLock, idealRX, idealRZ);
+
+    // Hybrid Leg System:
+    // - Standing / turning / combat stance (sRun -> 0): pure World-Space Foot Lock (zero floor slip)
+    // - Running / sprinting (sRun -> 1): wide athletic Elliptical Stride (~0.80m run / ~1.08m sprint)
+    //   driven by view.gaitPhase so legs take full powerful strides instead of tiny penguin shuffles!
+    const rawRunBlend = clamp((sRun - 0.08) / 0.42, 0, 1);
+    const runBlend = rawRunBlend * rawRunBlend * (3 - 2 * rawRunBlend);
+
+    const blendWithEllipticalRun = (
+      res: { wx: number; wy: number; wz: number; anklePitch: number },
+      sideSign: 1 | -1,
+      lockState: typeof this.leftFootLock
+    ): { wx: number; wy: number; wz: number; anklePitch: number; isAirborne: boolean } => {
+      if (runBlend <= 0.001) {
+        return { ...res, isAirborne: lockState.isStepping };
+      }
+
+      // Align running ellipse with actual travel heading (fall back to facingAngle if nearly stopped)
+      const moveHeading = speed > 0.25 ? Math.atan2(this.velX, this.velZ) : view.facingAngle;
+      const cosM = Math.cos(moveHeading);
+      const sinM = Math.sin(moveHeading);
+
+      evaluateRunningFootTarget(
+        view.gaitPhase,
+        sideSign,
+        view.isSprinting,
+        soleHeightWorld,
+        scaleX,
+        scaleY,
+        this.runFootOut
+      );
+
+      const runWx = view.position.x + this.runFootOut.lx * cosM + this.runFootOut.lz * sinM;
+      const runWz = view.position.z - this.runFootOut.lx * sinM + this.runFootOut.lz * cosM;
+
+      // Keep lockState synchronized while running so decelerating back to idle has ZERO foot snap!
+      if (runBlend > 0.65) {
+        lockState.lockedX = runWx;
+        lockState.lockedZ = runWz;
+        lockState.isStepping = false;
+        lockState.stepProgress = 0;
+      }
+
+      return {
+        wx: res.wx + (runWx - res.wx) * runBlend,
+        wy: res.wy + (this.runFootOut.wy - res.wy) * runBlend,
+        wz: res.wz + (runWz - res.wz) * runBlend,
+        anklePitch: res.anklePitch + (this.runFootOut.anklePitch - res.anklePitch) * runBlend,
+        isAirborne: runBlend > 0.5 ? this.runFootOut.isAirborne : lockState.isStepping,
+      };
+    };
+
+    const finalLeft = blendWithEllipticalRun(leftRes, 1, this.leftFootLock);
+    const finalRight = blendWithEllipticalRun(rightRes, -1, this.rightFootLock);
+
+    // Update pelvis world matrix once so both legs solve into exact pelvis-local space
+    this.root.updateMatrixWorld(true);
+    this.legInvPelvis.copy(this.pelvis.matrixWorld).invert();
+
+    const applyLegIK = (
+      hip: THREE.Group,
+      knee: THREE.Group,
+      ankle: THREE.Group,
+      res: { wx: number; wy: number; wz: number; anklePitch: number; isAirborne: boolean }
+    ): void => {
+      this.legTargetWorld.set(res.wx, res.wy, res.wz);
+      this.legTargetLocal.copy(this.legTargetWorld).applyMatrix4(this.legInvPelvis);
+
+      const dx = this.legTargetLocal.x - hip.position.x;
+      const dy = this.legTargetLocal.y - hip.position.y;
+      const dz = this.legTargetLocal.z - hip.position.z;
+
+      solveTwoBoneLegIK(dx, dy, dz, 0.38, 0.36, this.legIkOut);
+      hip.rotation.set(this.legIkOut.hipPitch, 0, this.legIkOut.hipRoll);
+      knee.rotation.set(this.legIkOut.kneePitch, 0, 0);
+
+      if (res.isAirborne) {
+        ankle.rotation.set(res.anklePitch, 0, -this.legIkOut.hipRoll * 0.5);
+      } else {
+        // Counter-rotate ankle so planted sole stays 100% flat on the flagstones!
+        const flatAnkleX = clamp(
+          -(this.legIkOut.hipPitch + this.legIkOut.kneePitch + this.pelvis.rotation.x),
+          -0.44,
+          0.44
+        );
+        ankle.rotation.set(flatAnkleX, 0, -this.legIkOut.hipRoll * 0.75);
+      }
+    };
+
+    applyLegIK(this.leftHip, this.leftKnee, this.leftAnkle, finalLeft);
+    applyLegIK(this.rightHip, this.rightKnee, this.rightAnkle, finalRight);
+
+    // Keep leg spring states synced so transitions into/out of dodge stay smooth
+    this.sp.lHipX.value = this.leftHip.rotation.x;
+    this.sp.lHipZ.value = this.leftHip.rotation.z;
+    this.sp.lKneeX.value = this.leftKnee.rotation.x;
+    this.sp.lAnkleX.value = this.leftAnkle.rotation.x;
+    this.sp.rHipX.value = this.rightHip.rotation.x;
+    this.sp.rHipZ.value = this.rightHip.rotation.z;
+    this.sp.rKneeX.value = this.rightKnee.rotation.x;
+    this.sp.rAnkleX.value = this.rightAnkle.rotation.x;
+  }
+
+  /**
+   * Tracks actual world-space weapon hilt & tip positions during active attack frames
+   * to generate a curved, glowing 3D WeaponRibbonTrail.
+   */
+  private updateWeaponRibbonTrail(view: InterpolatedPlayerView, dt: number): void {
+    const pat = view.activeSkillPattern;
+    const isSpinSkill = pat === 'frost_whirl' || pat === 'qi_nova' || pat === 'seven_strikes';
+    const isBowBasic = view.mainHandVisual === 'bow' && pat === 'basic_combo';
+    const t = view.attackProgress;
+    const inActiveWindow =
+      view.isAttacking && !isBowBasic && (isSpinSkill ? t >= 0.08 && t <= 0.92 : t >= 0.22 && t <= 0.68);
+
+    if (inActiveWindow) {
+      let hiltObj: THREE.Object3D | null = null;
+      let tipObj: THREE.Object3D | null = null;
+
+      if (view.isUnarmedSwing || view.mainHandVisual === 'none') {
+        const useLeft = view.comboIndex === 0 && pat !== 'dash_palm';
+        hiltObj = useLeft ? this.leftFistHiltMarker : this.rightFistHiltMarker;
+        tipObj = useLeft ? this.leftFistTipMarker : this.rightFistTipMarker;
+      } else {
+        const pair = this.weaponTrailMarkers[view.mainHandVisual];
+        if (pair) {
+          hiltObj = pair.hilt;
+          tipObj = pair.tip;
+        }
+      }
+
+      if (hiltObj && tipObj) {
+        this.root.updateMatrixWorld(true);
+        hiltObj.getWorldPosition(this.trailHiltWorld);
+        tipObj.getWorldPosition(this.trailTipWorld);
+        this.weaponRibbon.emitSample(
+          this.trailHiltWorld,
+          this.trailTipWorld,
+          this.activeTrailColorHex,
+          this.activeTrailLifetime
+        );
+      } else {
+        this.weaponRibbon.breakStroke();
+      }
+    } else {
+      this.weaponRibbon.breakStroke();
+    }
+
+    this.weaponRibbon.update(dt);
   }
 
   private applyWeaponTierVisuals(tier: WeaponTier): void {
@@ -2502,36 +3173,135 @@ export class WandererRig {
   }
 
   /**
-   * Exact analytical 2-bone arm IK in spine-local space with torso-clearance cylinder clamp
+   * Weapon-Driven Two-Handed IK (Greathammer / Quarterstaff / Mage Staff — both Carry & Attacks):
+   * 1. Solves right arm 2-Bone IK to `pose.rightGrip`.
+   * 2. Orients `rightHandSocket` analytically so weapon +Z (hammer head / tip) aligns EXACTLY with `pose.weaponDir`.
+   * 3. Solves left arm 2-Bone IK to the lower shaft grip (strictly outside torso capsule, ZERO arm crossing!).
+   */
+  private applyTwoHandedWeaponPoseIK(
+    pose: TwoHandedWeaponPose,
+    leftGripObj: THREE.Object3D
+  ): void {
+    // 1. Right arm to upper grip in spine-local space
+    this.solveTwoBoneArmIKAtSpinePoint('right', pose.rightGrip);
+
+    // 2. Analytically orient rightHandSocket so its local +Z points along `pose.weaponDir`!
+    this.root.updateMatrixWorld(true);
+    this.spineNormalMat.setFromMatrix4(this.spine.matrixWorld);
+    this.weaponDirWorld.copy(pose.weaponDir).applyMatrix3(this.spineNormalMat).normalize();
+    this.weaponUpWorld.copy(pose.weaponUp).applyMatrix3(this.spineNormalMat).normalize();
+
+    this.handInvElbow.copy(this.rightElbow.matrixWorld).invert();
+    this.elbowNormalMat.setFromMatrix4(this.handInvElbow);
+    this.weaponDirLocal.copy(this.weaponDirWorld).applyMatrix3(this.elbowNormalMat).normalize();
+    this.weaponUpLocal.copy(this.weaponUpWorld).applyMatrix3(this.elbowNormalMat).normalize();
+
+    // Orthonormal basis: Z = weaponDirLocal, X = cross(up, Z), Y = cross(Z, X)
+    this.weaponRightLocal.crossVectors(this.weaponUpLocal, this.weaponDirLocal);
+    if (this.weaponRightLocal.lengthSq() < 1e-5) {
+      this.weaponUpLocal.set(0, 0, 1);
+      this.weaponRightLocal.crossVectors(this.weaponUpLocal, this.weaponDirLocal);
+    }
+    this.weaponRightLocal.normalize();
+    this.weaponUpLocal.crossVectors(this.weaponDirLocal, this.weaponRightLocal).normalize();
+
+    this.handBasisMat.makeBasis(this.weaponRightLocal, this.weaponUpLocal, this.weaponDirLocal);
+    this.handBasisQuat.setFromRotationMatrix(this.handBasisMat);
+    this.rightHandSocket.rotation.setFromQuaternion(this.handBasisQuat);
+
+    this.sp.rHdX.value = this.rightHandSocket.rotation.x;
+    this.sp.rHdY.value = this.rightHandSocket.rotation.y;
+    this.sp.rHdZ.value = this.rightHandSocket.rotation.z;
+    this.sp.rHdX.velocity *= 0.25;
+    this.sp.rHdY.velocity *= 0.25;
+    this.sp.rHdZ.velocity *= 0.25;
+
+    // 3. Solve left arm to actual lower shaft grip (clamped outside torso capsule)
+    this.solveTwoBoneArmIK('left', leftGripObj);
+  }
+
+  /**
+   * Universal Post-Animation Torso Anti-Clipping Solver for BOTH arms:
+   * Inspects upper-arm midpoint, elbow, mid-forearm, and hand positions in spine-local space
+   * against the chest/belly capsule, and prevents cross-chest clothesline stretching.
+   */
+  private enforceArmTorsoClearance(): void {
+    this.root.updateMatrixWorld(true);
+    this.ikInvSpine.copy(this.spine.matrixWorld).invert();
+
+    const checkSide = (side: 'left' | 'right'): void => {
+      const sideSign: 1 | -1 = side === 'left' ? 1 : -1;
+      const shoulder = side === 'left' ? this.leftShoulder : this.rightShoulder;
+      const elbow = side === 'left' ? this.leftElbow : this.rightElbow;
+      const hand = side === 'left' ? this.leftHandSocket : this.rightHandSocket;
+
+      elbow.getWorldPosition(this.tmpWorldPos);
+      this.armCheckElbow.copy(this.tmpWorldPos).applyMatrix4(this.ikInvSpine);
+
+      hand.getWorldPosition(this.tmpWorldPos);
+      this.armCheckHand.copy(this.tmpWorldPos).applyMatrix4(this.ikInvSpine);
+
+      this.armCheckMid.addVectors(this.armCheckElbow, this.armCheckHand).multiplyScalar(0.5);
+      this.armCheckUpper.addVectors(shoulder.position, this.armCheckElbow).multiplyScalar(0.5);
+
+      let crossClamped = false;
+      // Prevent arm from stretching deep across opposite side of chest at low Z (clothesline clipping!)
+      if (this.armCheckHand.z < 0.3 && this.armCheckHand.y > -0.05 && this.armCheckHand.y < 0.45) {
+        if (side === 'left' && this.armCheckHand.x < -0.04) {
+          this.armCheckHand.x = -0.04;
+          this.armCheckHand.z = Math.max(this.armCheckHand.z, 0.28);
+          crossClamped = true;
+        } else if (side === 'right' && this.armCheckHand.x > 0.04) {
+          this.armCheckHand.x = 0.04;
+          this.armCheckHand.z = Math.max(this.armCheckHand.z, 0.28);
+          crossClamped = true;
+        }
+      }
+
+      const handPushed = pushOutOfTorsoCapsule(this.armCheckHand, sideSign, 0.225, 0.19, -0.1, 0.46, 0.02);
+      const midPushed = pushOutOfTorsoCapsule(this.armCheckMid, sideSign, 0.22, 0.185, -0.1, 0.45, 0.02);
+      const elbowPushed = pushOutOfTorsoCapsule(this.armCheckElbow, sideSign, 0.215, 0.18, -0.08, 0.45, 0.02);
+      const upperPushed = pushOutOfTorsoCapsule(this.armCheckUpper, sideSign, 0.205, 0.17, -0.04, 0.45, 0.02);
+
+      if (crossClamped || handPushed || midPushed || elbowPushed || upperPushed) {
+        if ((midPushed || upperPushed) && !handPushed) {
+          this.armCheckHand.x = this.armCheckHand.x * 0.5 + this.armCheckMid.x * 0.5 + sideSign * 0.04;
+          this.armCheckHand.z = Math.max(this.armCheckHand.z, this.armCheckMid.z + 0.05);
+          pushOutOfTorsoCapsule(this.armCheckHand, sideSign, 0.23, 0.195, -0.1, 0.46, 0.02);
+        }
+        this.solveTwoBoneArmIKAtSpinePoint(side, this.armCheckHand, true);
+      }
+    };
+
+    checkSide('right');
+    checkSide('left');
+  }
+
+  /**
+   * Exact analytical 2-bone arm IK in spine-local space with torso-clearance capsule clamp
    * and dynamic outward-forward elbow pole so neither arm ever clips into the chest during 2H swings.
    */
   private solveTwoBoneArmIK(side: 'left' | 'right', targetObj: THREE.Object3D): void {
-    const shoulder = side === 'left' ? this.leftShoulder : this.rightShoulder;
-    const elbow = side === 'left' ? this.leftElbow : this.rightElbow;
-
     this.root.updateMatrixWorld(true);
     targetObj.getWorldPosition(this.tmpWorldPos);
     this.ikInvSpine.copy(this.spine.matrixWorld).invert();
     this.ikTargetSpine.copy(this.tmpWorldPos).applyMatrix4(this.ikInvSpine);
+    this.solveTwoBoneArmIKAtSpinePoint(side, this.ikTargetSpine, false);
+  }
 
-    // Torso-clearance clamp: keep grip target strictly outside the chest cylinder & forward arc
-    if (this.ikTargetSpine.y >= -0.1 && this.ikTargetSpine.y <= 0.5) {
-      const cz = this.ikTargetSpine.z - 0.02;
-      const rSq = this.ikTargetSpine.x * this.ikTargetSpine.x + cz * cz;
-      const chestR = 0.245;
-      if (rSq < chestR * chestR) {
-        if (Math.abs(this.ikTargetSpine.x) < 0.22) {
-          this.ikTargetSpine.z = Math.max(this.ikTargetSpine.z, 0.22);
-        } else {
-          const r = Math.max(1e-4, Math.sqrt(rSq));
-          this.ikTargetSpine.x = (this.ikTargetSpine.x / r) * chestR;
-          this.ikTargetSpine.z = 0.02 + (cz / r) * chestR;
-        }
-      }
-      if (Math.abs(this.ikTargetSpine.x) < 0.22 && this.ikTargetSpine.z < 0.22) {
-        this.ikTargetSpine.z = 0.22;
-      }
-    }
+  private solveTwoBoneArmIKAtSpinePoint(
+    side: 'left' | 'right',
+    targetSpine: THREE.Vector3,
+    forceOutwardPole = false
+  ): void {
+    const shoulder = side === 'left' ? this.leftShoulder : this.rightShoulder;
+    const elbow = side === 'left' ? this.leftElbow : this.rightElbow;
+    const sideSign: 1 | -1 = side === 'left' ? 1 : -1;
+
+    this.ikTargetSpine.copy(targetSpine);
+
+    // Torso-clearance capsule clamp: keep grip target strictly outside chest cylinder & forward arc
+    pushOutOfTorsoCapsule(this.ikTargetSpine, sideSign, 0.26, 0.215, -0.1, 0.48, 0.02);
 
     const L1 = 0.255;
     const L2 = 0.258;
@@ -2554,11 +3324,10 @@ export class WandererRig {
     // Dynamic anatomical elbow pole: flare elbow outward-forward when arm crosses chest midline
     const crossFactor =
       side === 'left'
-        ? clamp((0.08 - this.ikTargetSpine.x) / 0.3, 0, 1)
-        : clamp((this.ikTargetSpine.x + 0.08) / 0.3, 0, 1);
-    this.ikPole
-      .set(side === 'left' ? 0.86 : -0.86, -0.36, -0.38 + crossFactor * 0.78)
-      .normalize();
+        ? clamp((0.12 - this.ikTargetSpine.x) / 0.34, 0, 1)
+        : clamp((this.ikTargetSpine.x + 0.12) / 0.34, 0, 1);
+    const poleForward = forceOutwardPole ? 0.35 + crossFactor * 0.55 : -0.28 + crossFactor * 0.85;
+    this.ikPole.set(sideSign * 0.92, -0.32, poleForward).normalize();
     const dot = this.ikPole.dot(this.ikDir);
     this.ikEPerp.copy(this.ikPole).addScaledVector(this.ikDir, -dot);
     if (this.ikEPerp.lengthSq() < 1e-5) {
@@ -2582,21 +3351,29 @@ export class WandererRig {
     this.ikQuat.setFromRotationMatrix(this.ikMat4);
     shoulder.rotation.setFromQuaternion(this.ikQuat);
 
-    // Keep smoothedPose synced with the solved IK arm for pop-free transitions on IK release
+    // Keep damped-spring pose synced with solved IK arm for pop-free transitions on IK release
     if (side === 'left') {
-      this.sp.lShX = shoulder.rotation.x;
-      this.sp.lShY = shoulder.rotation.y;
-      this.sp.lShZ = shoulder.rotation.z;
-      this.sp.lElX = elbow.rotation.x;
-      this.sp.lElY = elbow.rotation.y;
-      this.sp.lElZ = elbow.rotation.z;
+      this.sp.lShX.value = shoulder.rotation.x;
+      this.sp.lShY.value = shoulder.rotation.y;
+      this.sp.lShZ.value = shoulder.rotation.z;
+      this.sp.lElX.value = elbow.rotation.x;
+      this.sp.lElY.value = elbow.rotation.y;
+      this.sp.lElZ.value = elbow.rotation.z;
+      this.sp.lShX.velocity *= 0.25;
+      this.sp.lShY.velocity *= 0.25;
+      this.sp.lShZ.velocity *= 0.25;
+      this.sp.lElX.velocity *= 0.25;
     } else {
-      this.sp.rShX = shoulder.rotation.x;
-      this.sp.rShY = shoulder.rotation.y;
-      this.sp.rShZ = shoulder.rotation.z;
-      this.sp.rElX = elbow.rotation.x;
-      this.sp.rElY = elbow.rotation.y;
-      this.sp.rElZ = elbow.rotation.z;
+      this.sp.rShX.value = shoulder.rotation.x;
+      this.sp.rShY.value = shoulder.rotation.y;
+      this.sp.rShZ.value = shoulder.rotation.z;
+      this.sp.rElX.value = elbow.rotation.x;
+      this.sp.rElY.value = elbow.rotation.y;
+      this.sp.rElZ.value = elbow.rotation.z;
+      this.sp.rShX.velocity *= 0.25;
+      this.sp.rShY.velocity *= 0.25;
+      this.sp.rShZ.velocity *= 0.25;
+      this.sp.rElX.velocity *= 0.25;
     }
   }
 }

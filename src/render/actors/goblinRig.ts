@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, damp, dampAngle } from '../../core/math/vec2';
+import { clamp } from '../../core/math/vec2';
 import { EnemySimState } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 import { computeMobHeadLookAt } from './headTracking';
@@ -9,6 +9,13 @@ import {
   getSharedMobOverlayMaterials,
   mergeBakedParts,
 } from './mobRigShared';
+import {
+  createSpring,
+  easeOutExpo,
+  resetSpring,
+  stepAngleSpring,
+  stepSpring,
+} from './proceduralAnim';
 import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
 import { ArticulatedRagdoll } from './ragdollPhysics';
 
@@ -225,17 +232,17 @@ export class GoblinRig {
   private eyesDead = false;
   private poseInit = false;
   private readonly gp = {
-    pelvisY: 0.625,
-    pivotZ: 0,
-    spineX: 0.28,
-    spineY: 0,
-    armLX: -0.26,
-    armLZ: -0.34,
-    elbowLX: -0.62,
-    armRX: -0.34,
-    armRZ: 0.3,
-    elbowRX: -0.64,
-    elbowRZ: 0,
+    pelvisY: createSpring(0.625),
+    pivotZ: createSpring(0),
+    spineX: createSpring(0.28),
+    spineY: createSpring(0),
+    armLX: createSpring(-0.26),
+    armLZ: createSpring(-0.34),
+    elbowLX: createSpring(-0.62),
+    armRX: createSpring(-0.34),
+    armRZ: createSpring(0.3),
+    elbowRX: createSpring(-0.64),
+    elbowRZ: createSpring(0),
   };
 
   constructor(enemyId: string, mats: PixelMaterialSet, castDynamicShadows = false) {
@@ -705,7 +712,7 @@ export class GoblinRig {
 
     if (enemy.aiState === 'attack') {
       const t = clamp(enemy.stateTimer / enemy.attackDuration, 0, 1);
-      const snap = Math.sin(Math.min(1, t * 2.35) * Math.PI * 0.5);
+      const snap = easeOutExpo(Math.min(1, t * 2.15));
       if (enemy.attackVariant === 1) {
         this.spine.rotation.x = 0.42 + snap * 0.18;
         this.spine.rotation.y = -0.92 + snap * 1.84;
@@ -766,39 +773,45 @@ export class GoblinRig {
   private applyGoblinPoseDamp(dt: number, lambda: number): void {
     const gp = this.gp;
     if (!this.poseInit || dt <= 0) {
-      gp.pelvisY = this.pelvis.position.y;
-      gp.pivotZ = this.bodyPivot.position.z;
-      gp.spineX = this.spine.rotation.x;
-      gp.spineY = this.spine.rotation.y;
-      gp.armLX = this.armL.rotation.x;
-      gp.armLZ = this.armL.rotation.z;
-      gp.elbowLX = this.elbowL.rotation.x;
-      gp.armRX = this.armR.rotation.x;
-      gp.armRZ = this.armR.rotation.z;
-      gp.elbowRX = this.elbowR.rotation.x;
-      gp.elbowRZ = this.elbowR.rotation.z;
+      resetSpring(gp.pelvisY, this.pelvis.position.y);
+      resetSpring(gp.pivotZ, this.bodyPivot.position.z);
+      resetSpring(gp.spineX, this.spine.rotation.x);
+      resetSpring(gp.spineY, this.spine.rotation.y);
+      resetSpring(gp.armLX, this.armL.rotation.x);
+      resetSpring(gp.armLZ, this.armL.rotation.z);
+      resetSpring(gp.elbowLX, this.elbowL.rotation.x);
+      resetSpring(gp.armRX, this.armR.rotation.x);
+      resetSpring(gp.armRZ, this.armR.rotation.z);
+      resetSpring(gp.elbowRX, this.elbowR.rotation.x);
+      resetSpring(gp.elbowRZ, this.elbowR.rotation.z);
       this.poseInit = true;
       return;
     }
-    gp.pelvisY = damp(gp.pelvisY, this.pelvis.position.y, lambda, dt);
-    gp.pivotZ = damp(gp.pivotZ, this.bodyPivot.position.z, lambda, dt);
-    gp.spineX = dampAngle(gp.spineX, this.spine.rotation.x, lambda, dt);
-    gp.spineY = dampAngle(gp.spineY, this.spine.rotation.y, lambda, dt);
-    gp.armLX = dampAngle(gp.armLX, this.armL.rotation.x, lambda, dt);
-    gp.armLZ = dampAngle(gp.armLZ, this.armL.rotation.z, lambda, dt);
-    gp.elbowLX = dampAngle(gp.elbowLX, this.elbowL.rotation.x, lambda, dt);
-    gp.armRX = dampAngle(gp.armRX, this.armR.rotation.x, lambda, dt);
-    gp.armRZ = dampAngle(gp.armRZ, this.armR.rotation.z, lambda, dt);
-    gp.elbowRX = dampAngle(gp.elbowRX, this.elbowR.rotation.x, lambda, dt);
-    gp.elbowRZ = dampAngle(gp.elbowRZ, this.elbowR.rotation.z, lambda, dt);
 
-    this.pelvis.position.y = gp.pelvisY;
-    this.bodyPivot.position.z = gp.pivotZ;
-    this.spine.rotation.set(gp.spineX, gp.spineY, 0);
-    this.armL.rotation.set(gp.armLX, 0, gp.armLZ);
-    this.elbowL.rotation.x = gp.elbowLX;
-    this.armR.rotation.set(gp.armRX, 0, gp.armRZ);
-    this.elbowR.rotation.set(gp.elbowRX, 0, gp.elbowRZ);
+    // 2nd-order damped springs with hierarchical chain lag (pelvis -> spine -> arms -> elbows)
+    const isStrike = lambda >= 24;
+    const baseK = isStrike ? 310 : lambda >= 16 ? 210 : 155;
+    const baseD = isStrike ? 22 : lambda >= 16 ? 19.5 : 17.5;
+
+    stepSpring(gp.pelvisY, this.pelvis.position.y, baseK * 1.12, baseD * 1.05, dt);
+    stepSpring(gp.pivotZ, this.bodyPivot.position.z, baseK * 1.12, baseD * 1.05, dt);
+    stepAngleSpring(gp.spineX, this.spine.rotation.x, baseK * 0.94, baseD * 0.92, dt);
+    stepAngleSpring(gp.spineY, this.spine.rotation.y, baseK * 0.94, baseD * 0.92, dt);
+    stepAngleSpring(gp.armLX, this.armL.rotation.x, baseK * 0.88, baseD * 0.86, dt);
+    stepAngleSpring(gp.armLZ, this.armL.rotation.z, baseK * 0.88, baseD * 0.86, dt);
+    stepAngleSpring(gp.elbowLX, this.elbowL.rotation.x, baseK * 0.76, baseD * 0.78, dt);
+    stepAngleSpring(gp.armRX, this.armR.rotation.x, baseK * 0.9, baseD * 0.85, dt);
+    stepAngleSpring(gp.armRZ, this.armR.rotation.z, baseK * 0.9, baseD * 0.85, dt);
+    stepAngleSpring(gp.elbowRX, this.elbowR.rotation.x, baseK * 0.76, baseD * 0.76, dt);
+    stepAngleSpring(gp.elbowRZ, this.elbowR.rotation.z, baseK * 0.76, baseD * 0.76, dt);
+
+    this.pelvis.position.y = gp.pelvisY.value;
+    this.bodyPivot.position.z = gp.pivotZ.value;
+    this.spine.rotation.set(gp.spineX.value, gp.spineY.value, 0);
+    this.armL.rotation.set(gp.armLX.value, 0, gp.armLZ.value);
+    this.elbowL.rotation.x = gp.elbowLX.value;
+    this.armR.rotation.set(gp.armRX.value, 0, gp.armRZ.value);
+    this.elbowR.rotation.set(gp.elbowRX.value, 0, gp.elbowRZ.value);
   }
 
   public dispose(): void {

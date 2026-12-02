@@ -4,6 +4,7 @@ import { EnemySimState } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
 import { computeMobHeadLookAt } from './headTracking';
 import { bakePart, getSharedMobOverlayMaterials, mergeBakedParts } from './mobRigShared';
+import { createSpring, resetSpring, stepAngleSpring, stepSpring } from './proceduralAnim';
 import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
 import { ArticulatedRagdoll } from './ragdollPhysics';
 
@@ -204,6 +205,25 @@ export class SkeletonArcherRig {
   private blinkCooldown: number;
   private blinkTimer = 0;
   private eyesDead = false;
+  private poseInit = false;
+  private readonly sp = {
+    pelvisY: createSpring(0.84),
+    pivotZ: createSpring(0),
+    spineX: createSpring(0.08),
+    spineY: createSpring(0.14),
+    armLX: createSpring(-0.55),
+    armLY: createSpring(0),
+    armLZ: createSpring(-0.22),
+    elbowLX: createSpring(-0.42),
+    armRX: createSpring(-0.22),
+    armRY: createSpring(0),
+    armRZ: createSpring(0.24),
+    elbowRX: createSpring(-0.58),
+    legLX: createSpring(-0.08),
+    kneeLX: createSpring(0.14),
+    legRX: createSpring(0.08),
+    kneeRX: createSpring(0.14),
+  };
 
   constructor(enemyId: string, mats: PixelMaterialSet, castDynamicShadows = false) {
     let h = 31;
@@ -515,6 +535,7 @@ export class SkeletonArcherRig {
 
     // === DEATH ARTICULATED FREE-BODY RAGDOLL (SLEEPS ONCE SETTLED -> 0ms CPU!) ===
     if (enemy.aiState === 'dead') {
+      this.poseInit = false;
       this.nockedArrow.visible = false;
       const g = getSharedSkeletonGeoms();
       if (!this.eyesDead) {
@@ -620,6 +641,7 @@ export class SkeletonArcherRig {
       this.headGroup.rotation.set(-0.42 * p, this.headYaw * 0.5, 0);
       this.armL.rotation.set(-0.8 * p, 0, -0.55 * p);
       this.armR.rotation.set(-0.7 * p, 0, 0.55 * p);
+      this.applySkeletonPoseSpring(dt, true);
       this.clampFeetAnalytically();
       return;
     }
@@ -652,6 +674,7 @@ export class SkeletonArcherRig {
         this.legR.rotation.x = 0.18 * draw;
         this.kneeR.rotation.x = 0.22 * draw;
       }
+      this.applySkeletonPoseSpring(dt, false);
       this.applyHeadLookAt(enemy, dt);
       this.clampFeetAnalytically();
       return;
@@ -669,6 +692,7 @@ export class SkeletonArcherRig {
       this.armR.rotation.set(-1.1 + 0.65 * recoil, 0, 0.65 + 0.35 * recoil);
       this.elbowR.rotation.x = -0.55 * (1 - recoil * 0.5);
       this.bodyPivot.position.z = -recoil * 0.14;
+      this.applySkeletonPoseSpring(dt, true);
       this.applyHeadLookAt(enemy, dt);
       this.clampFeetAnalytically();
       return;
@@ -687,6 +711,7 @@ export class SkeletonArcherRig {
       this.elbowL.rotation.x = -0.38;
       this.armR.rotation.set(-0.22 - s * 0.35, 0, 0.28);
       this.elbowR.rotation.x = -0.62;
+      this.applySkeletonPoseSpring(dt, false);
       this.applyHeadLookAt(enemy, dt);
       this.clampFeetAnalytically();
       return;
@@ -697,8 +722,65 @@ export class SkeletonArcherRig {
     this.spine.rotation.set(0.08 + sway * 0.03, 0.16, 0);
     this.armL.rotation.set(-0.62 + sway * 0.05, 0, -0.22);
     this.armR.rotation.set(-0.24 - sway * 0.05, 0, 0.26);
+    this.applySkeletonPoseSpring(dt, false);
     this.applyHeadLookAt(enemy, dt);
     this.clampFeetAnalytically();
+  }
+
+  private applySkeletonPoseSpring(dt: number, isSnapState: boolean): void {
+    const sp = this.sp;
+    if (!this.poseInit || dt <= 0) {
+      resetSpring(sp.pelvisY, this.pelvis.position.y);
+      resetSpring(sp.pivotZ, this.bodyPivot.position.z);
+      resetSpring(sp.spineX, this.spine.rotation.x);
+      resetSpring(sp.spineY, this.spine.rotation.y);
+      resetSpring(sp.armLX, this.armL.rotation.x);
+      resetSpring(sp.armLY, this.armL.rotation.y);
+      resetSpring(sp.armLZ, this.armL.rotation.z);
+      resetSpring(sp.elbowLX, this.elbowL.rotation.x);
+      resetSpring(sp.armRX, this.armR.rotation.x);
+      resetSpring(sp.armRY, this.armR.rotation.y);
+      resetSpring(sp.armRZ, this.armR.rotation.z);
+      resetSpring(sp.elbowRX, this.elbowR.rotation.x);
+      resetSpring(sp.legLX, this.legL.rotation.x);
+      resetSpring(sp.kneeLX, this.kneeL.rotation.x);
+      resetSpring(sp.legRX, this.legR.rotation.x);
+      resetSpring(sp.kneeRX, this.kneeR.rotation.x);
+      this.poseInit = true;
+      return;
+    }
+
+    const baseK = isSnapState ? 290 : 175;
+    const baseD = isSnapState ? 21.5 : 18.5;
+
+    stepSpring(sp.pelvisY, this.pelvis.position.y, baseK * 1.1, baseD * 1.05, dt);
+    stepSpring(sp.pivotZ, this.bodyPivot.position.z, baseK * 1.1, baseD * 1.05, dt);
+    stepAngleSpring(sp.spineX, this.spine.rotation.x, baseK * 0.95, baseD * 0.92, dt);
+    stepAngleSpring(sp.spineY, this.spine.rotation.y, baseK * 0.95, baseD * 0.92, dt);
+    stepAngleSpring(sp.armLX, this.armL.rotation.x, baseK * 0.9, baseD * 0.88, dt);
+    stepAngleSpring(sp.armLY, this.armL.rotation.y, baseK * 0.9, baseD * 0.88, dt);
+    stepAngleSpring(sp.armLZ, this.armL.rotation.z, baseK * 0.9, baseD * 0.88, dt);
+    stepAngleSpring(sp.elbowLX, this.elbowL.rotation.x, baseK * 0.78, baseD * 0.8, dt);
+    stepAngleSpring(sp.armRX, this.armR.rotation.x, baseK * 0.9, baseD * 0.86, dt);
+    stepAngleSpring(sp.armRY, this.armR.rotation.y, baseK * 0.9, baseD * 0.86, dt);
+    stepAngleSpring(sp.armRZ, this.armR.rotation.z, baseK * 0.9, baseD * 0.86, dt);
+    stepAngleSpring(sp.elbowRX, this.elbowR.rotation.x, baseK * 0.78, baseD * 0.78, dt);
+    stepAngleSpring(sp.legLX, this.legL.rotation.x, baseK * 1.05, baseD * 1.0, dt);
+    stepAngleSpring(sp.kneeLX, this.kneeL.rotation.x, baseK * 0.95, baseD * 0.95, dt);
+    stepAngleSpring(sp.legRX, this.legR.rotation.x, baseK * 1.05, baseD * 1.0, dt);
+    stepAngleSpring(sp.kneeRX, this.kneeR.rotation.x, baseK * 0.95, baseD * 0.95, dt);
+
+    this.pelvis.position.y = sp.pelvisY.value;
+    this.bodyPivot.position.z = sp.pivotZ.value;
+    this.spine.rotation.set(sp.spineX.value, sp.spineY.value, 0);
+    this.armL.rotation.set(sp.armLX.value, sp.armLY.value, sp.armLZ.value);
+    this.elbowL.rotation.x = sp.elbowLX.value;
+    this.armR.rotation.set(sp.armRX.value, sp.armRY.value, sp.armRZ.value);
+    this.elbowR.rotation.x = sp.elbowRX.value;
+    this.legL.rotation.x = sp.legLX.value;
+    this.kneeL.rotation.x = sp.kneeLX.value;
+    this.legR.rotation.x = sp.legRX.value;
+    this.kneeR.rotation.x = sp.kneeRX.value;
   }
 
   public dispose(): void {

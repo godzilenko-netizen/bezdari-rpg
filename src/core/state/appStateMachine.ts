@@ -1,6 +1,11 @@
 import { DiagnosticLogger } from '../logging/logger';
 
-export type AppScreenState = 'MAIN_MENU' | 'STORY_PREVIEW' | 'TEST_POLYGON' | 'PAUSED';
+export type AppScreenState =
+  | 'MAIN_MENU'
+  | 'CLASS_SELECT'
+  | 'STORY_PREVIEW'
+  | 'TEST_POLYGON'
+  | 'PAUSED';
 
 export type StateChangeListener = (next: AppScreenState, prev: AppScreenState) => void;
 
@@ -77,7 +82,7 @@ export class AppStateMachine {
       return;
     }
 
-    if (this.current === 'STORY_PREVIEW') {
+    if (this.current === 'STORY_PREVIEW' || this.current === 'CLASS_SELECT') {
       this.transitionTo('MAIN_MENU');
       return;
     }

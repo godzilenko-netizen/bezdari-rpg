@@ -79,6 +79,45 @@ ipcMain.handle('bezdari:save-settings', (_event, data) => {
   }
 });
 
+ipcMain.handle('bezdari:load-character', () => {
+  try {
+    const file = path.join(getUserDataRoot(), 'saves', 'character_main.json');
+    if (fs.existsSync(file)) {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    }
+  } catch {
+    // Return null if save file is missing or malformed
+  }
+  return null;
+});
+
+ipcMain.handle('bezdari:save-character', (_event, snapshot) => {
+  try {
+    const savesDir = path.join(getUserDataRoot(), 'saves');
+    ensureDir(savesDir);
+    fs.writeFileSync(
+      path.join(savesDir, 'character_main.json'),
+      JSON.stringify(snapshot, null, 2),
+      'utf8'
+    );
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
+ipcMain.handle('bezdari:delete-character', () => {
+  try {
+    const file = path.join(getUserDataRoot(), 'saves', 'character_main.json');
+    if (fs.existsSync(file)) {
+      fs.unlinkSync(file);
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
 ipcMain.on('bezdari:append-log', (_event, line) => {
   try {
     const logDir = path.join(getUserDataRoot(), 'logs');

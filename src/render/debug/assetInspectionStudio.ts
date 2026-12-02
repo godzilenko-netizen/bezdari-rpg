@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createEmptyAilmentState } from '../../core/combat/ailmentSystem';
 import { ArmorVisualId } from '../../core/items/itemDefinitions';
 import {
   CharacterAppearanceId,
@@ -101,6 +102,9 @@ function makeStudioEnemy(kind: 'goblin' | 'skeleton_archer', pose: StudioPoseId)
   return {
     id: `studio_${kind}`,
     kind,
+    rarity: 'normal',
+    mods: [],
+    scale: 1.0,
     name: kind === 'goblin' ? 'Пещерный Гоблин' : 'Скелет-Лучник',
     subtitle: 'LookDev Studio',
     level: 1,
@@ -115,6 +119,8 @@ function makeStudioEnemy(kind: 'goblin' | 'skeleton_archer', pose: StudioPoseId)
     hp: pose === 'ragdoll' ? 0 : 60,
     maxHp: 60,
     armor: 10,
+    resistances: { fire: 0, cold: 0, lightning: 0, chaos: 0, holy: 0 },
+    ailments: createEmptyAilmentState(),
     damage: 9,
     attackRange: kind === 'skeleton_archer' ? 7.8 : 1.48,
     aggroRange: 10,

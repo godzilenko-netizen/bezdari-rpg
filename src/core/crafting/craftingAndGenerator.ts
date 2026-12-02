@@ -1555,6 +1555,7 @@ export function buildDefinitionFromCraftMeta(
         cosmeticCloak: 'Потёртый походный плащ, защищающий плечи от сырого ветра руин.',
         flaskLife: 'Густой багровый отвар, быстро затягивающий раны в разгаре боя.',
         flaskMana: 'Холодная лазурная настойка, возвращающая ясность ума и поток маны.',
+        skillGem: 'Самоцвет с заключённой внутри силой умения. Используется в окне Огранки [K].',
       };
       return slotFlavors[meta.baseSlot];
     })(),
@@ -2031,6 +2032,38 @@ export function generateProceduralItem(
  * - Magic (Blue): MAX 2 mods (1 prefix + 1 suffix)
  * - Rare (Yellow): 3 to 6 mods (up to 3 prefixes + 3 suffixes)
  */
+export type SerializedCraftMeta = Omit<CraftableItemMeta, 'implicitAffix'>;
+
+export function serializeCraftMeta(meta: CraftableItemMeta): SerializedCraftMeta {
+  const { implicitAffix: _ignored, ...rest } = meta;
+  return {
+    ...rest,
+    flask: rest.flask ? { ...rest.flask } : undefined,
+    rolledAffixes: rest.rolledAffixes.map((a) => ({ ...a })),
+  };
+}
+
+export function hydrateCraftMetaFromJson(raw: SerializedCraftMeta): CraftableItemMeta {
+  // Reconstruct canonical implicitAffix closure via generateProceduralItem without duplicating tables
+  const dummyRng = new SeededRandom(0x5a7e123);
+  const template = generateProceduralItem(
+    'hydrate_tmp',
+    raw.presetId || raw.baseSlot,
+    raw.itemLevel || 1,
+    'normal',
+    dummyRng,
+    raw.armorArchetype
+  );
+  return {
+    ...raw,
+    flask: raw.flask ? { ...raw.flask } : undefined,
+    rolledAffixes: Array.isArray(raw.rolledAffixes)
+      ? raw.rolledAffixes.map((a) => ({ ...a }))
+      : [],
+    implicitAffix: template.craftMeta.implicitAffix,
+  };
+}
+
 export function applyCraftingStone(
   currentDef: ItemDefinition,
   meta: CraftableItemMeta,

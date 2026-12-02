@@ -1,13 +1,20 @@
 import { GameSettings } from './core/config/settings';
 import { globalLogger } from './core/logging/logger';
 import { Vec2, clamp } from './core/math/vec2';
+import {
+  SaveGameSnapshotV1,
+  getSaveSummary,
+  hydrateWorldSave,
+  isValidSaveSnapshotV1,
+  serializeWorldSave,
+} from './core/persistence/saveSystem';
 import { HotbarSlotId } from './core/skills/activeSkillsAndSockets';
 import { AppStateMachine } from './core/state/appStateMachine';
 import { InteractiveStationKind, PolygonWorld } from './core/world/polygonWorld';
 import { DesktopBridge } from './platform/desktopBridge';
 import { ProceduralSoundscape } from './render/audio/soundscape';
 import { mountAssetInspectionStudio } from './render/debug/assetInspectionStudio';
-import { WorldRenderer } from './render/pipeline/worldRenderer';
+import { ScreenRenderMode, WorldRenderer } from './render/pipeline/worldRenderer';
 import { GameUiController } from './ui/gameUi';
 import './ui/styles.css';
 
@@ -45,9 +52,27 @@ class BezdariGameApplication {
   private lastFrameTime = performance.now();
   private smoothedFps = 60;
   private diagTimer = 0;
+  private cachedSaveSnapshot: SaveGameSnapshotV1 | null = null;
 
   constructor() {
     this.world = new PolygonWorld(4042026, globalLogger);
+  }
+
+  private async saveCharacterNow(silent = true): Promise<boolean> {
+    const snap = serializeWorldSave(this.world);
+    this.cachedSaveSnapshot = snap;
+    const ok = await this.bridge.saveCharacterSave(snap);
+    this.ui?.setSaveSummary(getSaveSummary(snap));
+    if (!silent && ok) {
+      this.ui?.spawnFloatingDamage(
+        this.world.player.position.x,
+        this.world.player.position.z,
+        'Сохранено ✓',
+        false,
+        '#68d391'
+      );
+    }
+    return ok;
   }
 
   private playStationSound(kind: InteractiveStationKind, opened: boolean): void {
@@ -75,6 +100,62 @@ class BezdariGameApplication {
     }
   }
 
+  private completeZoneTransition(bannerText: string): void {
+    this.clearAllInput();
+    this.soundscape.playLevelUpChime();
+    void this.world.initNavigation();
+    this.renderer.syncEnvironmentMode('GAMEPLAY');
+    this.renderer.snapCameraToPlayer();
+    this.ui.syncVisibility();
+    this.ui.onInventoryMutated();
+    this.ui.spawnFloatingDamage(
+      this.world.player.position.x,
+      this.world.player.position.z,
+      bannerText,
+      true,
+      '#F6AD55'
+    );
+    void this.saveCharacterNow(true);
+  }
+
+  private handleAct1KeyInteraction(): void {
+    const res = this.world.interactAct1Nearest();
+    if (res.action === 'loot') {
+      this.soundscape.playEquipMaterial('iron', true);
+      this.ui.onInventoryMutated();
+      void this.saveCharacterNow(true);
+    } else if (res.action === 'enter_hub') {
+      this.completeZoneTransition('Лагерь у частокола');
+    } else if (res.action === 'enter_act1') {
+      this.completeZoneTransition('Пепельный тракт');
+    } else if (res.action === 'stash') {
+      this.playStationSound('chest', this.world.chest.isOpen);
+      if (this.world.chest.isOpen) {
+        this.ui.onWorldStationOpened('chest');
+      } else {
+        this.ui.syncVisibility();
+      }
+    } else if (res.action === 'waypoint') {
+      this.soundscape.playLevelUpChime();
+      this.renderer.environment.spawnLevelUpEffect(
+        this.world.player.position.x,
+        this.world.player.position.z
+      );
+      this.ui.spawnFloatingDamage(
+        this.world.player.position.x,
+        this.world.player.position.z,
+        'Обелиск активирован ✓',
+        true,
+        '#38bdf8'
+      );
+      void this.saveCharacterNow(true);
+    } else if (res.action === 'npc') {
+      this.soundscape.playUiClick(true);
+      this.ui.renderHubNpcDrawerDom();
+      this.ui.syncVisibility();
+    }
+  }
+
   public async boot(): Promise<void> {
     globalLogger.recordGameEvent('SESSION_START', 'Bezdari RPG v0.0.1 booting', {
       nativeExe: this.bridge.isNativeExe,
@@ -82,6 +163,11 @@ class BezdariGameApplication {
 
     this.settings = await this.bridge.loadSettings();
     this.soundscape = new ProceduralSoundscape(this.settings.audio);
+
+    const rawSave = await this.bridge.loadCharacterSave();
+    if (isValidSaveSnapshotV1(rawSave)) {
+      this.cachedSaveSnapshot = rawSave;
+    }
 
     const renderContainer = document.getElementById('render-root');
     const uiContainer = document.getElementById('ui-root');
@@ -154,14 +240,164 @@ class BezdariGameApplication {
             this.queuedSkillSlot = slot;
           }
         },
+        onContinueSavedGame: () => {
+          this.soundscape.unlockAndStart();
+          this.clearAllInput();
+          if (this.cachedSaveSnapshot) {
+            hydrateWorldSave(this.world, this.cachedSaveSnapshot);
+            void this.world.initNavigation();
+            this.renderer.rebuildForWorld(this.world);
+            this.ui.bindWorld(this.world);
+            this.ui.onInventoryMutated();
+          }
+          this.stateMachine.transitionTo('TEST_POLYGON');
+        },
+        onOpenClassSelect: () => {
+          this.soundscape.unlockAndStart();
+          this.clearAllInput();
+          this.stateMachine.transitionTo('CLASS_SELECT');
+        },
+        onStartPrologueHero: (appearanceId) => {
+          this.soundscape.unlockAndStart();
+          this.clearAllInput();
+          this.cachedSaveSnapshot = null;
+          void this.bridge.deleteCharacterSave();
+          this.world = new PolygonWorld(4042026, globalLogger);
+          this.world.startAct1Prologue(appearanceId, true);
+          void this.world.initNavigation();
+          this.renderer.rebuildForWorld(this.world);
+          this.ui.bindWorld(this.world);
+          this.ui.setSaveSummary(null);
+          this.ui.onInventoryMutated();
+          this.stateMachine.transitionTo('TEST_POLYGON');
+          void this.saveCharacterNow(true);
+        },
+        onStartSandboxPolygon: () => {
+          this.soundscape.unlockAndStart();
+          this.clearAllInput();
+          this.cachedSaveSnapshot = null;
+          void this.bridge.deleteCharacterSave();
+          this.world = new PolygonWorld(4042026, globalLogger);
+          void this.world.initNavigation();
+          this.renderer.rebuildForWorld(this.world);
+          this.ui.bindWorld(this.world);
+          this.ui.setSaveSummary(null);
+          this.stateMachine.transitionTo('TEST_POLYGON');
+        },
+        onStartNewGame: () => {
+          this.soundscape.unlockAndStart();
+          this.clearAllInput();
+          this.stateMachine.transitionTo('CLASS_SELECT');
+        },
+        onHubNpcClicked: (npcId) => {
+          this.soundscape.unlockAndStart();
+          const res = this.world.requestInteractHubNpc(npcId);
+          if (res === 'opened') {
+            this.soundscape.playUiClick(true);
+            this.ui.renderHubNpcDrawerDom();
+          } else if (res === 'closed') {
+            this.soundscape.playUiClick(false);
+            this.ui.syncVisibility();
+          }
+        },
+        onWaypointClicked: () => {
+          this.soundscape.unlockAndStart();
+          const res = this.world.interactAct1Nearest();
+          if (res.action === 'waypoint') {
+            this.soundscape.playLevelUpChime();
+            this.renderer.environment.spawnLevelUpEffect(
+              this.world.player.position.x,
+              this.world.player.position.z
+            );
+            this.ui.spawnFloatingDamage(
+              this.world.player.position.x,
+              this.world.player.position.z,
+              'Обелиск активирован ✓',
+              true,
+              '#38bdf8'
+            );
+            void this.saveCharacterNow(true);
+          }
+        },
+        onPortalTransitionClicked: (targetMode) => {
+          this.soundscape.unlockAndStart();
+          if (targetMode === 'village_hub' && this.world.villageGateOpen) {
+            this.world.enterVillageHub(true);
+            this.completeZoneTransition('Лагерь у частокола');
+          } else if (targetMode === 'act1_prologue') {
+            this.world.returnToAct1FromHub();
+            this.completeZoneTransition('Пепельный тракт');
+          }
+        },
+        onHubStashClicked: () => {
+          this.soundscape.unlockAndStart();
+          this.handleStationInteraction('chest');
+        },
+        onVendorPurchased: () => {
+          void this.saveCharacterNow(true);
+        },
+        onManualSaveGame: () => {
+          void this.saveCharacterNow(false);
+        },
+        onAutoSaveRequested: () => {
+          void this.saveCharacterNow(true);
+        },
+        onWeaponSetSwapped: () => {
+          this.soundscape.unlockAndStart();
+          this.soundscape.playWeaponSwap();
+          void this.saveCharacterNow(true);
+        },
+        onGroundLootClicked: (dropId) => {
+          this.soundscape.unlockAndStart();
+          const res = this.world.requestPickupGroundLoot(dropId);
+          if (res.status === 'picked' && res.drop) {
+            if (res.drop.kind === 'equipment' && res.drop.item) {
+              this.soundscape.playEquipMaterial(res.drop.item.def.audioMaterial, true);
+            } else if (res.drop.kind === 'gold_coins') {
+              this.soundscape.playEquipMaterial('jewelry', true);
+              this.ui.spawnFloatingDamage(
+                this.world.player.position.x,
+                this.world.player.position.z,
+                `+${res.drop.goldAmount ?? 0} 🪙`,
+                false,
+                '#fde047'
+              );
+            } else {
+              this.soundscape.playLootDrop('gem');
+            }
+            this.ui.onInventoryMutated();
+            void this.saveCharacterNow(true);
+          } else if (res.status === 'bag_full') {
+            this.soundscape.playUiClick(false);
+            this.ui.spawnFloatingDamage(
+              this.world.player.position.x,
+              this.world.player.position.z,
+              'Рюкзак полон!',
+              false,
+              '#fc8181'
+            );
+          }
+        },
       }
     );
+
+    if (this.cachedSaveSnapshot) {
+      this.ui.setSaveSummary(getSaveSummary(this.cachedSaveSnapshot));
+    }
 
     if (this.settings.display.fullscreen) {
       void this.bridge.setFullscreen(true);
     }
 
     this.bindInputListeners();
+    if (new URLSearchParams(window.location.search).get('qa') === '1') {
+      (window as unknown as Record<string, unknown>)['__BEZDARI_QA__'] = {
+        getWorld: () => this.world,
+        getStateMachine: () => this.stateMachine,
+        getUi: () => this.ui,
+        getRenderer: () => this.renderer,
+      };
+    }
     globalLogger.info('Bootstrap', 'BOOT_READY', 'Bezdari RPG v0.0.1 initialized successfully');
 
     this.lastFrameTime = performance.now();
@@ -176,13 +412,14 @@ class BezdariGameApplication {
     this.queuedSkillSlot = undefined;
     this.dodgeQueuedPulse = false;
     this.ui?.setAltInspectHeld(false);
+    this.ui?.setTabMapHeld(false);
   }
 
   private isInteractiveUiEvent(target: EventTarget | null): boolean {
     if (!(target instanceof Element)) return false;
     return Boolean(
       target.closest(
-        '.poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .build-window-backdrop, .skills-floating-panel, .hotbar-slot-popover, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .poe-level-plaque, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .debug-overlay'
+        '.poe-inventory-drawer, .poe-chest-drawer, .poe-station-drawer, .poe-stats-drawer, .hub-npc-drawer, .build-window-backdrop, .skills-floating-panel, .hotbar-slot-popover, .inspector-drawer, .poe-corner-left, .poe-corner-right, .poe-edge-xp, .poe-level-plaque, .hud-quick-buttons, .loot-label, .modal-backdrop, .menu-screen, .class-select-screen, .debug-overlay'
       )
     );
   }
@@ -206,7 +443,7 @@ class BezdariGameApplication {
 
       if (e.button === 0) {
         const groundHit = this.renderer.screenToGroundXZ(e.clientX, e.clientY);
-        if (groundHit) {
+        if (groundHit && this.world.worldMode === 'sandbox') {
           const clickedStation = this.world.findClickedStationAtWorldPoint(groundHit);
           if (clickedStation) {
             this.handleStationInteraction(clickedStation);
@@ -263,6 +500,15 @@ class BezdariGameApplication {
           return;
         }
 
+        // Allow typing cleanly inside vendor keyword search input without firing WASD/hotkeys!
+        if (
+          e.target instanceof HTMLInputElement &&
+          (e.target.type === 'text' || e.target.type === 'search') &&
+          e.code !== 'Escape'
+        ) {
+          return;
+        }
+
         if (e.code === 'Escape') {
           e.preventDefault();
           if (this.ui.isCodexModalOpen()) {
@@ -289,6 +535,11 @@ class BezdariGameApplication {
           const activeStation = this.world.closeAllStations();
           if (activeStation) {
             this.playStationSound(activeStation, false);
+            this.ui.syncVisibility();
+            return;
+          }
+          if (this.world.closeHubNpcModal()) {
+            this.soundscape.playUiClick(false);
             this.ui.syncVisibility();
             return;
           }
@@ -349,6 +600,16 @@ class BezdariGameApplication {
             return;
           }
 
+          if (e.code === 'KeyX' && !e.repeat) {
+            e.preventDefault();
+            this.world.inventory.swapWeaponSet();
+            this.world.syncVitalsWithEquipment();
+            this.soundscape.playWeaponSwap();
+            this.ui.onInventoryMutated();
+            void this.saveCharacterNow(true);
+            return;
+          }
+
           if (e.code === 'KeyC' && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();
@@ -382,6 +643,10 @@ class BezdariGameApplication {
               this.queuedSkillSlot = 'KeyE';
               return;
             }
+            if (this.world.worldMode === 'act1_prologue' || this.world.worldMode === 'village_hub') {
+              this.handleAct1KeyInteraction();
+              return;
+            }
             const nearest = this.world.requestInteractNearestStation();
             if (nearest.result === 'opened') {
               this.playStationSound(nearest.kind, true);
@@ -395,6 +660,10 @@ class BezdariGameApplication {
 
           if (e.code === 'KeyF' && !e.repeat) {
             e.preventDefault();
+            if (this.world.worldMode === 'act1_prologue' || this.world.worldMode === 'village_hub') {
+              this.handleAct1KeyInteraction();
+              return;
+            }
             const nearest = this.world.requestInteractNearestStation();
             if (nearest.result === 'opened') {
               this.playStationSound(nearest.kind, true);
@@ -406,9 +675,18 @@ class BezdariGameApplication {
             return;
           }
 
-          if (e.code === 'Tab' && !e.repeat) {
+          if (e.code === 'Tab') {
+            e.preventDefault();
+            if (!e.repeat) {
+              this.ui.setTabMapHeld(true);
+            }
+            return;
+          }
+
+          if (e.code === 'F2' && !e.repeat) {
             e.preventDefault();
             this.world.closeAllStations();
+            this.world.closeHubNpcModal();
             this.ui.setStatsSheetOpen(false);
             this.stateMachine.togglePolygonInspector();
             this.ui.syncVisibility();
@@ -445,6 +723,10 @@ class BezdariGameApplication {
       (e) => {
         if (e.key === 'Alt') {
           this.ui.setAltInspectHeld(false);
+        }
+        if (e.code === 'Tab') {
+          e.preventDefault();
+          this.ui.setTabMapHeld(false);
         }
         this.keysDown.delete(e.code);
         if (e.key === 'Shift') {
@@ -579,9 +861,33 @@ class BezdariGameApplication {
             burst.colorHex
           );
         }
+        if (stepOut.gateBashEvent) {
+          this.soundscape.playDummyImpact(true, false);
+          this.renderer.spawnAct1Splinters(stepOut.gateBashEvent.x, stepOut.gateBashEvent.z, 10);
+        }
+        if (stepOut.bossChargeDustEvent) {
+          this.renderer.spawnBossChargeDust(
+            stepOut.bossChargeDustEvent.x,
+            stepOut.bossChargeDustEvent.z
+          );
+        }
+        if (stepOut.bossSlamEvent) {
+          this.soundscape.playDummyImpact(true, false);
+          this.renderer.spawnBossEarthShatter(
+            stepOut.bossSlamEvent.x,
+            stepOut.bossSlamEvent.z,
+            stepOut.bossSlamEvent.radius,
+            stepOut.bossSlamEvent.heavy ?? true
+          );
+        }
         for (const hit of stepOut.hits) {
           this.soundscape.playDummyImpact(hit.isCrit, hit.isUnarmed);
-          if (hit.targetKind === 'goblin') {
+          this.renderer.triggerHeroHitRecoil(hit.isCrit);
+          if (
+            hit.targetKind === 'goblin' ||
+            hit.targetKind === 'zombie_basic' ||
+            hit.targetKind === 'zombie_brute'
+          ) {
             this.renderer.environment.spawnBloodImpact(
               hit.worldX,
               hit.worldZ,
@@ -639,6 +945,67 @@ class BezdariGameApplication {
           }
         }
 
+        for (const lu of stepOut.levelUps) {
+          this.soundscape.playLevelUpChime();
+          this.renderer.environment.spawnLevelUpEffect(lu.x, lu.z);
+          this.ui.spawnFloatingDamage(lu.x, lu.z, `УРОВЕНЬ ${lu.newLevel}!`, true, '#ffd166');
+          this.ui.onInventoryMutated();
+          void this.saveCharacterNow(true);
+        }
+
+        if (stepOut.lootSpawned.length > 0) {
+          let bestRarity: 'normal' | 'magic' | 'rare' | 'unique' | 'gem' = 'normal';
+          for (const d of stepOut.lootSpawned) {
+            if (d.kind === 'uncut_skill_gem' || d.kind === 'skill_level_gem') {
+              bestRarity = 'gem';
+              break;
+            }
+            if (d.rarity === 'unique' || d.rarity === 'rare') bestRarity = 'rare';
+            else if (d.rarity === 'magic' && bestRarity === 'normal') bestRarity = 'magic';
+          }
+          this.soundscape.playLootDrop(bestRarity);
+        }
+
+        if (stepOut.lootPickedUp.length > 0) {
+          const picked = stepOut.lootPickedUp[0]!;
+          if (picked.kind === 'equipment' && picked.item) {
+            this.soundscape.playEquipMaterial(picked.item.def.audioMaterial, true);
+          } else if (picked.kind === 'gold_coins') {
+            this.soundscape.playEquipMaterial('jewelry', true);
+            this.ui.spawnFloatingDamage(
+              this.world.player.position.x,
+              this.world.player.position.z,
+              `+${picked.goldAmount ?? 0} 🪙`,
+              false,
+              '#fde047'
+            );
+          } else {
+            this.soundscape.playLootDrop('gem');
+          }
+          this.ui.onInventoryMutated();
+          void this.saveCharacterNow(true);
+        }
+
+        if (stepOut.lootPickupFailedBagFull) {
+          this.ui.spawnFloatingDamage(
+            this.world.player.position.x,
+            this.world.player.position.z,
+            'Рюкзак полон!',
+            false,
+            '#fc8181'
+          );
+        }
+
+        for (const tick of stepOut.ailmentTicks) {
+          this.ui.spawnFloatingDamage(
+            tick.worldX,
+            tick.worldZ,
+            tick.target === 'player' ? `-${tick.damage}` : tick.damage,
+            false,
+            tick.colorHex
+          );
+        }
+
         this.simAccumulator -= fixedDt;
         safetySteps++;
       }
@@ -650,10 +1017,27 @@ class BezdariGameApplication {
 
     const alpha = simActive ? this.simAccumulator / PolygonWorld.FIXED_DT : 1;
     const playerView = this.world.getInterpolatedPlayer(alpha);
-    const isMenuDiorama = screen === 'MAIN_MENU' || screen === 'STORY_PREVIEW';
+    const renderMode: ScreenRenderMode =
+      screen === 'CLASS_SELECT'
+        ? 'CLASS_SELECT'
+        : screen === 'MAIN_MENU' || screen === 'STORY_PREVIEW'
+          ? 'MAIN_MENU'
+          : 'GAMEPLAY';
+
+    if (renderMode === 'CLASS_SELECT') {
+      const hoveredSlot = this.renderer.updateClassSelectHover(
+        this.pointerScreen.x,
+        this.pointerScreen.y
+      );
+      if (hoveredSlot >= 0) {
+        this.ui.setHoveredClassSlot(hoveredSlot);
+      } else {
+        this.renderer.classSelectDiorama.setHoveredSlot(this.ui.getHoveredClassSlot());
+      }
+    }
 
     const hoveredEnemyId =
-      simActive && !this.ui.isAnyBuildWindowOpen()
+      simActive && !this.ui.isAnyBuildWindowOpen() && !this.world.isInputLockedByIntro()
         ? this.renderer.pickHoveredEnemy(this.pointerScreen.x, this.pointerScreen.y)
         : null;
     document.body.style.cursor = hoveredEnemyId ? 'crosshair' : '';
@@ -661,16 +1045,22 @@ class BezdariGameApplication {
     this.renderer.renderFrame(
       playerView,
       rawDt,
-      isMenuDiorama,
+      renderMode,
       hoveredEnemyId,
       (stepIdx, isBarefoot) => {
         this.soundscape.playFootstep(stepIdx, isBarefoot);
       }
     );
 
-    this.ui.updateLiveHudAndProjections(rawDt, playerView, hoveredEnemyId, (wx, wy, wz) =>
-      this.renderer.projectWorldToScreen(wx, wy, wz)
-    );
+    if (renderMode === 'CLASS_SELECT') {
+      this.ui.updateClassSelectProjections((slotIdx) =>
+        this.renderer.getClassSelectPedestalScreenPos(slotIdx)
+      );
+    } else {
+      this.ui.updateLiveHudAndProjections(rawDt, playerView, hoveredEnemyId, (wx, wy, wz) =>
+        this.renderer.projectWorldToScreen(wx, wy, wz)
+      );
+    }
 
     this.diagTimer += rawDt;
     if (this.diagTimer >= 0.2) {

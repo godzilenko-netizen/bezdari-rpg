@@ -7,6 +7,9 @@ export interface NativeDesktopAPI {
   setFullscreen: (enabled: boolean) => Promise<boolean>;
   loadSettings: () => Promise<unknown | null>;
   saveSettings: (data: GameSettings) => Promise<void>;
+  loadCharacterSave?: () => Promise<unknown | null>;
+  saveCharacterSave?: (snapshot: unknown) => Promise<{ ok: boolean }>;
+  deleteCharacterSave?: () => Promise<{ ok: boolean }>;
   appendLog: (line: string) => void;
 }
 
@@ -17,6 +20,7 @@ declare global {
 }
 
 const STORAGE_KEY = 'bezdari_rpg_settings_v1';
+const CHARACTER_SAVE_KEY = 'bezdari_rpg_save_v1';
 
 export class DesktopBridge {
   public readonly isNativeExe: boolean;
@@ -61,6 +65,51 @@ export class DesktopBridge {
       globalLogger.warn('Platform', 'SETTINGS_SAVE_ERR', 'Could not persist settings', {
         error: String(err),
       });
+    }
+  }
+
+  public async loadCharacterSave(): Promise<unknown | null> {
+    try {
+      if (window.bezdariNative?.loadCharacterSave) {
+        const raw = await window.bezdariNative.loadCharacterSave();
+        if (raw) return raw;
+      }
+      const local = window.localStorage.getItem(CHARACTER_SAVE_KEY);
+      if (local) {
+        return JSON.parse(local);
+      }
+    } catch (err) {
+      globalLogger.warn('Platform', 'SAVE_LOAD_ERR', 'Failed to load character save', {
+        error: String(err),
+      });
+    }
+    return null;
+  }
+
+  public async saveCharacterSave(snapshot: unknown): Promise<boolean> {
+    try {
+      window.localStorage.setItem(CHARACTER_SAVE_KEY, JSON.stringify(snapshot));
+      if (window.bezdariNative?.saveCharacterSave) {
+        const res = await window.bezdariNative.saveCharacterSave(snapshot);
+        return Boolean(res?.ok);
+      }
+      return true;
+    } catch (err) {
+      globalLogger.warn('Platform', 'SAVE_WRITE_ERR', 'Failed to persist character save', {
+        error: String(err),
+      });
+      return false;
+    }
+  }
+
+  public async deleteCharacterSave(): Promise<void> {
+    try {
+      window.localStorage.removeItem(CHARACTER_SAVE_KEY);
+      if (window.bezdariNative?.deleteCharacterSave) {
+        await window.bezdariNative.deleteCharacterSave();
+      }
+    } catch {
+      // Ignore delete error
     }
   }
 

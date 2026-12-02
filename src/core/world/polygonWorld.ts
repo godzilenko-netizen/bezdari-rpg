@@ -1,4 +1,13 @@
 import {
+  AilmentEntityState,
+  AilmentType,
+  applyHitAilment,
+  createEmptyAilmentState,
+  defaultAilmentForDamageType,
+  resetAilmentState,
+  tickAilmentState,
+} from '../combat/ailmentSystem';
+import {
   ComputedManualSheet,
   DAMAGE_TYPE_META,
   DamageType,
@@ -6,10 +15,14 @@ import {
   rollStrikeDamage,
   stepEvasionEntropy,
 } from '../combat/arpgManualStats';
-import { InventorySystem, SpatialItemGrid } from '../inventory/inventorySystem';
+import { generateProceduralItem } from '../crafting/craftingAndGenerator';
+import { InventorySystem, ItemInstance, SpatialItemGrid } from '../inventory/inventorySystem';
 import {
+  ArmorBaseArchetypeId,
   ArmorVisualId,
   ItemAudioMaterial,
+  ItemDefinition,
+  ItemRarity,
   OffHandVisualKind,
   WeaponTier,
   WeaponVisualKind,
@@ -35,7 +48,45 @@ import {
   ActiveSkillEffectPattern,
   ComputedActiveSkillStats,
   HotbarSlotId,
+  MAX_SKILL_GEM_LEVEL,
 } from '../skills/activeSkillsAndSockets';
+import { MonologueController } from '../narrative/monologueSystem';
+import {
+  ACT1_BOSS_ARENA_CENTER,
+  ACT1_BOSS_ARENA_RADIUS,
+  ACT1_BOUNDS,
+  ACT1_BRUTE_SPAWN_POS,
+  ACT1_FIRST_ZOMBIE_POS,
+  ACT1_HUB_PORTAL_POS,
+  ACT1_PROLOGUE_GATE_POS,
+  ACT1_RIFT_POS,
+  ACT1_SPAWN_ZONES,
+  ACT1_SWORD_POS,
+  Act1StaticLayout,
+  PROLOGUE_SWORD_GATE_ID,
+  VILLAGE_MAIN_GATE_ID,
+  WorldMode,
+  buildAct1StaticLayout,
+} from './act1Data';
+import { FogOfWarGrid } from './fogOfWarMap';
+import {
+  ALL_HUB_NPCS,
+  HUB_NPC_DEFINITIONS,
+  HubNpcId,
+  STARTER_QUESTS,
+  StarterQuestId,
+} from './hubNpcSystem';
+import { buildSpawnInstructionsFromZones, isEnemyBeyondLeash } from './spawnSystem';
+import { VendorShopSystem } from './vendorShopSystem';
+import {
+  VILLAGE_HUB_ARRIVAL_POS,
+  VILLAGE_HUB_BOUNDS,
+  VILLAGE_HUB_EXIT_POS,
+  VILLAGE_HUB_STASH_POS,
+  VILLAGE_HUB_WAYPOINT_POS,
+  VillageHubStaticLayout,
+  buildVillageHubLayout,
+} from './villageHubData';
 
 export type IdleFidgetKind = 'none' | 'scratch_butt' | 'inspect_hand';
 
@@ -195,13 +246,218 @@ export interface CombatHitFeedback {
   colorHex: string;
 }
 
-export type EnemyAiState = 'idle' | 'chase' | 'windup' | 'attack' | 'hitstun' | 'dead';
-export type EnemyKind = 'goblin' | 'skeleton_archer';
+export type EnemyAiState = 'idle' | 'chase' | 'windup' | 'attack' | 'recovery' | 'hitstun' | 'dead';
+export type EnemyKind = 'goblin' | 'skeleton_archer' | 'zombie_basic' | 'zombie_brute';
+export type EnemyRarity = 'normal' | 'magic' | 'rare' | 'boss';
+export type BruteAttackKind = 'club_swing' | 'overhead_smash' | 'line_slam';
+
+export interface ActiveGroundTelegraph {
+  id: string;
+  ownerId: string;
+  kind: 'circle' | 'line';
+  x: number;
+  z: number;
+  angle: number;
+  radius: number;
+  width: number;
+  length: number;
+  progress: number;
+}
+
+export type EnemyModId =
+  | 'hasted'
+  | 'armored'
+  | 'fiery'
+  | 'frostbound'
+  | 'stormcharged'
+  | 'bleeding';
+
+export interface EnemyModMeta {
+  id: EnemyModId;
+  labelRu: string;
+  prefixRu: string;
+  colorHex: string;
+  ailment?: AilmentType;
+}
+
+export const ENEMY_MOD_META: Record<EnemyModId, EnemyModMeta> = {
+  hasted: {
+    id: 'hasted',
+    labelRu: 'Стремительный',
+    prefixRu: 'Стремительный',
+    colorHex: '#68d391',
+  },
+  armored: {
+    id: 'armored',
+    labelRu: 'Панцирный',
+    prefixRu: 'Панцирный',
+    colorHex: '#cbd5e0',
+  },
+  fiery: {
+    id: 'fiery',
+    labelRu: 'Огненный',
+    prefixRu: 'Пылающий',
+    colorHex: '#f97316',
+    ailment: 'ignite',
+  },
+  frostbound: {
+    id: 'frostbound',
+    labelRu: 'Ледяной',
+    prefixRu: 'Хладный',
+    colorHex: '#38bdf8',
+    ailment: 'chill',
+  },
+  stormcharged: {
+    id: 'stormcharged',
+    labelRu: 'Грозовой',
+    prefixRu: 'Грозовой',
+    colorHex: '#facc15',
+    ailment: 'shock',
+  },
+  bleeding: {
+    id: 'bleeding',
+    labelRu: 'Кровожадный',
+    prefixRu: 'Кровожадный',
+    colorHex: '#ef4444',
+    ailment: 'bleed',
+  },
+};
+
+export const ALL_ENEMY_MOD_IDS: readonly EnemyModId[] = [
+  'hasted',
+  'armored',
+  'fiery',
+  'frostbound',
+  'stormcharged',
+  'bleeding',
+];
+
+const RARE_NAME_FIRST = [
+  'Гнилозуб',
+  'Кровавый',
+  'Пепельный',
+  'Костолом',
+  'Мракокрыл',
+  'Железноклык',
+  'Хладовей',
+  'Громобой',
+];
+
+const RARE_NAME_SECOND = [
+  'Неумолимый',
+  'Пожиратель',
+  'Проклятый',
+  'Лютый',
+  'Свирепый',
+  'Древний',
+  'Безжалостный',
+  'Разоритель',
+];
+
+export type GroundLootKind =
+  | 'equipment'
+  | 'gold_coins'
+  | 'uncut_skill_gem'
+  | 'skill_level_gem'
+  | 'uncut_support_gem'
+  | 'jeweller_orb_lesser'
+  | 'jeweller_orb_greater'
+  | 'jeweller_orb_perfect';
+
+export type GroundLootVisualKey =
+  | 'sword'
+  | 'mace'
+  | 'greathammer'
+  | 'dagger'
+  | 'quarterstaff'
+  | 'bow'
+  | 'wand'
+  | 'staff'
+  | 'shield'
+  | 'focus'
+  | 'quiver'
+  | 'helm'
+  | 'chest'
+  | 'gloves'
+  | 'boots'
+  | 'belt'
+  | 'amulet'
+  | 'ring'
+  | 'cloak'
+  | 'flask_life'
+  | 'flask_mana'
+  | 'gold_coins'
+  | 'uncut_skill_gem'
+  | 'skill_level_gem'
+  | 'uncut_support_gem'
+  | 'jeweller_orb_lesser'
+  | 'jeweller_orb_greater'
+  | 'jeweller_orb_perfect';
+
+export interface GroundLootDrop {
+  id: string;
+  kind: GroundLootKind;
+  label: string;
+  rarity: ItemRarity;
+  accentHex: string;
+  item?: ItemInstance;
+  gemLevel?: number;
+  goldAmount?: number;
+  isPrologueSword?: boolean;
+  visualModelKey: GroundLootVisualKey;
+  tier: 1 | 2 | 3 | 4 | 5;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotY: number;
+  spinY: number;
+  grounded: boolean;
+  bounceCount: number;
+  ageSec: number;
+}
+
+export function resolveGroundLootVisualKey(def: ItemDefinition): GroundLootVisualKey {
+  if (def.slot === 'mainHand') {
+    return def.visualWeaponKind ?? 'sword';
+  }
+  if (def.slot === 'offHand') {
+    return def.offHandKind ?? 'shield';
+  }
+  if (def.slot === 'helm') return 'helm';
+  if (def.slot === 'chest') return 'chest';
+  if (def.slot === 'gloves') return 'gloves';
+  if (def.slot === 'boots') return 'boots';
+  if (def.slot === 'belt') return 'belt';
+  if (def.slot === 'amulet') return 'amulet';
+  if (def.slot === 'ring1' || def.slot === 'ring2') return 'ring';
+  if (def.slot === 'cosmeticCloak') return 'cloak';
+  if (def.slot === 'flaskLife') return 'flask_life';
+  if (def.slot === 'flaskMana') return 'flask_mana';
+  return 'chest';
+}
+
+export function computeXpForNextLevel(level: number): number {
+  const safeLvl = clamp(Math.floor(level), 1, 100);
+  return Math.round(100 * Math.pow(safeLvl, 1.38));
+}
+
+/**
+ * Maps enemy zone level (1..80) + rarity bonus (+0 normal, +1 magic, +2 rare/boss)
+ * onto balanced Skill Level Gem tiers (2..15) aligned with the 8 Circles (Lv 1..74+).
+ */
+export function computeDroppedSkillGemLevel(enemyLevel: number, rarityBonus = 0): number {
+  const effLvl = Math.max(1, enemyLevel + rarityBonus);
+  return clamp(Math.round(2 + ((effLvl - 1) * (MAX_SKILL_GEM_LEVEL - 2)) / 73), 2, MAX_SKILL_GEM_LEVEL);
+}
 
 export interface EnemyProjectile {
   id: string;
   ownerId: string;
   ownerName: string;
+  ownerMods?: EnemyModId[];
   x: number;
   z: number;
   vx: number;
@@ -232,6 +488,9 @@ export interface PlayerProjectile {
 export interface EnemySimState {
   id: string;
   kind: EnemyKind;
+  rarity: EnemyRarity;
+  mods: EnemyModId[];
+  scale: number;
   name: string;
   subtitle: string;
   level: number;
@@ -246,6 +505,8 @@ export interface EnemySimState {
   hp: number;
   maxHp: number;
   armor: number;
+  resistances: { fire: number; cold: number; lightning: number; chaos: number; holy: number };
+  ailments: AilmentEntityState;
   damage: number;
   attackRange: number;
   aggroRange: number;
@@ -269,6 +530,20 @@ export interface EnemySimState {
   navTargetX: number;
   navTargetZ: number;
   hasNavWaypoint: boolean;
+  homeX?: number;
+  homeZ?: number;
+  leashRange?: number;
+  returningHome?: boolean;
+  recoveryDuration?: number;
+  brutePreAggroGateBash?: boolean;
+  bruteGateBashPhase?: number;
+  bruteAttackKind?: BruteAttackKind;
+  bruteComboCounter?: number;
+  bruteChargeHitPlayer?: boolean;
+  bruteWallStun?: boolean;
+  telegraphX?: number;
+  telegraphZ?: number;
+  telegraphAngle?: number;
 }
 
 export interface PlayerHitTakenFeedback {
@@ -288,16 +563,39 @@ export interface SkillBurstVisualEvent {
   colorHex: string;
 }
 
+export interface LevelUpVisualEvent {
+  newLevel: number;
+  x: number;
+  z: number;
+}
+
+export interface AilmentDotFeedback {
+  target: 'player' | 'enemy';
+  worldX: number;
+  worldZ: number;
+  damage: number;
+  ailment: AilmentType;
+  colorHex: string;
+}
+
 export interface WorldStepFeedback {
   hits: CombatHitFeedback[];
   playerHitsTaken: PlayerHitTakenFeedback[];
   skillBursts: SkillBurstVisualEvent[];
+  levelUps: LevelUpVisualEvent[];
+  lootSpawned: GroundLootDrop[];
+  lootPickedUp: GroundLootDrop[];
+  lootPickupFailedBagFull: boolean;
+  ailmentTicks: AilmentDotFeedback[];
   swingTriggered: boolean;
   swingIsUnarmed: boolean;
   dodgeTriggered: boolean;
   chestStateChanged: 'opened' | 'closed' | null;
   stationOpened: InteractiveStationKind | null;
   stationClosed: InteractiveStationKind | null;
+  gateBashEvent?: { x: number; z: number };
+  bossSlamEvent?: { x: number; z: number; radius: number; heavy?: boolean };
+  bossChargeDustEvent?: { x: number; z: number };
 }
 
 export interface PlayerInputCommand {
@@ -337,7 +635,10 @@ export interface PlayerSimState {
   windStepRemainingSec: number;
 
   level: number;
+  xp: number;
+  xpToNextLevel: number;
   xpRatio: number;
+  ailments: AilmentEntityState;
 
   // Sprint & Knockdown / Death
   stamina: number;
@@ -487,19 +788,52 @@ export class PolygonWorld {
   public readonly enemies: EnemySimState[] = [];
   public readonly projectiles: EnemyProjectile[] = [];
   public readonly playerProjectiles: PlayerProjectile[] = [];
+  public readonly groundLoot: GroundLootDrop[] = [];
+  public readonly activeTelegraphs: ActiveGroundTelegraph[] = [];
   public enemiesAggressive = true;
   public lastHitEnemyId: string | null = null;
   public lastHitEnemyTimer = 0;
   public readonly player: PlayerSimState;
 
+  // Act 1 Prologue -> Winding Ash Forest & River -> Boss Arena <-> Separate Village Hub state
+  public worldMode: WorldMode = 'sandbox';
+  public act1Layout: Act1StaticLayout | null = null;
+  public villageHubLayout: VillageHubStaticLayout | null = null;
+  public readonly vendorShop = new VendorShopSystem();
+  public readonly fogOfWar = new FogOfWarGrid(
+    ACT1_BOUNDS.minX,
+    ACT1_BOUNDS.maxX,
+    ACT1_BOUNDS.minZ,
+    ACT1_BOUNDS.maxZ
+  );
+  public readonly monologues = new MonologueController();
+  public static readonly INTRO_DURATION_SEC = 5.5;
+  public introCameraActive = false;
+  public introCameraElapsed = 0;
+  private introSpawnVoiceFired = false;
+  public prologueSwordPickedUp = false;
+  public prologueSwordHighlightTimer = 0;
+  public villageGateOpen = false;
+  public villageGateOpenAnim = 0;
+  public gateShudderTimer = 0;
+  public cameraShakeIntensity = 0;
+  public waypointActivated = false;
+  public activeHubNpc: HubNpcId | null = null;
+  private pendingHubNpcApproach: HubNpcId | null = null;
+  public readonly acceptedQuests = new Set<StarterQuestId>();
+  public readonly completedQuests = new Set<StarterQuestId>();
+
   private readonly fidgetRng: SeededRandom;
   private readonly combatRng: SeededRandom;
   private nextEnemySeq = 1;
   private nextProjectileSeq = 1;
+  private nextLootSeq = 1;
   private tickCounter = 0;
   private lastFidgetWasScratch = false;
   private hitstopTimer = 0;
   private pendingStationApproach: InteractiveStationKind | null = null;
+  private pendingLootPickupId: string | null = null;
+  private pendingLevelUpEvents: LevelUpVisualEvent[] = [];
   private readonly navMesh = new ArenaNavMesh();
   private readonly navWaypointScratch: Vec2 = { x: 0, z: 0 };
 
@@ -546,7 +880,7 @@ export class PolygonWorld {
     this.itemGenerator = {
       kind: 'generator',
       id: 'station_item_generator',
-      label: '🎲 Генератор Шмоток (Тест) [F]',
+      label: '🎲 Генератор Шмоток [F]',
       x: -1.45,
       z: -2.45,
       rotationY: 0.18,
@@ -600,7 +934,10 @@ export class PolygonWorld {
       windStepRemainingSec: 0,
 
       level: initialSheet.level,
-      xpRatio: 0.34,
+      xp: 0,
+      xpToNextLevel: computeXpForNextLevel(initialSheet.level),
+      xpRatio: 0,
+      ailments: createEmptyAilmentState(),
 
       stamina: this.sprintProfile.maxStamina,
       maxStamina: this.sprintProfile.maxStamina,
@@ -655,12 +992,526 @@ export class PolygonWorld {
   }
 
   public async initNavigation(): Promise<boolean> {
-    const ok = await this.navMesh.buildFromArena(this.arenaRadius, this.colliders);
+    const ok =
+      this.worldMode === 'act1_prologue'
+        ? await this.navMesh.buildFromRect(
+            ACT1_BOUNDS.minX,
+            ACT1_BOUNDS.maxX,
+            ACT1_BOUNDS.minZ,
+            ACT1_BOUNDS.maxZ,
+            this.colliders,
+            0.55
+          )
+        : this.worldMode === 'village_hub'
+          ? await this.navMesh.buildFromRect(
+              VILLAGE_HUB_BOUNDS.minX,
+              VILLAGE_HUB_BOUNDS.maxX,
+              VILLAGE_HUB_BOUNDS.minZ,
+              VILLAGE_HUB_BOUNDS.maxZ,
+              this.colliders,
+              0.42
+            )
+          : await this.navMesh.buildFromArena(this.arenaRadius, this.colliders);
     this.logger.info('Navigation', 'NAVMESH_BUILD', ok ? 'Recast NavMesh built' : 'Recast NavMesh failed', {
       ok,
+      mode: this.worldMode,
       colliders: this.colliders.length,
     });
     return ok;
+  }
+
+  /**
+   * Starts a brand-new Level-1 Act 1 Prologue game:
+   * - Clean 0-item, 0-skill, 0-gold start for the chosen hero (Leva Jr Monk).
+   * - Scorched Glade with Collider Gate locked until Soldier's Sword pickup.
+   * - Winding S-curve Ash Forest + Black Stream River (wooden bridge & rocky ford) + Circular Boss Arena!
+   * - Separate Village Hub unlocked via the Northern Boss Arena Gate after defeating Brute!
+   */
+  public startAct1Prologue(
+    appearanceId: CharacterAppearanceId = 'leva_junior',
+    withIntroCamera = true
+  ): void {
+    this.worldMode = 'act1_prologue';
+    this.closeAllStations();
+    this.activeHubNpc = null;
+    this.pendingHubNpcApproach = null;
+    this.pendingLootPickupId = null;
+    this.pendingStationApproach = null;
+    this.enemies.length = 0;
+    this.dummies.length = 0;
+    this.projectiles.length = 0;
+    this.playerProjectiles.length = 0;
+    this.groundLoot.length = 0;
+    this.activeTelegraphs.length = 0;
+
+    this.inventory.resetForNewGamePrologue(appearanceId);
+    this.lifeFlaskCharges = 0;
+    this.manaFlaskCharges = 0;
+
+    this.act1Layout = buildAct1StaticLayout(this.seed);
+    this.villageHubLayout = buildVillageHubLayout(this.seed);
+    this.vendorShop.regenerateAllStock(this.inventory.getLevel(), this.seed);
+    this.colliders.length = 0;
+    this.props.length = 0;
+    for (const c of this.act1Layout.colliders) {
+      this.colliders.push({ ...c });
+    }
+
+    this.fogOfWar.reset();
+    this.monologues.reset();
+    this.acceptedQuests.clear();
+    this.completedQuests.clear();
+
+    this.prologueSwordPickedUp = false;
+    this.prologueSwordHighlightTimer = 0;
+    this.villageGateOpen = false;
+    this.villageGateOpenAnim = 0;
+    this.gateShudderTimer = 0;
+    this.cameraShakeIntensity = 0;
+    this.waypointActivated = false;
+
+    this.introCameraActive = withIntroCamera;
+    this.introCameraElapsed = 0;
+    this.introSpawnVoiceFired = false;
+    if (!withIntroCamera) {
+      this.monologues.trigger(
+        'TRIGGER_SPAWN',
+        this.monologues.mapAppearanceToCharacterId(appearanceId)
+      );
+      this.introSpawnVoiceFired = true;
+    }
+
+    const p = this.player;
+    p.appearanceId = appearanceId;
+    p.isDead = false;
+    p.deathTimer = 0;
+    p.stunRemainingSec = 0;
+    p.isDodging = false;
+    p.isAttacking = false;
+    p.isSprinting = false;
+    p.position = { x: ACT1_RIFT_POS.x, z: ACT1_RIFT_POS.z };
+    p.prevPosition = { x: ACT1_RIFT_POS.x, z: ACT1_RIFT_POS.z };
+    p.velocity = { x: 0, z: 0 };
+    p.facingAngle = Math.atan2(ACT1_SWORD_POS.x - ACT1_RIFT_POS.x, ACT1_SWORD_POS.z - ACT1_RIFT_POS.z);
+    p.prevFacingAngle = p.facingAngle;
+    p.xp = 0;
+    p.xpRatio = 0;
+    resetAilmentState(p.ailments);
+    this.syncVitalsWithEquipment(true);
+    this.fogOfWar.revealCircle(p.position.x, p.position.z, 18.5);
+
+    // 1. Place the White Placeholder Sword beside the Fallen Soldier at the Glade Exit
+    const swordInst = this.inventory.createInstance('rusty_prologue_sword');
+    const swordDrop = this.spawnGroundDrop(ACT1_SWORD_POS.x, ACT1_SWORD_POS.z, {
+      kind: 'equipment',
+      item: swordInst,
+    });
+    swordDrop.x = ACT1_SWORD_POS.x;
+    swordDrop.z = ACT1_SWORD_POS.z;
+    swordDrop.y = 0;
+    swordDrop.vx = 0;
+    swordDrop.vy = 0;
+    swordDrop.vz = 0;
+    swordDrop.grounded = true;
+    swordDrop.isPrologueSword = true;
+
+    // 2. Place a Small Life Flask beside the roadside peasant corpse past the first zombie
+    const trailFlask = this.inventory.createInstance('starter_life_flask');
+    const flaskDrop = this.spawnGroundDrop(4.5, 43.2, {
+      kind: 'equipment',
+      item: trailFlask,
+    });
+    flaskDrop.x = 4.5;
+    flaskDrop.z = 43.2;
+    flaskDrop.y = 0;
+    flaskDrop.vx = 0;
+    flaskDrop.vy = 0;
+    flaskDrop.vz = 0;
+    flaskDrop.grounded = true;
+
+    // 3. Stage 2: Single Weakened Tutorial Night Zombie right past the glade exit
+    const firstZombie = this.spawnZombieBasic(ACT1_FIRST_ZOMBIE_POS.x, ACT1_FIRST_ZOMBIE_POS.z, {
+      isTutorialWeakened: true,
+      aggroRange: 9.5,
+      leashRange: 20.0,
+    });
+    firstZombie.facingAngle = Math.atan2(
+      ACT1_PROLOGUE_GATE_POS.x - ACT1_FIRST_ZOMBIE_POS.x,
+      ACT1_PROLOGUE_GATE_POS.z - ACT1_FIRST_ZOMBIE_POS.z
+    );
+
+    // 4. Stage 3: Universal Spawn Zones across the winding forest bends, ruins & graveyard (all Level 1!)
+    const spawnInstructions = buildSpawnInstructionsFromZones(ACT1_SPAWN_ZONES, this.combatRng);
+    for (const inst of spawnInstructions) {
+      this.spawnZombieBasic(inst.x, inst.z, {
+        rarity: inst.rarity,
+        aggroRange: inst.aggroRange,
+        leashRange: inst.leashRange,
+        homeX: inst.homeX,
+        homeZ: inst.homeZ,
+      });
+    }
+
+    // 5. Stage 4: Enclosed Circular Forest Boss Arena Mini-Boss «Громила-таран» bashing the Northern Gate!
+    this.spawnZombieBrute(ACT1_BRUTE_SPAWN_POS.x, ACT1_BRUTE_SPAWN_POS.z, true);
+  }
+
+  /**
+   * Transitions the hero into the separate, independent peaceful Village Hub («Лагерь у частокола»).
+   */
+  public enterVillageHub(fromPrologueGate = true): void {
+    this.worldMode = 'village_hub';
+    this.closeAllStations();
+    this.activeHubNpc = null;
+    this.pendingHubNpcApproach = null;
+    this.pendingLootPickupId = null;
+    this.pendingStationApproach = null;
+    this.enemies.length = 0;
+    this.dummies.length = 0;
+    this.projectiles.length = 0;
+    this.playerProjectiles.length = 0;
+    this.groundLoot.length = 0;
+    this.activeTelegraphs.length = 0;
+    this.introCameraActive = false;
+
+    if (!this.villageHubLayout) {
+      this.villageHubLayout = buildVillageHubLayout(this.seed);
+    }
+    this.colliders.length = 0;
+    for (const c of this.villageHubLayout.colliders) {
+      this.colliders.push({ ...c });
+    }
+
+    // Reposition Stash Chest into the Village Hub beside the Bonfire
+    this.chest.x = VILLAGE_HUB_STASH_POS.x;
+    this.chest.z = VILLAGE_HUB_STASH_POS.z;
+    this.chest.rotationY = 0.55;
+    this.chest.isOpen = false;
+    this.chest.openAnim = 0;
+
+    // Ensure PoE 2 vendor stock matches current hero level
+    this.vendorShop.ensureStockForHeroLevel(this.inventory.getLevel(), this.seed);
+
+    const p = this.player;
+    const spawnPos = fromPrologueGate
+      ? { x: VILLAGE_HUB_ARRIVAL_POS.x, z: VILLAGE_HUB_ARRIVAL_POS.z }
+      : { x: VILLAGE_HUB_WAYPOINT_POS.x, z: VILLAGE_HUB_WAYPOINT_POS.z + 2.4 };
+    p.position = { ...spawnPos };
+    p.prevPosition = { ...spawnPos };
+    p.velocity = { x: 0, z: 0 };
+    p.facingAngle = Math.PI;
+    p.prevFacingAngle = Math.PI;
+    p.isDodging = false;
+    p.isAttacking = false;
+    p.isSprinting = false;
+    p.stunRemainingSec = 0;
+    resetAilmentState(p.ailments);
+
+    this.activateVillageWaypoint();
+    this.logger.info('World', 'ENTER_VILLAGE_HUB', 'Hero transitioned to independent Village Hub', {
+      fromPrologueGate,
+      level: this.inventory.getLevel(),
+    });
+  }
+
+  /**
+   * Transitions the hero back out of the Village Hub into the Act 1 Winding Ash Forest!
+   * Preserves unlocked gates and does NOT respawn the defeated Boss.
+   */
+  public returnToAct1FromHub(): void {
+    this.worldMode = 'act1_prologue';
+    this.closeAllStations();
+    this.activeHubNpc = null;
+    this.pendingHubNpcApproach = null;
+    this.pendingLootPickupId = null;
+    this.pendingStationApproach = null;
+    this.enemies.length = 0;
+    this.dummies.length = 0;
+    this.projectiles.length = 0;
+    this.playerProjectiles.length = 0;
+    this.groundLoot.length = 0;
+    this.activeTelegraphs.length = 0;
+    this.introCameraActive = false;
+
+    if (!this.act1Layout) {
+      this.act1Layout = buildAct1StaticLayout(this.seed);
+    }
+    this.colliders.length = 0;
+    for (const c of this.act1Layout.colliders) {
+      if (this.prologueSwordPickedUp && c.id === PROLOGUE_SWORD_GATE_ID) continue;
+      if (this.villageGateOpen && c.id === VILLAGE_MAIN_GATE_ID) continue;
+      this.colliders.push({ ...c });
+    }
+
+    // Repopulate forest roaming packs for exploration & farming (Brute stays dead if gate already opened!)
+    const spawnInstructions = buildSpawnInstructionsFromZones(ACT1_SPAWN_ZONES, this.combatRng);
+    for (const inst of spawnInstructions) {
+      this.spawnZombieBasic(inst.x, inst.z, {
+        rarity: inst.rarity,
+        aggroRange: inst.aggroRange,
+        leashRange: inst.leashRange,
+        homeX: inst.homeX,
+        homeZ: inst.homeZ,
+      });
+    }
+    if (!this.villageGateOpen) {
+      this.spawnZombieBrute(ACT1_BRUTE_SPAWN_POS.x, ACT1_BRUTE_SPAWN_POS.z, true);
+    }
+
+    const p = this.player;
+    const arrive = this.villageGateOpen
+      ? { x: ACT1_BOSS_ARENA_CENTER.x, z: -71.5 }
+      : { x: ACT1_RIFT_POS.x, z: ACT1_RIFT_POS.z };
+    p.position = { ...arrive };
+    p.prevPosition = { ...arrive };
+    p.velocity = { x: 0, z: 0 };
+    p.facingAngle = 0; // Facing south into the forest
+    p.prevFacingAngle = 0;
+    p.isDodging = false;
+    p.isAttacking = false;
+    p.isSprinting = false;
+    this.fogOfWar.revealCircle(p.position.x, p.position.z, 19.5);
+    this.logger.info('World', 'RETURN_ACT1_FOREST', 'Hero returned to Ash Forest from Village Hub');
+  }
+
+  public isInputLockedByIntro(): boolean {
+    return this.worldMode === 'act1_prologue' && this.introCameraActive;
+  }
+
+  public unlockPrologueSwordGate(): void {
+    this.prologueSwordPickedUp = true;
+    const idx = this.colliders.findIndex((c) => c.id === PROLOGUE_SWORD_GATE_ID);
+    if (idx >= 0) this.colliders.splice(idx, 1);
+    this.monologues.trigger(
+      'TRIGGER_SWORD_PICKUP',
+      this.monologues.mapAppearanceToCharacterId(this.player.appearanceId)
+    );
+  }
+
+  public unlockVillageMainGate(): void {
+    this.villageGateOpen = true;
+    const idx = this.colliders.findIndex((c) => c.id === VILLAGE_MAIN_GATE_ID);
+    if (idx >= 0) this.colliders.splice(idx, 1);
+  }
+
+  public activateVillageWaypoint(): boolean {
+    const wasActive = this.waypointActivated;
+    this.waypointActivated = true;
+    this.syncVitalsWithEquipment(true);
+    this.refillAllFlasksToMax();
+    if (!wasActive) {
+      this.monologues.trigger(
+        'TRIGGER_VILLAGE_ENTER',
+        this.monologues.mapAppearanceToCharacterId(this.player.appearanceId)
+      );
+    }
+    return !wasActive;
+  }
+
+  public requestInteractHubNpc(npcId: HubNpcId): 'opened' | 'closed' | 'approaching' {
+    if (this.worldMode !== 'village_hub') return 'closed';
+    if (this.activeHubNpc === npcId) {
+      this.activeHubNpc = null;
+      this.pendingHubNpcApproach = null;
+      return 'closed';
+    }
+    this.vendorShop.ensureStockForHeroLevel(this.inventory.getLevel(), this.seed);
+    const npc = HUB_NPC_DEFINITIONS[npcId];
+    const dist = Math.hypot(npc.x - this.player.position.x, npc.z - this.player.position.z);
+    if (dist <= 3.6) {
+      this.activeHubNpc = npcId;
+      this.pendingHubNpcApproach = null;
+      return 'opened';
+    }
+    this.pendingHubNpcApproach = npcId;
+    return 'approaching';
+  }
+
+  public closeHubNpcModal(): boolean {
+    if (this.activeHubNpc || this.pendingHubNpcApproach) {
+      this.activeHubNpc = null;
+      this.pendingHubNpcApproach = null;
+      return true;
+    }
+    return false;
+  }
+
+  public interactAct1Nearest(): {
+    action: 'loot' | 'waypoint' | 'npc' | 'stash' | 'enter_hub' | 'enter_act1' | 'none';
+    npcId?: HubNpcId;
+  } {
+    if (this.activeHubNpc) {
+      this.activeHubNpc = null;
+      this.pendingHubNpcApproach = null;
+      return { action: 'npc' };
+    }
+    if (this.chest.isOpen) {
+      this.chest.isOpen = false;
+      return { action: 'stash' };
+    }
+
+    const px = this.player.position.x;
+    const pz = this.player.position.z;
+
+    if (this.worldMode === 'act1_prologue') {
+      // 1. Nearby ground loot (e.g. Prologue Sword)
+      let bestLoot: GroundLootDrop | null = null;
+      let bestLootDist = 3.2;
+      for (const d of this.groundLoot) {
+        const dist = Math.hypot(d.x - px, d.z - pz);
+        if (dist < bestLootDist) {
+          bestLootDist = dist;
+          bestLoot = d;
+        }
+      }
+      if (bestLoot) {
+        this.requestPickupGroundLoot(bestLoot.id);
+        return { action: 'loot' };
+      }
+
+      // 2. Northern Boss-Arena Gate Portal into the separate Village Hub!
+      if (
+        this.villageGateOpen &&
+        Math.hypot(ACT1_HUB_PORTAL_POS.x - px, ACT1_HUB_PORTAL_POS.z - pz) <= 4.4
+      ) {
+        this.enterVillageHub(true);
+        return { action: 'enter_hub' };
+      }
+      return { action: 'none' };
+    }
+
+    if (this.worldMode === 'village_hub') {
+      // 1. South Gate back to Ash Forest
+      if (Math.hypot(VILLAGE_HUB_EXIT_POS.x - px, VILLAGE_HUB_EXIT_POS.z - pz) <= 4.0) {
+        this.returnToAct1FromHub();
+        return { action: 'enter_act1' };
+      }
+
+      // 2. Player Stash Chest
+      if (Math.hypot(VILLAGE_HUB_STASH_POS.x - px, VILLAGE_HUB_STASH_POS.z - pz) <= 3.1) {
+        this.openStationImmediate('chest');
+        return { action: 'stash' };
+      }
+
+      // 3. Village Waypoint Obelisk
+      if (Math.hypot(VILLAGE_HUB_WAYPOINT_POS.x - px, VILLAGE_HUB_WAYPOINT_POS.z - pz) <= 3.6) {
+        this.activateVillageWaypoint();
+        return { action: 'waypoint' };
+      }
+
+      // 4. Nearest Hub NPC
+      let bestNpc: HubNpcId | null = null;
+      let bestNpcDist = 6.5;
+      for (const npc of ALL_HUB_NPCS) {
+        const d = Math.hypot(npc.x - px, npc.z - pz);
+        if (d < bestNpcDist) {
+          bestNpcDist = d;
+          bestNpc = npc.id;
+        }
+      }
+      if (bestNpc) {
+        this.requestInteractHubNpc(bestNpc);
+        return { action: 'npc', npcId: bestNpc };
+      }
+    }
+
+    return { action: 'none' };
+  }
+
+  public acceptStarterQuest(questId: StarterQuestId): boolean {
+    if (!STARTER_QUESTS[questId] || this.acceptedQuests.has(questId)) return false;
+    this.acceptedQuests.add(questId);
+    this.inventory.bumpVersion();
+    return true;
+  }
+
+  /**
+   * PoE 2 Spatial-Grid Purchase from Blacksmith (3 tabs) or Herbalist (2 tabs).
+   */
+  public buyVendorGridItem(
+    npcId: 'blacksmith' | 'herbalist',
+    tabIndex: number,
+    instanceId: string
+  ): { ok: boolean; message: string; item?: ItemInstance } {
+    const grid = this.vendorShop.getTabGrid(npcId, tabIndex);
+    const pl = grid.getPlacement(instanceId);
+    if (!pl) return { ok: false, message: 'Товар уже куплен или недоступен' };
+
+    const price = this.vendorShop.getItemPrice(instanceId);
+    if (this.inventory.getGold() < price) {
+      return { ok: false, message: `Недостаточно золота: нужно ${price}` };
+    }
+
+    // Check if gem or regular equipment fits in player's bag (or auto-equips empty flask slot)
+    const item = pl.item;
+    if (
+      (item.def.slot === 'flaskLife' || item.def.slot === 'flaskMana') &&
+      !this.inventory.getEquipped(item.def.slot)
+    ) {
+      this.vendorShop.removePurchasedItem(npcId, tabIndex, instanceId);
+      this.inventory.spendGold(price);
+      this.inventory.equipItemInstance(item, item.def.slot);
+      this.refillAllFlasksToMax();
+      this.inventory.bumpVersion();
+      return { ok: true, message: `Куплено и экипировано: ${item.def.name}`, item };
+    }
+
+    if (!this.inventory.bag.findFirstFreeSlot(item.def.gridWidth, item.def.gridHeight)) {
+      return { ok: false, message: 'В рюкзаке нет свободного места' };
+    }
+
+    const removed = this.vendorShop.removePurchasedItem(npcId, tabIndex, instanceId);
+    if (!removed) return { ok: false, message: 'Товар недоступен' };
+
+    this.inventory.spendGold(removed.priceGold);
+    this.inventory.bag.putFirstFree(removed.item);
+    this.inventory.bumpVersion();
+    return { ok: true, message: `Куплено: ${removed.item.def.name}`, item: removed.item };
+  }
+
+  /**
+   * Gambler Voron Pure Casino Roll: pays gold for a chosen equipment slot,
+   * rolls random Magic / Rare / Jackpot item directly into player backpack!
+   */
+  public buyGamblerCasinoSlot(slotId: string): {
+    ok: boolean;
+    message: string;
+    item?: ItemInstance;
+    jackpot?: boolean;
+  } {
+    const rolled = this.vendorShop.rollGamblerCasinoItem(
+      slotId,
+      this.inventory.getLevel(),
+      this.combatRng
+    );
+    if (!rolled.ok || !rolled.item || rolled.costGold === undefined) {
+      return { ok: false, message: rolled.error ?? 'Неизвестный тип предмета' };
+    }
+    if (this.inventory.getGold() < rolled.costGold) {
+      return { ok: false, message: `Недостаточно золота: нужно ${rolled.costGold}` };
+    }
+    if (!this.inventory.bag.putFirstFree(rolled.item)) {
+      return { ok: false, message: 'В рюкзаке нет свободного места' };
+    }
+
+    this.inventory.spendGold(rolled.costGold);
+    if (this.acceptedQuests.has('quest_beyond_edge') && !this.completedQuests.has('quest_beyond_edge')) {
+      this.completedQuests.add('quest_beyond_edge');
+      this.inventory.addGold(STARTER_QUESTS.quest_beyond_edge.rewardGold);
+    }
+    this.inventory.bumpVersion();
+
+    const rarityLabel = rolled.jackpot
+      ? 'ДЖЕКПОТ! Редкий (+2 iLvl)'
+      : rolled.item.def.rarity === 'rare'
+        ? 'Редкий'
+        : 'Магический';
+    return {
+      ok: true,
+      message: `${rarityLabel}: ${rolled.item.def.name}`,
+      item: rolled.item,
+      jackpot: rolled.jackpot,
+    };
   }
 
   public isNavMeshReady(): boolean {
@@ -942,7 +1793,7 @@ export class PolygonWorld {
     });
   }
 
-  public syncVitalsWithEquipment(): void {
+  public syncVitalsWithEquipment(restoreFull = false): void {
     const sheet = this.computeLiveSheet();
     const hpPct = this.player.maxHp > 0 ? this.player.hp / this.player.maxHp : 1;
     const mpPct = this.player.maxMana > 0 ? this.player.mana / this.player.maxMana : 1;
@@ -952,9 +1803,17 @@ export class PolygonWorld {
     this.player.maxEnergyShield = sheet.maxEnergyShield;
     this.player.maxQiCharges = sheet.skillMods.maxQiCharges;
     this.player.qiCharges = clamp(this.player.qiCharges, 0, this.player.maxQiCharges);
-    this.player.hp = clamp(this.player.hp > 0 ? sheet.maxHp * hpPct : sheet.maxHp, 1, sheet.maxHp);
-    this.player.mana = clamp(sheet.maxMana * mpPct, 0, sheet.maxMana);
-    this.player.energyShield = clamp(sheet.maxEnergyShield, 0, sheet.maxEnergyShield);
+    if (restoreFull) {
+      this.player.hp = sheet.maxHp;
+      this.player.mana = sheet.maxMana;
+      this.player.energyShield = sheet.maxEnergyShield;
+      this.player.stamina = this.player.maxStamina;
+      this.player.dodgeCharges = this.dodgeProfile.maxCharges;
+    } else {
+      this.player.hp = clamp(this.player.hp > 0 ? sheet.maxHp * hpPct : sheet.maxHp, 1, sheet.maxHp);
+      this.player.mana = clamp(sheet.maxMana * mpPct, 0, sheet.maxMana);
+      this.player.energyShield = clamp(sheet.maxEnergyShield, 0, sheet.maxEnergyShield);
+    }
   }
 
   public getStationPosition(kind: InteractiveStationKind): Vec2 {
@@ -1185,7 +2044,72 @@ export class PolygonWorld {
     return { x: spawnX, z: spawnZ };
   }
 
-  public spawnGoblin(level = this.inventory.getLevel()): EnemySimState {
+  private rollEnemyMods(rarity: EnemyRarity): EnemyModId[] {
+    if (rarity === 'normal') return [];
+    const count = rarity === 'magic' ? 1 : rarity === 'rare' ? 2 : 3;
+    const pool = [...ALL_ENEMY_MOD_IDS];
+    const picked: EnemyModId[] = [];
+    for (let i = 0; i < count && pool.length > 0; i++) {
+      const idx = Math.floor(this.combatRng.range(0, pool.length));
+      picked.push(pool.splice(idx, 1)[0]!);
+    }
+    return picked;
+  }
+
+  private applyRarityAndModsToEnemy(enemy: EnemySimState): void {
+    const { rarity, mods } = enemy;
+    if (rarity === 'magic') {
+      enemy.maxHp = Math.round(enemy.maxHp * 1.8);
+      enemy.hp = enemy.maxHp;
+      enemy.damage = Math.round(enemy.damage * 1.22);
+      enemy.scale = 1.16;
+      enemy.radius = Number((enemy.radius * 1.12).toFixed(2));
+      const firstMod = mods[0];
+      const prefix = firstMod ? ENEMY_MOD_META[firstMod].prefixRu : 'Элитный';
+      enemy.name = `${prefix} ${enemy.name}`;
+      enemy.subtitle = `Магический • ${mods.map((m) => ENEMY_MOD_META[m].labelRu).join(', ')}`;
+    } else if (rarity === 'rare') {
+      enemy.maxHp = Math.round(enemy.maxHp * 3.1);
+      enemy.hp = enemy.maxHp;
+      enemy.damage = Math.round(enemy.damage * 1.45);
+      enemy.scale = 1.32;
+      enemy.radius = Number((enemy.radius * 1.22).toFixed(2));
+      const n1 = RARE_NAME_FIRST[Math.floor(this.combatRng.range(0, RARE_NAME_FIRST.length))]!;
+      const n2 = RARE_NAME_SECOND[Math.floor(this.combatRng.range(0, RARE_NAME_SECOND.length))]!;
+      enemy.name = `${n1} ${n2}`;
+      enemy.subtitle = `Редкий • ${mods.map((m) => ENEMY_MOD_META[m].labelRu).join(' • ')}`;
+    } else if (rarity === 'boss') {
+      enemy.maxHp = Math.round(enemy.maxHp * 7.5);
+      enemy.hp = enemy.maxHp;
+      enemy.damage = Math.round(enemy.damage * 1.85);
+      enemy.scale = 1.55;
+      enemy.radius = Number((enemy.radius * 1.38).toFixed(2));
+      enemy.subtitle = `Босс • ${mods.map((m) => ENEMY_MOD_META[m].labelRu).join(' • ')}`;
+    }
+
+    for (const mod of mods) {
+      if (mod === 'hasted') {
+        enemy.moveSpeed *= 1.26;
+        enemy.windupDuration *= 0.82;
+        enemy.attackDuration *= 0.84;
+      } else if (mod === 'armored') {
+        enemy.armor = Math.round(enemy.armor * 2.1 + 45);
+        enemy.maxHp = Math.round(enemy.maxHp * 1.2);
+        enemy.hp = enemy.maxHp;
+      } else if (mod === 'fiery') {
+        enemy.resistances.fire = 40;
+      } else if (mod === 'frostbound') {
+        enemy.resistances.cold = 40;
+      } else if (mod === 'stormcharged') {
+        enemy.resistances.lightning = 40;
+      }
+    }
+  }
+
+  public spawnGoblin(
+    level = this.inventory.getLevel(),
+    rarity: EnemyRarity = 'normal'
+  ): EnemySimState {
     const seq = this.nextEnemySeq++;
     const lvl = clamp(Math.floor(level), 1, 100);
     const { x: spawnX, z: spawnZ } = this.findSafeMobSpawnPoint(4.2, 6.2);
@@ -1199,6 +2123,9 @@ export class PolygonWorld {
     const goblin: EnemySimState = {
       id: `goblin_${seq}`,
       kind: 'goblin',
+      rarity,
+      mods: this.rollEnemyMods(rarity),
+      scale: 1.0,
       name: 'Пещерный Гоблин',
       subtitle: 'Обычный • Ближний бой',
       level: lvl,
@@ -1213,6 +2140,8 @@ export class PolygonWorld {
       hp: maxHp,
       maxHp,
       armor: Math.round(12 + lvl * 4),
+      resistances: { fire: 0, cold: 0, lightning: 0, chaos: 0, holy: 0 },
+      ailments: createEmptyAilmentState(),
       damage: Math.round(7 + lvl * 2),
       attackRange: 1.48,
       aggroRange: 9.5,
@@ -1237,6 +2166,7 @@ export class PolygonWorld {
       navTargetZ: this.player.position.z,
       hasNavWaypoint: false,
     };
+    this.applyRarityAndModsToEnemy(goblin);
     this.enemies.push(goblin);
     return goblin;
   }
@@ -1244,12 +2174,16 @@ export class PolygonWorld {
   public spawnGoblinPack(count = 3, level = this.inventory.getLevel()): EnemySimState[] {
     const list: EnemySimState[] = [];
     for (let i = 0; i < count; i++) {
-      list.push(this.spawnGoblin(level));
+      const rarity: EnemyRarity = i === 0 && count >= 3 && this.combatRng.chance(0.25) ? 'magic' : 'normal';
+      list.push(this.spawnGoblin(level, rarity));
     }
     return list;
   }
 
-  public spawnSkeletonArcher(level = this.inventory.getLevel()): EnemySimState {
+  public spawnSkeletonArcher(
+    level = this.inventory.getLevel(),
+    rarity: EnemyRarity = 'normal'
+  ): EnemySimState {
     const seq = this.nextEnemySeq++;
     const lvl = clamp(Math.floor(level), 1, 100);
     const { x: spawnX, z: spawnZ } = this.findSafeMobSpawnPoint(5.2, 7.6);
@@ -1263,6 +2197,9 @@ export class PolygonWorld {
     const archer: EnemySimState = {
       id: `skeleton_archer_${seq}`,
       kind: 'skeleton_archer',
+      rarity,
+      mods: this.rollEnemyMods(rarity),
+      scale: 1.0,
       name: 'Скелет-Лучник',
       subtitle: 'Обычный • Дальний бой',
       level: lvl,
@@ -1277,6 +2214,8 @@ export class PolygonWorld {
       hp: maxHp,
       maxHp,
       armor: Math.round(8 + lvl * 3),
+      resistances: { fire: 0, cold: 0, lightning: 0, chaos: 15, holy: 0 },
+      ailments: createEmptyAilmentState(),
       damage: Math.round(8 + lvl * 2),
       attackRange: 7.8,
       aggroRange: 11.5,
@@ -1301,6 +2240,7 @@ export class PolygonWorld {
       navTargetZ: this.player.position.z,
       hasNavWaypoint: false,
     };
+    this.applyRarityAndModsToEnemy(archer);
     this.enemies.push(archer);
     return archer;
   }
@@ -1308,18 +2248,849 @@ export class PolygonWorld {
   public spawnSkeletonArcherPack(count = 3, level = this.inventory.getLevel()): EnemySimState[] {
     const list: EnemySimState[] = [];
     for (let i = 0; i < count; i++) {
-      list.push(this.spawnSkeletonArcher(level));
+      const rarity: EnemyRarity = i === 0 && count >= 3 && this.combatRng.chance(0.25) ? 'magic' : 'normal';
+      list.push(this.spawnSkeletonArcher(level, rarity));
     }
     return list;
   }
 
+  public spawnEliteEnemy(
+    kind: EnemyKind,
+    level = this.inventory.getLevel(),
+    rarity: 'magic' | 'rare' = 'rare'
+  ): EnemySimState {
+    return kind === 'skeleton_archer'
+      ? this.spawnSkeletonArcher(level, rarity)
+      : this.spawnGoblin(level, rarity);
+  }
+
   public spawnMixedSquad(level = this.inventory.getLevel()): EnemySimState[] {
     return [
-      this.spawnGoblin(level),
-      this.spawnGoblin(level),
-      this.spawnSkeletonArcher(level),
-      this.spawnSkeletonArcher(level),
+      this.spawnGoblin(level, 'magic'),
+      this.spawnGoblin(level, 'normal'),
+      this.spawnSkeletonArcher(level, 'normal'),
+      this.spawnSkeletonArcher(level, 'normal'),
     ];
+  }
+
+  public spawnZombieBasic(
+    x: number,
+    z: number,
+    opts?: {
+      rarity?: EnemyRarity;
+      isTutorialWeakened?: boolean;
+      aggroRange?: number;
+      leashRange?: number;
+      homeX?: number;
+      homeZ?: number;
+    }
+  ): EnemySimState {
+    const seq = this.nextEnemySeq++;
+    const rarity = opts?.rarity ?? 'normal';
+    const isTut = Boolean(opts?.isTutorialWeakened);
+    const maxHp = isTut ? 26 : 46;
+    const baseDmg = isTut ? 4 : 6;
+
+    const zombie: EnemySimState = {
+      id: `zombie_${seq}`,
+      kind: 'zombie_basic',
+      rarity,
+      mods: this.rollEnemyMods(rarity),
+      scale: 1.0,
+      name: 'Бродячий мертвец',
+      subtitle: 'Нежить Разлома • Ур. 1',
+      level: 1,
+      x,
+      z,
+      prevX: x,
+      prevZ: z,
+      vx: 0,
+      vz: 0,
+      facingAngle: this.combatRng.range(-Math.PI, Math.PI),
+      radius: 0.45,
+      hp: maxHp,
+      maxHp,
+      armor: 10,
+      resistances: { fire: 0, cold: 10, lightning: 0, chaos: 20, holy: -10 },
+      ailments: createEmptyAilmentState(),
+      damage: baseDmg,
+      attackRange: 1.58,
+      aggroRange: opts?.aggroRange ?? 10.0,
+      moveSpeed: isTut ? 2.25 : 2.55,
+      aiState: 'idle',
+      stateTimer: 0,
+      // Spec 5.1: Wind-up 0.6s -> Hit 0.1s -> Recovery 0.7s
+      windupDuration: 0.6,
+      attackDuration: 0.1,
+      recoveryDuration: 0.7,
+      attackImpactApplied: false,
+      attackCooldown: 0.4,
+      gaitPhase: this.combatRng.range(0, Math.PI * 2),
+      hitFlash: 0,
+      deathTimer: 0,
+      deathImpactAngle: 0,
+      deathImpulse: 3.6,
+      attackVariant: 0,
+      hasTargetFocus: false,
+      lookTargetX: x,
+      lookTargetZ: z + 2,
+      navRepathTimer: 0,
+      navTargetX: x,
+      navTargetZ: z,
+      hasNavWaypoint: false,
+      homeX: opts?.homeX ?? x,
+      homeZ: opts?.homeZ ?? z,
+      leashRange: opts?.leashRange ?? 25.0,
+      returningHome: false,
+    };
+    if (rarity !== 'normal') {
+      this.applyRarityAndModsToEnemy(zombie);
+    }
+    this.enemies.push(zombie);
+    return zombie;
+  }
+
+  public spawnZombieBrute(x: number, z: number, preAggroGateBash = true): EnemySimState {
+    const seq = this.nextEnemySeq++;
+    const maxHp = 340;
+    const brute: EnemySimState = {
+      id: `zombie_brute_${seq}`,
+      kind: 'zombie_brute',
+      rarity: 'boss',
+      mods: [],
+      scale: 1.0,
+      name: 'Громила-таран',
+      subtitle: 'Мини-босс у ворот • Ур. 1',
+      level: 1,
+      x,
+      z,
+      prevX: x,
+      prevZ: z,
+      vx: 0,
+      vz: 0,
+      // Facing -Z (Math.PI) = standing with back to player, slamming the closed Village Gate!
+      facingAngle: Math.PI,
+      radius: 0.92,
+      hp: maxHp,
+      maxHp,
+      armor: 22,
+      resistances: { fire: 0, cold: 10, lightning: 0, chaos: 25, holy: -10 },
+      ailments: createEmptyAilmentState(),
+      damage: 11,
+      attackRange: 2.85,
+      aggroRange: 15.0,
+      moveSpeed: 2.45,
+      aiState: 'idle',
+      stateTimer: 0,
+      windupDuration: 0.65,
+      attackDuration: 0.15,
+      recoveryDuration: 0.6,
+      attackImpactApplied: false,
+      attackCooldown: 0.45,
+      gaitPhase: 0,
+      hitFlash: 0,
+      deathTimer: 0,
+      deathImpactAngle: 0,
+      deathImpulse: 4.5,
+      attackVariant: 0,
+      hasTargetFocus: false,
+      lookTargetX: x,
+      lookTargetZ: z - 3,
+      navRepathTimer: 0,
+      navTargetX: x,
+      navTargetZ: z,
+      hasNavWaypoint: false,
+      homeX: x,
+      homeZ: z,
+      leashRange: 28.0,
+      returningHome: false,
+      brutePreAggroGateBash: preAggroGateBash,
+      bruteGateBashPhase: 0,
+      bruteAttackKind: 'club_swing',
+      bruteComboCounter: 0,
+    };
+    this.enemies.push(brute);
+    return brute;
+  }
+
+  // =========================================================================
+  // LIVE XP -> LEVEL-UP PROGRESSION
+  // =========================================================================
+
+  public awardXp(amount: number, feedback?: WorldStepFeedback): number {
+    const p = this.player;
+    if (amount <= 0 || p.level >= 100) return 0;
+
+    p.xp += Math.round(amount);
+    let levelsGained = 0;
+
+    while (p.level < 100 && p.xp >= p.xpToNextLevel) {
+      p.xp -= p.xpToNextLevel;
+      this.inventory.addLevels(1);
+      p.level = this.inventory.getLevel();
+      p.xpToNextLevel = computeXpForNextLevel(p.level);
+      this.syncVitalsWithEquipment();
+      p.hp = p.maxHp;
+      p.mana = p.maxMana;
+      p.energyShield = p.maxEnergyShield;
+      levelsGained++;
+
+      const evt: LevelUpVisualEvent = {
+        newLevel: p.level,
+        x: p.position.x,
+        z: p.position.z,
+      };
+      if (feedback) {
+        feedback.levelUps.push(evt);
+      } else {
+        this.pendingLevelUpEvents.push(evt);
+      }
+      this.logger.info('Progression', 'PLAYER_LEVEL_UP', `Hero reached Level ${p.level}`, {
+        level: p.level,
+      });
+    }
+
+    if (levelsGained > 0) {
+      this.vendorShop.ensureStockForHeroLevel(p.level, this.seed);
+    }
+
+    p.xpRatio = p.level >= 100 ? 1 : clamp(p.xp / Math.max(1, p.xpToNextLevel), 0, 1);
+    return levelsGained;
+  }
+
+  public grantSandboxLevelUp(): void {
+    const needed = Math.max(1, this.player.xpToNextLevel - this.player.xp);
+    this.awardXp(needed);
+  }
+
+  public setPlayerXpDirect(xp: number): void {
+    const p = this.player;
+    p.level = this.inventory.getLevel();
+    p.xpToNextLevel = computeXpForNextLevel(p.level);
+    p.xp = clamp(Math.floor(xp), 0, Math.max(0, p.xpToNextLevel - 1));
+    p.xpRatio = p.level >= 100 ? 1 : clamp(p.xp / Math.max(1, p.xpToNextLevel), 0, 1);
+  }
+
+  public getFlaskChargesRaw(): { life: number; mana: number } {
+    return { life: this.lifeFlaskCharges, mana: this.manaFlaskCharges };
+  }
+
+  public setFlaskChargesDirect(life: number, mana: number): void {
+    const lifeMax = this.inventory.getEquipped('flaskLife')?.def.flask?.maxCharges ?? 4;
+    const manaMax = this.inventory.getEquipped('flaskMana')?.def.flask?.maxCharges ?? 4;
+    this.lifeFlaskCharges = clamp(Math.floor(life), 0, lifeMax);
+    this.manaFlaskCharges = clamp(Math.floor(mana), 0, manaMax);
+    this.lifeFlaskActiveTimer = 0;
+    this.manaFlaskActiveTimer = 0;
+  }
+
+  // =========================================================================
+  // GROUND LOOT SYSTEM (Distinct 3D Models + Parabolic Bounce + Click Pickup)
+  // =========================================================================
+
+  private static readonly LOOT_PRESET_POOL: readonly string[] = [
+    'main_sword',
+    'main_mace',
+    'main_greathammer',
+    'main_dagger',
+    'main_staff',
+    'main_bow',
+    'main_wand',
+    'main_mage_staff',
+    'off_shield',
+    'off_focus',
+    'off_quiver',
+    'helm',
+    'chest',
+    'gloves',
+    'boots',
+    'belt',
+    'amulet',
+    'ring1',
+    'cosmeticCloak',
+    'flaskLife',
+    'flaskMana',
+  ];
+
+  private static readonly LOOT_ARMOR_ARCHETYPES: readonly ArmorBaseArchetypeId[] = [
+    'str_armor',
+    'dex_evasion',
+    'int_es',
+    'str_dex_hybrid',
+    'dex_int_monk',
+    'str_int_hybrid',
+  ];
+
+  private spawnGroundDrop(
+    originX: number,
+    originZ: number,
+    payload:
+      | { kind: 'equipment'; item: ItemInstance }
+      | { kind: 'gold_coins'; amount: number }
+      | { kind: 'uncut_skill_gem' }
+      | { kind: 'skill_level_gem'; gemLevel: number }
+      | { kind: 'uncut_support_gem' }
+      | { kind: 'jeweller_orb_lesser' }
+      | { kind: 'jeweller_orb_greater' }
+      | { kind: 'jeweller_orb_perfect' },
+    feedback?: WorldStepFeedback
+  ): GroundLootDrop {
+    const angle = this.combatRng.range(0, Math.PI * 2);
+    const hSpeed = this.combatRng.range(1.4, 3.1);
+    const id = `loot_${this.nextLootSeq++}`;
+
+    let label = '';
+    let rarity: ItemRarity = 'normal';
+    let accentHex = '#e2e8f0';
+    let visualModelKey: GroundLootVisualKey = 'sword';
+    let tier: 1 | 2 | 3 | 4 | 5 = 5;
+
+    if (payload.kind === 'equipment') {
+      const def = payload.item.def;
+      label = def.name;
+      rarity = def.rarity;
+      accentHex =
+        rarity === 'rare'
+          ? '#fbbf24'
+          : rarity === 'magic'
+            ? '#60a5fa'
+            : rarity === 'unique'
+              ? '#fb923c'
+              : '#e2e8f0';
+      visualModelKey = resolveGroundLootVisualKey(def);
+      tier = def.weaponTier ?? def.offHandTier ?? def.armorTier ?? def.flask?.tier ?? 5;
+    } else if (payload.kind === 'gold_coins') {
+      label = `${payload.amount} золота`;
+      rarity = 'rare';
+      accentHex = '#fbbf24';
+      visualModelKey = 'gold_coins';
+      tier = payload.amount >= 30 ? 2 : 5;
+    } else if (payload.kind === 'uncut_skill_gem') {
+      label = 'Неогранённый камень умения';
+      rarity = 'unique';
+      accentHex = '#2dd4bf';
+      visualModelKey = 'uncut_skill_gem';
+      tier = 2;
+    } else if (payload.kind === 'uncut_support_gem') {
+      label = 'Неогранённый камень поддержки';
+      rarity = 'magic';
+      accentHex = '#38bdf8';
+      visualModelKey = 'uncut_support_gem';
+      tier = 2;
+    } else if (payload.kind === 'jeweller_orb_lesser') {
+      label = 'Малая сфера ювелира';
+      rarity = 'magic';
+      accentHex = '#63b3ed';
+      visualModelKey = 'jeweller_orb_lesser';
+      tier = 3;
+    } else if (payload.kind === 'jeweller_orb_greater') {
+      label = 'Большая сфера ювелира';
+      rarity = 'rare';
+      accentHex = '#c084fc';
+      visualModelKey = 'jeweller_orb_greater';
+      tier = 2;
+    } else if (payload.kind === 'jeweller_orb_perfect') {
+      label = 'Совершенная сфера ювелира';
+      rarity = 'unique';
+      accentHex = '#f6ad55';
+      visualModelKey = 'jeweller_orb_perfect';
+      tier = 1;
+    } else {
+      label = `Камень уровня умения • Ур. ${payload.gemLevel}`;
+      rarity = 'rare';
+      accentHex = '#c084fc';
+      visualModelKey = 'skill_level_gem';
+      tier = 2;
+    }
+
+    const drop: GroundLootDrop = {
+      id,
+      kind: payload.kind,
+      label,
+      rarity,
+      accentHex,
+      item: payload.kind === 'equipment' ? payload.item : undefined,
+      gemLevel: payload.kind === 'skill_level_gem' ? payload.gemLevel : undefined,
+      goldAmount: payload.kind === 'gold_coins' ? payload.amount : undefined,
+      visualModelKey,
+      tier,
+      x: originX,
+      y: 0.42,
+      z: originZ,
+      vx: Math.cos(angle) * hSpeed,
+      vy: this.combatRng.range(4.2, 5.8),
+      vz: Math.sin(angle) * hSpeed,
+      rotY: this.combatRng.range(0, Math.PI * 2),
+      spinY: this.combatRng.range(-5.5, 5.5),
+      grounded: false,
+      bounceCount: 0,
+      ageSec: 0,
+    };
+
+    this.groundLoot.push(drop);
+    // Keep arena tidy if > 60 drops without ever evicting the Prologue Soldier Sword!
+    if (this.groundLoot.length > 60) {
+      const evictIdx = this.groundLoot.findIndex((d) => !d.isPrologueSword);
+      if (evictIdx >= 0) this.groundLoot.splice(evictIdx, 1);
+    }
+    if (feedback) {
+      feedback.lootSpawned.push(drop);
+    }
+    return drop;
+  }
+
+  private createDroppedEquipment(itemLevel: number, rarity: ItemRarity, preset?: string): ItemInstance {
+    const chosenPreset =
+      preset ??
+      PolygonWorld.LOOT_PRESET_POOL[
+        Math.floor(this.combatRng.range(0, PolygonWorld.LOOT_PRESET_POOL.length))
+      ]!;
+    const arch =
+      PolygonWorld.LOOT_ARMOR_ARCHETYPES[
+        Math.floor(this.combatRng.range(0, PolygonWorld.LOOT_ARMOR_ARCHETYPES.length))
+      ]!;
+    const seq = this.nextLootSeq++;
+    const defId = `drop_${chosenPreset}_${seq}`;
+    const { def, craftMeta } = generateProceduralItem(
+      defId,
+      chosenPreset,
+      clamp(itemLevel, 1, 80),
+      rarity,
+      this.combatRng,
+      arch
+    );
+    return {
+      instanceId: `item_drop_${seq}`,
+      defId,
+      def,
+      craftMeta,
+    };
+  }
+
+  public spawnLootForEnemy(enemy: EnemySimState, feedback?: WorldStepFeedback): GroundLootDrop[] {
+    const spawned: GroundLootDrop[] = [];
+    const isAct1 = this.worldMode === 'act1_prologue';
+    // In Act 1 Prologue/Tract, the entire location is strictly Level 1!
+    const ilvlBonus = isAct1
+      ? 0
+      : enemy.rarity === 'magic'
+        ? 1
+        : enemy.rarity === 'rare' || enemy.rarity === 'boss'
+          ? 2
+          : 0;
+    const dropIlvl = isAct1 ? 1 : clamp(enemy.level + ilvlBonus, 1, 80);
+
+    // Guaranteed Level-1 Gate Mini-Boss rewards so player unlocks their first Skill + Support Gem + Magic/Rare gear!
+    if (isAct1 && enemy.rarity === 'boss' && enemy.kind === 'zombie_brute') {
+      const bossGold = Math.floor(this.combatRng.range(48, 62));
+      spawned.push(
+        this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'gold_coins', amount: bossGold }, feedback)
+      );
+      spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_skill_gem' }, feedback));
+      spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_support_gem' }, feedback));
+      spawned.push(
+        this.spawnGroundDrop(
+          enemy.x,
+          enemy.z,
+          { kind: 'equipment', item: this.createDroppedEquipment(1, 'rare') },
+          feedback
+        )
+      );
+      spawned.push(
+        this.spawnGroundDrop(
+          enemy.x,
+          enemy.z,
+          { kind: 'equipment', item: this.createDroppedEquipment(1, 'magic') },
+          feedback
+        )
+      );
+      return spawned;
+    }
+
+    if (enemy.rarity === 'normal') {
+      if (this.combatRng.chance(0.62)) {
+        const rar: ItemRarity = this.combatRng.chance(0.1)
+          ? 'rare'
+          : this.combatRng.chance(0.35)
+            ? 'magic'
+            : 'normal';
+        spawned.push(
+          this.spawnGroundDrop(
+            enemy.x,
+            enemy.z,
+            { kind: 'equipment', item: this.createDroppedEquipment(dropIlvl, rar) },
+            feedback
+          )
+        );
+      }
+      if (this.combatRng.chance(0.2)) {
+        if (this.combatRng.chance(0.42)) {
+          spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_skill_gem' }, feedback));
+        } else {
+          const gemLvl = computeDroppedSkillGemLevel(enemy.level, 0);
+          spawned.push(
+            this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'skill_level_gem', gemLevel: gemLvl }, feedback)
+          );
+        }
+      }
+    } else if (enemy.rarity === 'magic') {
+      const count = this.combatRng.chance(0.55) ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        const rar: ItemRarity = this.combatRng.chance(0.28) ? 'rare' : 'magic';
+        spawned.push(
+          this.spawnGroundDrop(
+            enemy.x,
+            enemy.z,
+            { kind: 'equipment', item: this.createDroppedEquipment(dropIlvl, rar) },
+            feedback
+          )
+        );
+      }
+      if (this.combatRng.chance(0.5)) {
+        if (this.combatRng.chance(0.45)) {
+          spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_skill_gem' }, feedback));
+        } else {
+          const gemLvl = computeDroppedSkillGemLevel(enemy.level, 1);
+          spawned.push(
+            this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'skill_level_gem', gemLevel: gemLvl }, feedback)
+          );
+        }
+      }
+    } else {
+      // Rare / Boss: guaranteed 2-3 items (at least 1 Rare) + guaranteed Skill Gem or Level Gem
+      const count = enemy.rarity === 'boss' ? 4 : this.combatRng.chance(0.5) ? 3 : 2;
+      for (let i = 0; i < count; i++) {
+        const rar: ItemRarity = i === 0 ? 'rare' : this.combatRng.chance(0.55) ? 'rare' : 'magic';
+        spawned.push(
+          this.spawnGroundDrop(
+            enemy.x,
+            enemy.z,
+            { kind: 'equipment', item: this.createDroppedEquipment(dropIlvl, rar) },
+            feedback
+          )
+        );
+      }
+      if (this.combatRng.chance(0.5)) {
+        spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_skill_gem' }, feedback));
+      } else {
+        const gemLvl = computeDroppedSkillGemLevel(enemy.level, 2);
+        spawned.push(
+          this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'skill_level_gem', gemLevel: gemLvl }, feedback)
+        );
+      }
+    }
+
+    // Separate PoE 2 Support Gem drops + tiered Rare Jeweller's Orbs (2->3, 3->4, 4->5 sockets!)
+    const supportChance = enemy.rarity === 'normal' ? 0.14 : enemy.rarity === 'magic' ? 0.34 : 0.65;
+    if (this.combatRng.chance(supportChance)) {
+      spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_support_gem' }, feedback));
+    }
+    const orbBaseChance = enemy.rarity === 'normal' ? 0.04 : enemy.rarity === 'magic' ? 0.12 : 0.28;
+    if (this.combatRng.chance(orbBaseChance)) {
+      if (enemy.level >= 42 && this.combatRng.chance(0.14)) {
+        spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'jeweller_orb_perfect' }, feedback));
+      } else if (enemy.level >= 18 && this.combatRng.chance(0.32)) {
+        spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'jeweller_orb_greater' }, feedback));
+      } else {
+        spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'jeweller_orb_lesser' }, feedback));
+      }
+    }
+
+    // Balanced Gold Coin Drops on Enemy Kill!
+    if (enemy.rarity === 'boss') {
+      const bossGold = Math.floor(this.combatRng.range(48, 62));
+      spawned.push(
+        this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'gold_coins', amount: bossGold }, feedback)
+      );
+    } else {
+      const goldChance = isAct1 ? 0.85 : 0.7;
+      if (this.combatRng.chance(goldChance)) {
+        const minG = enemy.rarity === 'rare' ? 16 : enemy.rarity === 'magic' ? 9 : 3;
+        const maxG = enemy.rarity === 'rare' ? 26 : enemy.rarity === 'magic' ? 15 : 8;
+        const amt = Math.floor(this.combatRng.range(minG, maxG + 0.99));
+        spawned.push(
+          this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'gold_coins', amount: amt }, feedback)
+        );
+      }
+    }
+
+    return spawned;
+  }
+
+  public spawnTestLootShower(): GroundLootDrop[] {
+    const px = this.player.position.x;
+    const pz = this.player.position.z - 1.4;
+    const lvl = this.inventory.getLevel();
+    const showcase: Array<{ preset: string; rarity: ItemRarity }> = [
+      { preset: 'main_greathammer', rarity: 'rare' },
+      { preset: 'main_bow', rarity: 'magic' },
+      { preset: 'main_mage_staff', rarity: 'rare' },
+      { preset: 'off_shield', rarity: 'magic' },
+      { preset: 'helm', rarity: 'rare' },
+      { preset: 'chest', rarity: 'normal' },
+      { preset: 'flaskLife', rarity: 'magic' },
+      { preset: 'flaskMana', rarity: 'normal' },
+    ];
+    const out: GroundLootDrop[] = [];
+    for (const s of showcase) {
+      out.push(
+        this.spawnGroundDrop(px, pz, {
+          kind: 'equipment',
+          item: this.createDroppedEquipment(lvl + 1, s.rarity, s.preset),
+        })
+      );
+    }
+    out.push(this.spawnGroundDrop(px, pz, { kind: 'uncut_skill_gem' }));
+    out.push(
+      this.spawnGroundDrop(px, pz, {
+        kind: 'skill_level_gem',
+        gemLevel: clamp(computeDroppedSkillGemLevel(lvl, 2) + 1, 2, MAX_SKILL_GEM_LEVEL),
+      })
+    );
+    return out;
+  }
+
+  public clearGroundLoot(): void {
+    this.groundLoot.length = 0;
+    this.pendingLootPickupId = null;
+  }
+
+  private tryCollectGroundDropImmediate(dropId: string): {
+    status: 'picked' | 'bag_full' | 'missing';
+    drop?: GroundLootDrop;
+  } {
+    const idx = this.groundLoot.findIndex((d) => d.id === dropId);
+    if (idx < 0) return { status: 'missing' };
+    const drop = this.groundLoot[idx]!;
+
+    if (drop.kind === 'gold_coins') {
+      this.inventory.addGold(drop.goldAmount ?? 1);
+      this.groundLoot.splice(idx, 1);
+      return { status: 'picked', drop };
+    }
+    if (drop.kind === 'uncut_skill_gem') {
+      if (!this.inventory.addUncutSkillGems(1)) {
+        return { status: 'bag_full', drop };
+      }
+      this.groundLoot.splice(idx, 1);
+      return { status: 'picked', drop };
+    }
+    if (drop.kind === 'uncut_support_gem') {
+      if (!this.inventory.addUncutSupportGems(1)) {
+        return { status: 'bag_full', drop };
+      }
+      this.groundLoot.splice(idx, 1);
+      return { status: 'picked', drop };
+    }
+    if (drop.kind === 'jeweller_orb_lesser') {
+      if (!this.inventory.addJewellerOrb('lesser', 1)) {
+        return { status: 'bag_full', drop };
+      }
+      this.groundLoot.splice(idx, 1);
+      return { status: 'picked', drop };
+    }
+    if (drop.kind === 'jeweller_orb_greater') {
+      if (!this.inventory.addJewellerOrb('greater', 1)) {
+        return { status: 'bag_full', drop };
+      }
+      this.groundLoot.splice(idx, 1);
+      return { status: 'picked', drop };
+    }
+    if (drop.kind === 'jeweller_orb_perfect') {
+      if (!this.inventory.addJewellerOrb('perfect', 1)) {
+        return { status: 'bag_full', drop };
+      }
+      this.groundLoot.splice(idx, 1);
+      return { status: 'picked', drop };
+    }
+    if (drop.kind === 'skill_level_gem') {
+      if (!this.inventory.addSkillLevelGem(drop.gemLevel ?? 2, 1)) {
+        return { status: 'bag_full', drop };
+      }
+      this.groundLoot.splice(idx, 1);
+      return { status: 'picked', drop };
+    }
+    if (drop.item) {
+      if (drop.isPrologueSword && !this.inventory.getEquipped('mainHand')) {
+        this.inventory.equipItemInstance(drop.item, 'mainHand');
+        this.syncVitalsWithEquipment();
+        this.groundLoot.splice(idx, 1);
+        this.unlockPrologueSwordGate();
+        return { status: 'picked', drop };
+      }
+      if (!this.inventory.bag.putFirstFree(drop.item)) {
+        return { status: 'bag_full', drop };
+      }
+      if (drop.isPrologueSword && !this.prologueSwordPickedUp) {
+        this.unlockPrologueSwordGate();
+      }
+      if (drop.item.def.slot === 'flaskLife' && !this.inventory.getEquipped('flaskLife')) {
+        // Auto-slot first picked Life Flask if slot [1] is empty!
+        const bagP = this.inventory.bag.getPlacement(drop.item.instanceId);
+        if (bagP) {
+          this.inventory.equipFromBag(drop.item.instanceId, 'flaskLife');
+          this.refillAllFlasksToMax();
+        }
+      }
+      this.inventory.bumpVersion();
+      this.groundLoot.splice(idx, 1);
+      return { status: 'picked', drop };
+    }
+    this.groundLoot.splice(idx, 1);
+    return { status: 'missing' };
+  }
+
+  public requestPickupGroundLoot(
+    dropId: string
+  ): { status: 'picked' | 'approaching' | 'bag_full' | 'missing'; drop?: GroundLootDrop } {
+    const drop = this.groundLoot.find((d) => d.id === dropId);
+    if (!drop) return { status: 'missing' };
+
+    const dist = Math.hypot(drop.x - this.player.position.x, drop.z - this.player.position.z);
+    if (dist <= 2.45) {
+      this.pendingLootPickupId = null;
+      return this.tryCollectGroundDropImmediate(dropId);
+    }
+
+    this.pendingStationApproach = null;
+    this.pendingLootPickupId = dropId;
+    return { status: 'approaching', drop };
+  }
+
+  private stepGroundLoot(dt: number, feedback?: WorldStepFeedback): void {
+    const maxR = this.arenaRadius - 0.85;
+    for (let i = this.groundLoot.length - 1; i >= 0; i--) {
+      const d = this.groundLoot[i]!;
+      d.ageSec += dt;
+      if (!d.grounded) {
+        d.vy -= 19.5 * dt;
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        d.z += d.vz * dt;
+        d.rotY += d.spinY * dt;
+
+        if (this.worldMode === 'sandbox') {
+          const r = Math.hypot(d.x, d.z);
+          if (r > maxR && r > 1e-4) {
+            const s = maxR / r;
+            d.x *= s;
+            d.z *= s;
+            d.vx *= -0.4;
+            d.vz *= -0.4;
+          }
+        } else if (this.worldMode === 'village_hub') {
+          d.x = clamp(d.x, VILLAGE_HUB_BOUNDS.minX + 1.5, VILLAGE_HUB_BOUNDS.maxX - 1.5);
+          d.z = clamp(d.z, VILLAGE_HUB_BOUNDS.minZ + 1.5, VILLAGE_HUB_BOUNDS.maxZ - 1.5);
+        } else {
+          d.x = clamp(d.x, ACT1_BOUNDS.minX + 1.5, ACT1_BOUNDS.maxX - 1.5);
+          d.z = clamp(d.z, ACT1_BOUNDS.minZ + 1.5, ACT1_BOUNDS.maxZ - 1.5);
+        }
+
+        if (d.y <= 0) {
+          d.y = 0;
+          if (d.bounceCount < 2 && Math.abs(d.vy) > 1.2) {
+            d.vy = -d.vy * 0.42;
+            d.vx *= 0.56;
+            d.vz *= 0.56;
+            d.spinY *= 0.5;
+            d.bounceCount++;
+          } else {
+            d.vy = 0;
+            d.vx = 0;
+            d.vz = 0;
+            d.spinY = 0;
+            d.grounded = true;
+          }
+        }
+      } else if (
+        d.kind === 'gold_coins' &&
+        !this.player.isDead &&
+        Math.hypot(d.x - this.player.position.x, d.z - this.player.position.z) <= 1.9
+      ) {
+        // Walk-over auto-pickup for Gold Coins!
+        this.inventory.addGold(d.goldAmount ?? 1);
+        this.groundLoot.splice(i, 1);
+        feedback?.lootPickedUp.push(d);
+      }
+    }
+  }
+
+  private handleEnemyKilled(
+    e: EnemySimState,
+    impactAngle: number,
+    isCrit: boolean,
+    feedback: WorldStepFeedback
+  ): void {
+    e.aiState = 'dead';
+    e.deathTimer = 0;
+    e.deathImpactAngle = impactAngle;
+    e.deathImpulse = isCrit ? 5.6 : 3.9;
+    e.vx = Math.sin(impactAngle) * (isCrit ? 3.8 : 2.5);
+    e.vz = Math.cos(impactAngle) * (isCrit ? 3.8 : 2.5);
+    resetAilmentState(e.ailments);
+
+    if (e.kind === 'zombie_brute') {
+      this.unlockVillageMainGate();
+    }
+
+    const rarityXpMult =
+      e.rarity === 'boss' ? 4.2 : e.rarity === 'rare' ? 4.5 : e.rarity === 'magic' ? 2.2 : 1.0;
+    const baseMobXp = e.kind === 'zombie_basic' ? 16 : 28 + e.level * 14;
+    const xpGain = Math.round(baseMobXp * rarityXpMult);
+    this.awardXp(xpGain, feedback);
+    this.grantFlaskChargesOnKill(e.rarity === 'rare' || e.rarity === 'boss' ? 2 : 1);
+    this.spawnLootForEnemy(e, feedback);
+  }
+
+  private applyAilmentFromPlayerHit(
+    e: EnemySimState,
+    sheet: ComputedManualSheet,
+    compSkill: ComputedActiveSkillStats | null,
+    dominantType: DamageType,
+    preCritBaseDmg: number,
+    dealtDmg: number,
+    isCrit: boolean
+  ): void {
+    const skillTag = compSkill?.def.ailmentTag;
+    const ailment: AilmentType | null =
+      skillTag ?? defaultAilmentForDamageType(dominantType);
+    if (!ailment) return;
+
+    const baseChance =
+      compSkill?.def.ailmentChancePct ??
+      (isCrit ? 100 : dominantType === 'physical' ? 22 : 45);
+    const useBuildupOrbs = e.rarity !== 'normal';
+
+    applyHitAilment(e.ailments, {
+      ailment,
+      baseHitDamage: preCritBaseDmg,
+      dealtDamage: dealtDmg,
+      targetMaxHp: e.maxHp,
+      targetMaxEs: 0,
+      targetTier: e.rarity,
+      isCrit,
+      chancePct: baseChance,
+      statusEfficiencyPct: sheet.statusEffectivenessPct,
+      useBuildupOrbs,
+      rng: this.combatRng,
+    });
+
+    // Cold skills that target freeze also apply Chill cleanly
+    if (ailment === 'freeze') {
+      applyHitAilment(e.ailments, {
+        ailment: 'chill',
+        baseHitDamage: preCritBaseDmg,
+        dealtDamage: dealtDmg,
+        targetMaxHp: e.maxHp,
+        targetMaxEs: 0,
+        targetTier: e.rarity,
+        isCrit,
+        chancePct: 80,
+        statusEfficiencyPct: sheet.statusEffectivenessPct,
+        useBuildupOrbs: false,
+        rng: this.combatRng,
+      });
+    }
   }
 
   public respawnPlayer(): void {
@@ -1341,14 +3112,24 @@ export class PolygonWorld {
     p.isDodging = false;
     p.isAttacking = false;
     p.isSprinting = false;
-    p.position = { x: 0, z: 3.2 };
-    p.prevPosition = { x: 0, z: 3.2 };
+    const respawnPos =
+      this.worldMode === 'village_hub'
+        ? { x: VILLAGE_HUB_WAYPOINT_POS.x, z: VILLAGE_HUB_WAYPOINT_POS.z + 2.5 }
+        : this.worldMode === 'act1_prologue'
+          ? this.prologueSwordPickedUp
+            ? { x: ACT1_PROLOGUE_GATE_POS.x + 2.0, z: ACT1_PROLOGUE_GATE_POS.z - 2.0 }
+            : { x: ACT1_RIFT_POS.x, z: ACT1_RIFT_POS.z }
+          : { x: 0, z: 3.2 };
+    p.position = { ...respawnPos };
+    p.prevPosition = { ...respawnPos };
     p.velocity = { x: 0, z: 0 };
     p.facingAngle = Math.PI;
     p.prevFacingAngle = Math.PI;
     p.strideBlend = 0;
     p.prevStrideBlend = 0;
+    resetAilmentState(p.ailments);
     this.pendingStationApproach = null;
+    this.pendingLootPickupId = null;
     this.refillAllFlasksToMax();
 
     // Push nearby living goblins safely away from respawn point
@@ -1378,6 +3159,11 @@ export class PolygonWorld {
       hits: [],
       playerHitsTaken: [],
       skillBursts: [],
+      levelUps: [],
+      lootSpawned: [],
+      lootPickedUp: [],
+      lootPickupFailedBagFull: false,
+      ailmentTicks: [],
       swingTriggered: false,
       swingIsUnarmed: false,
       dodgeTriggered: false,
@@ -1386,7 +3172,105 @@ export class PolygonWorld {
       stationClosed: null,
     };
 
+    if (this.pendingLevelUpEvents.length > 0) {
+      feedback.levelUps.push(...this.pendingLevelUpEvents);
+      this.pendingLevelUpEvents.length = 0;
+    }
+
+    this.stepGroundLoot(dt, feedback);
+    this.monologues.step(dt);
+    if (this.prologueSwordHighlightTimer > 0) {
+      this.prologueSwordHighlightTimer = Math.max(0, this.prologueSwordHighlightTimer - dt);
+    }
+    if (this.gateShudderTimer > 0) {
+      this.gateShudderTimer = Math.max(0, this.gateShudderTimer - dt);
+    }
+    if (this.cameraShakeIntensity > 0) {
+      this.cameraShakeIntensity = Math.max(0, this.cameraShakeIntensity - dt * 1.35);
+    }
+    if (this.villageGateOpen && this.villageGateOpenAnim < 1) {
+      this.villageGateOpenAnim = Math.min(1, this.villageGateOpenAnim + dt * 0.85);
+    }
+
     const p = this.player;
+
+    if (this.worldMode === 'act1_prologue') {
+      this.fogOfWar.revealCircle(p.position.x, p.position.z, 18.5);
+      const charNarrativeId = this.monologues.mapAppearanceToCharacterId(p.appearanceId);
+
+      // Intro Camera Sequence (0.0 -> 5.5s): lock player input, fire TRIGGER_SPAWN at 1.5s
+      if (this.introCameraActive) {
+        this.introCameraElapsed += dt;
+        if (!this.introSpawnVoiceFired && this.introCameraElapsed >= 1.5) {
+          this.introSpawnVoiceFired = true;
+          this.monologues.trigger('TRIGGER_SPAWN', charNarrativeId);
+        }
+        if (this.introCameraElapsed >= PolygonWorld.INTRO_DURATION_SEC) {
+          this.introCameraActive = false;
+        } else {
+          p.prevPosition = cloneVec2(p.position);
+          p.prevFacingAngle = p.facingAngle;
+          p.prevStrideBlend = 0;
+          p.strideBlend = 0;
+          p.velocity.x = 0;
+          p.velocity.z = 0;
+          const introSheet = this.computeLiveSheet();
+          this.stepEnemies(introSheet, feedback, dt);
+          return feedback;
+        }
+      }
+
+      // Trigger: Pushing against Prologue Glade exit before picking up the Soldier's Sword
+      if (
+        !this.prologueSwordPickedUp &&
+        Math.hypot(p.position.x - ACT1_PROLOGUE_GATE_POS.x, p.position.z - ACT1_PROLOGUE_GATE_POS.z) < 3.6
+      ) {
+        this.prologueSwordHighlightTimer = 3.2;
+        this.monologues.trigger('TRIGGER_GATE_BLOCKED', charNarrativeId);
+      }
+
+      // Trigger: First encounter with the lone Zombie on the Moonlit Trail
+      if (this.prologueSwordPickedUp && !this.monologues.hasTriggered('TRIGGER_FIRST_ZOMBIE')) {
+        for (const e of this.enemies) {
+          if (e.kind === 'zombie_basic' && e.aiState !== 'dead') {
+            if (Math.hypot(e.x - p.position.x, e.z - p.position.z) <= 11.0) {
+              this.monologues.trigger('TRIGGER_FIRST_ZOMBIE', charNarrativeId);
+              break;
+            }
+          }
+        }
+      }
+
+      // Starter Quest Exploration Objectives (Western Ruins & Eastern Graveyard)
+      if (
+        this.acceptedQuests.has('quest_cold_steel') &&
+        !this.completedQuests.has('quest_cold_steel') &&
+        p.position.x < -38 &&
+        p.position.z > -10 &&
+        p.position.z < 12
+      ) {
+        this.completedQuests.add('quest_cold_steel');
+        this.inventory.addGold(STARTER_QUESTS.quest_cold_steel.rewardGold);
+      }
+      if (
+        this.acceptedQuests.has('quest_black_rot') &&
+        !this.completedQuests.has('quest_black_rot') &&
+        p.position.x > 36 &&
+        p.position.z > -18 &&
+        p.position.z < 4
+      ) {
+        this.completedQuests.add('quest_black_rot');
+        this.inventory.addGold(STARTER_QUESTS.quest_black_rot.rewardGold);
+      }
+    } else if (this.worldMode === 'village_hub') {
+      // Auto-close NPC vendor modal if walking away in the separate Village Hub
+      if (this.activeHubNpc) {
+        const npc = HUB_NPC_DEFINITIONS[this.activeHubNpc];
+        if (Math.hypot(npc.x - p.position.x, npc.z - p.position.z) > 5.0) {
+          this.activeHubNpc = null;
+        }
+      }
+    }
 
     // Tick Qi sphere expiration, Wind Step haste & Active Skill cooldowns
     if (p.qiDurationRemaining > 0) {
@@ -1432,6 +3316,50 @@ export class PolygonWorld {
         p.energyShield = clamp(p.energyShield + sheet.esRechargePerSec * dt, 0, p.maxEnergyShield);
       } else if (p.maxEnergyShield === 0) {
         p.energyShield = 0;
+      }
+
+      // Tick Player Ailments (Ignite hits ES then HP; Bleed & Poison bypass ES directly into HP!)
+      const isPlayerMoving = Math.hypot(p.velocity.x, p.velocity.z) > 0.25;
+      const pAil = tickAilmentState(p.ailments, dt, isPlayerMoving, {
+        fire: sheet.resistances.fire.current,
+        cold: sheet.resistances.cold.current,
+        lightning: sheet.resistances.lightning.current,
+        chaos: sheet.resistances.chaos.current,
+        holy: sheet.resistances.holy.current,
+      });
+      if (pAil.totalDotDamage > 0) {
+        p.timeSinceLastHit = 0;
+        let esDmg = pAil.fireDot;
+        if (esDmg > 0 && p.energyShield > 0) {
+          const absorbed = Math.min(p.energyShield, esDmg);
+          p.energyShield -= absorbed;
+          esDmg -= absorbed;
+        }
+        const hpLoss = esDmg + pAil.esBypassDamage;
+        if (hpLoss > 0) {
+          p.hp = Math.max(0, p.hp - hpLoss);
+        }
+        if (pAil.floatingDotPopup) {
+          feedback.ailmentTicks.push({
+            target: 'player',
+            worldX: p.position.x,
+            worldZ: p.position.z,
+            damage: pAil.floatingDotPopup.damage,
+            ailment: pAil.floatingDotPopup.ailment,
+            colorHex: pAil.floatingDotPopup.colorHex,
+          });
+        }
+        if (p.hp <= 0) {
+          p.isDead = true;
+          p.hp = 0;
+          p.energyShield = 0;
+          p.deathTimer = 0;
+          p.killedByName = 'Статусный эффект';
+          p.stunRemainingSec = 0;
+          p.isSprinting = false;
+          p.isAttacking = false;
+          p.isDodging = false;
+        }
       }
     } else {
       p.hp = 0;
@@ -1515,6 +3443,43 @@ export class PolygonWorld {
 
     if (manualMoveInput || input.dodgeRequested || anySkillRequest) {
       this.pendingStationApproach = null;
+      this.pendingLootPickupId = null;
+      this.pendingHubNpcApproach = null;
+    }
+
+    if (this.pendingHubNpcApproach) {
+      const npc = HUB_NPC_DEFINITIONS[this.pendingHubNpcApproach];
+      const toNpc = { x: npc.x - p.position.x, z: npc.z - p.position.z };
+      const dist = lengthVec2(toNpc);
+      if (dist <= 2.9) {
+        this.activeHubNpc = this.pendingHubNpcApproach;
+        this.pendingHubNpcApproach = null;
+        wishDir = { x: 0, z: 0 };
+      } else {
+        wishDir = normalizeVec2(toNpc);
+      }
+    }
+
+    if (this.pendingLootPickupId) {
+      const targetDrop = this.groundLoot.find((d) => d.id === this.pendingLootPickupId);
+      if (!targetDrop) {
+        this.pendingLootPickupId = null;
+      } else {
+        const toDrop = { x: targetDrop.x - p.position.x, z: targetDrop.z - p.position.z };
+        const dist = lengthVec2(toDrop);
+        if (dist <= 2.3) {
+          const res = this.tryCollectGroundDropImmediate(targetDrop.id);
+          this.pendingLootPickupId = null;
+          if (res.status === 'picked' && res.drop) {
+            feedback.lootPickedUp.push(res.drop);
+          } else if (res.status === 'bag_full') {
+            feedback.lootPickupFailedBagFull = true;
+          }
+          wishDir = { x: 0, z: 0 };
+        } else {
+          wishDir = normalizeVec2(toDrop);
+        }
+      }
     }
 
     if (this.pendingStationApproach) {
@@ -1687,8 +3652,13 @@ export class PolygonWorld {
 
     const attackMovePenalty = p.isAttacking ? 0.52 : 1.0;
     const sprintMult = p.isSprinting ? this.sprintProfile.speedBonusMultiplier : 1.0;
+    const chillMoveMult = p.ailments.freeze
+      ? 0
+      : p.ailments.chill
+        ? clamp(1 - p.ailments.chill.slowPct / 100, 0.5, 1.0)
+        : 1.0;
     const maxSpeed =
-      p.baseMoveSpeed * sheet.moveSpeedMultiplier * sprintMult * attackMovePenalty;
+      p.baseMoveSpeed * sheet.moveSpeedMultiplier * sprintMult * attackMovePenalty * chillMoveMult;
 
     let targetVx = wishDir.x * maxSpeed;
     let targetVz = wishDir.z * maxSpeed;
@@ -1784,6 +3754,7 @@ export class PolygonWorld {
 
     const p = this.player;
     const isPlayerInvuln = p.isDodging && p.dodgeElapsed <= this.dodgeProfile.invulnerableSec;
+    this.activeTelegraphs.length = 0;
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i]!;
@@ -1808,6 +3779,36 @@ export class PolygonWorld {
         }
         continue;
       }
+
+      // Tick enemy ailments (DoTs, Chill slow, Freeze stop, Shock, Buildup decay)
+      const isEnemyMoving = Math.hypot(e.vx, e.vz) > 0.2;
+      const eAil = tickAilmentState(e.ailments, dt, isEnemyMoving, e.resistances);
+      if (eAil.totalDotDamage > 0) {
+        e.hp = Math.max(0, e.hp - eAil.totalDotDamage);
+        if (eAil.floatingDotPopup) {
+          feedback.ailmentTicks.push({
+            target: 'enemy',
+            worldX: e.x,
+            worldZ: e.z,
+            damage: eAil.floatingDotPopup.damage,
+            ailment: eAil.floatingDotPopup.ailment,
+            colorHex: eAil.floatingDotPopup.colorHex,
+          });
+        }
+        if (e.hp <= 0) {
+          this.handleEnemyKilled(e, e.facingAngle + Math.PI, false, feedback);
+          continue;
+        }
+      }
+
+      if (eAil.isFrozen) {
+        e.vx = damp(e.vx, 0, 16, dt);
+        e.vz = damp(e.vz, 0, 16, dt);
+        continue;
+      }
+
+      const effDt = dt * eAil.attackSpeedMult;
+      const effMoveSpeed = e.moveSpeed * eAil.moveSpeedMult;
 
       if (e.aiState === 'hitstun') {
         e.stateTimer -= dt;
@@ -1837,15 +3838,112 @@ export class PolygonWorld {
         e.aiState = 'idle';
         e.vx = damp(e.vx, 0, 12, dt);
         e.vz = damp(e.vz, 0, 12, dt);
-        e.gaitPhase += dt * 2.2;
+        e.gaitPhase += effDt * 2.2;
+        continue;
+      }
+
+      // === ZOMBIE BRUTE PRE-AGGRO VILLAGE GATE BASHING SCENE ===
+      if (e.kind === 'zombie_brute' && e.brutePreAggroGateBash) {
+        if ((canSeePlayer && dist <= e.aggroRange) || e.hp < e.maxHp) {
+          e.brutePreAggroGateBash = false;
+          e.aiState = 'idle';
+          e.stateTimer = 0;
+          e.attackCooldown = 0.5;
+          this.monologues.trigger(
+            'TRIGGER_MINIBOSS_SIGHT',
+            this.monologues.mapAppearanceToCharacterId(p.appearanceId)
+          );
+        } else {
+          e.facingAngle = Math.PI;
+          e.vx = 0;
+          e.vz = 0;
+          const prevPhase = (e.bruteGateBashPhase ?? 0) % 1.65;
+          e.bruteGateBashPhase = (e.bruteGateBashPhase ?? 0) + effDt;
+          const curPhase = e.bruteGateBashPhase % 1.65;
+          if (prevPhase < 0.72 && curPhase >= 0.72) {
+            this.gateShudderTimer = 0.35;
+            feedback.gateBashEvent = { x: e.x, z: e.z - 2.6 };
+          }
+          continue;
+        }
+      }
+
+      // === RECOVERY PHASE (Zombie_Basic 0.7s pause & Zombie_Brute stuck-club / post-slam recovery) ===
+      if (e.aiState === 'recovery') {
+        e.vx = damp(e.vx, 0, 14, dt);
+        e.vz = damp(e.vz, 0, 14, dt);
+        e.stateTimer += effDt;
+        if (e.stateTimer >= (e.recoveryDuration ?? 0.6)) {
+          e.aiState = 'idle';
+          e.stateTimer = 0;
+          e.attackCooldown = e.kind === 'zombie_brute' ? 0.55 : 0.45;
+        }
         continue;
       }
 
       if (e.aiState === 'windup') {
-        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 7.5, dt);
+        if (e.kind === 'zombie_brute') {
+          const bKind = e.bruteAttackKind ?? 'club_swing';
+          e.vx = damp(e.vx, 0, 14, dt);
+          e.vz = damp(e.vz, 0, 14, dt);
+          e.stateTimer += effDt;
+          const prog = clamp(e.stateTimer / Math.max(0.05, e.windupDuration), 0, 1);
+
+          if (bKind === 'overhead_smash') {
+            const tx = e.telegraphX ?? e.x + Math.sin(e.facingAngle) * 2.4;
+            const tz = e.telegraphZ ?? e.z + Math.cos(e.facingAngle) * 2.4;
+            e.facingAngle = dampAngle(e.facingAngle, Math.atan2(tx - e.x, tz - e.z), 8.0, effDt);
+            this.activeTelegraphs.push({
+              id: `tg_${e.id}`,
+              ownerId: e.id,
+              kind: 'circle',
+              x: tx,
+              z: tz,
+              angle: e.facingAngle,
+              radius: 3.0,
+              width: 0,
+              length: 0,
+              progress: prog,
+            });
+          } else if (bKind === 'line_slam') {
+            // Track player until 0.3s before hit, then LOCK rotation so player can dodge sideways!
+            if (e.stateTimer < e.windupDuration - 0.3) {
+              const nextAng = dampAngle(e.telegraphAngle ?? e.facingAngle, angleToPlayer, 7.2, effDt);
+              e.telegraphAngle = nextAng;
+              e.facingAngle = nextAng;
+            } else {
+              e.facingAngle = e.telegraphAngle ?? e.facingAngle;
+            }
+            this.activeTelegraphs.push({
+              id: `tg_${e.id}`,
+              ownerId: e.id,
+              kind: 'line',
+              x: e.x,
+              z: e.z,
+              angle: e.telegraphAngle ?? e.facingAngle,
+              radius: 0,
+              width: 2.2,
+              length: 9.0,
+              progress: prog,
+            });
+          } else {
+            e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 6.5, effDt);
+          }
+
+          if (e.stateTimer >= e.windupDuration) {
+            e.aiState = 'attack';
+            e.stateTimer = 0;
+            e.attackImpactApplied = false;
+            e.bruteChargeHitPlayer = false;
+            e.bruteWallStun = false;
+          }
+          continue;
+        }
+
+        e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 7.5, effDt);
         e.vx = damp(e.vx, 0, 14, dt);
         e.vz = damp(e.vz, 0, 14, dt);
-        e.stateTimer += dt;
+        e.stateTimer += effDt;
         if (e.stateTimer >= e.windupDuration) {
           e.aiState = 'attack';
           e.stateTimer = 0;
@@ -1855,22 +3953,191 @@ export class PolygonWorld {
       }
 
       if (e.aiState === 'attack') {
-        e.stateTimer += dt;
-        const hitFrame = e.kind === 'skeleton_archer' ? 0.25 : 0.35;
+        e.stateTimer += effDt;
+
+        // === BRUTE PHYSICAL CHARGE-RUSH ('line_slam') ===
+        if (e.kind === 'zombie_brute' && e.bruteAttackKind === 'line_slam') {
+          const ang = e.telegraphAngle ?? e.facingAngle;
+          e.facingAngle = ang;
+          const chargeSpeed = 17.5;
+          e.vx = Math.sin(ang) * chargeSpeed;
+          e.vz = Math.cos(ang) * chargeSpeed;
+          e.x += e.vx * effDt;
+          e.z += e.vz * effDt;
+          e.gaitPhase += chargeSpeed * 2.2 * effDt;
+          this.resolveEnemyCollisions(e);
+
+          if (this.tickCounter % 3 === 0) {
+            feedback.bossChargeDustEvent = { x: e.x, z: e.z };
+          }
+
+          // Continuous trample collision against Hero along the charge path!
+          const curDist = Math.hypot(p.position.x - e.x, p.position.z - e.z);
+          if (!e.bruteChargeHitPlayer && !isPlayerInvuln && curDist <= e.radius + p.radius + 0.55) {
+            e.bruteChargeHitPlayer = true;
+            this.cameraShakeIntensity = 0.44;
+            this.applyIncomingEnemyHit(e.name, e.level, 19, ang, sheet, feedback, e.mods);
+            // Force brief heavy knockback tumble on direct bull-rush impact if still alive
+            if (!p.isDead && p.stunRemainingSec < 1.2) {
+              p.stunRemainingSec = Math.max(p.stunRemainingSec, 1.15);
+              p.knockdownDurationSec = Math.max(p.knockdownDurationSec, 1.15);
+              p.knockdownDirAngle = ang;
+              p.velocity.x = Math.sin(ang) * 6.5;
+              p.velocity.z = Math.cos(ang) * 6.5;
+            }
+          }
+
+          // Arena Rim Crash check: slamming into the dense forest wall staggers the Brute!
+          const distFromArenaCenter = Math.hypot(
+            e.x - ACT1_BOSS_ARENA_CENTER.x,
+            e.z - ACT1_BOSS_ARENA_CENTER.z
+          );
+          const hitArenaWall =
+            this.worldMode === 'act1_prologue' &&
+            distFromArenaCenter >= ACT1_BOSS_ARENA_RADIUS - 1.35 &&
+            e.stateTimer > 0.14;
+
+          if (hitArenaWall || e.stateTimer >= e.attackDuration) {
+            const impactX = e.x + Math.sin(ang) * 1.35;
+            const impactZ = e.z + Math.cos(ang) * 1.35;
+            this.cameraShakeIntensity = hitArenaWall ? 0.52 : 0.44;
+            feedback.bossSlamEvent = {
+              x: impactX,
+              z: impactZ,
+              radius: hitArenaWall ? 2.9 : 2.5,
+              heavy: true,
+            };
+            if (
+              !e.bruteChargeHitPlayer &&
+              !isPlayerInvuln &&
+              Math.hypot(p.position.x - impactX, p.position.z - impactZ) <= 2.45 + p.radius * 0.35
+            ) {
+              e.bruteChargeHitPlayer = true;
+              this.applyIncomingEnemyHit(e.name, e.level, 19, ang, sheet, feedback, e.mods);
+            }
+            e.vx = 0;
+            e.vz = 0;
+            e.bruteWallStun = hitArenaWall;
+            e.recoveryDuration = hitArenaWall ? 1.65 : 1.1;
+            e.aiState = 'recovery';
+            e.stateTimer = 0;
+          }
+          continue;
+        }
+
+        const hitFrame =
+          e.kind === 'skeleton_archer' ? 0.25 : e.kind === 'zombie_basic' || e.kind === 'zombie_brute' ? 0.2 : 0.35;
         if (!e.attackImpactApplied && e.stateTimer >= e.attackDuration * hitFrame) {
           e.attackImpactApplied = true;
           if (e.kind === 'skeleton_archer') {
             this.fireEnemyArrow(e, angleToPlayer);
+          } else if (e.kind === 'zombie_brute') {
+            const bKind = e.bruteAttackKind ?? 'club_swing';
+            if (bKind === 'overhead_smash') {
+              const tx = e.telegraphX ?? e.x + Math.sin(e.facingAngle) * 2.4;
+              const tz = e.telegraphZ ?? e.z + Math.cos(e.facingAngle) * 2.4;
+              this.cameraShakeIntensity = 0.56;
+              feedback.bossSlamEvent = { x: tx, z: tz, radius: 3.2, heavy: true };
+              if (!isPlayerInvuln && Math.hypot(p.position.x - tx, p.position.z - tz) <= 3.0 + p.radius * 0.35) {
+                this.applyIncomingEnemyHit(e.name, e.level, 22, e.facingAngle, sheet, feedback, e.mods);
+              }
+            } else {
+              // Heavy wide club sweep — still kicks up dirt & debris!
+              const sx = e.x + Math.sin(e.facingAngle) * 2.1;
+              const sz = e.z + Math.cos(e.facingAngle) * 2.1;
+              this.cameraShakeIntensity = 0.24;
+              feedback.bossSlamEvent = { x: sx, z: sz, radius: 1.85, heavy: false };
+              if (
+                !isPlayerInvuln &&
+                dist <= 3.05 + p.radius &&
+                Math.abs(wrapAngle(angleToPlayer - e.facingAngle)) <= 1.25
+              ) {
+                this.applyIncomingEnemyHit(e.name, e.level, e.damage, e.facingAngle, sheet, feedback, e.mods);
+              }
+            }
           } else if (dist <= e.attackRange + p.radius + 0.35 && !isPlayerInvuln) {
             this.resolveEnemyStrikeOnPlayer(e, sheet, feedback);
           }
         }
         if (e.stateTimer >= e.attackDuration) {
-          e.aiState = 'idle';
-          e.stateTimer = 0;
-          e.attackCooldown = e.kind === 'skeleton_archer' ? 1.55 : 1.15;
+          if (e.recoveryDuration && e.recoveryDuration > 0) {
+            e.aiState = 'recovery';
+            e.stateTimer = 0;
+          } else {
+            e.aiState = 'idle';
+            e.stateTimer = 0;
+            e.attackCooldown = e.kind === 'skeleton_archer' ? 1.55 : 1.15;
+          }
         }
         continue;
+      }
+
+      // === UNIVERSAL LEASH CHECK (~25m return to homeX/homeZ) ===
+      if (
+        e.leashRange &&
+        e.homeX !== undefined &&
+        e.homeZ !== undefined &&
+        (e.returningHome || isEnemyBeyondLeash(e.x, e.z, e.homeX, e.homeZ, e.leashRange))
+      ) {
+        const hdx = e.homeX - e.x;
+        const hdz = e.homeZ - e.z;
+        const hDist = Math.hypot(hdx, hdz);
+        if (hDist <= 1.4 || (e.returningHome && dist <= e.aggroRange * 0.65 && hDist < e.leashRange * 0.6)) {
+          e.returningHome = false;
+        } else {
+          e.returningHome = true;
+          e.aiState = 'chase';
+          const dirX = hdx / hDist;
+          const dirZ = hdz / hDist;
+          e.facingAngle = dampAngle(e.facingAngle, Math.atan2(dirX, dirZ), 6.5, dt);
+          e.vx = damp(e.vx, dirX * effMoveSpeed * 1.15, 10, dt);
+          e.vz = damp(e.vz, dirZ * effMoveSpeed * 1.15, 10, dt);
+          e.x += e.vx * dt;
+          e.z += e.vz * dt;
+          this.resolveEnemyCollisions(e);
+          e.gaitPhase += Math.hypot(e.vx, e.vz) * 4.8 * dt;
+          continue;
+        }
+      }
+
+      // === ZOMBIE BRUTE ATTACK SELECTION & CHASE ===
+      if (e.kind === 'zombie_brute') {
+        const counter = e.bruteComboCounter ?? 0;
+        const wantLine = counter % 3 === 2 && dist <= 7.6;
+        const wantSmash = !wantLine && (counter % 3 === 1 || dist > 2.95) && dist <= 5.8;
+        const wantSwing = dist <= e.attackRange;
+
+        if (e.attackCooldown <= 0 && (wantLine || wantSmash || wantSwing)) {
+          e.aiState = 'windup';
+          e.stateTimer = 0;
+          e.vx = 0;
+          e.vz = 0;
+          e.bruteComboCounter = counter + 1;
+          if (wantLine) {
+            e.bruteAttackKind = 'line_slam';
+            e.windupDuration = 1.05;
+            e.attackDuration = 0.52;
+            e.recoveryDuration = 1.15;
+            e.telegraphAngle = angleToPlayer;
+            e.facingAngle = angleToPlayer;
+            e.bruteChargeHitPlayer = false;
+            e.bruteWallStun = false;
+          } else if (wantSmash) {
+            e.bruteAttackKind = 'overhead_smash';
+            e.windupDuration = 1.3;
+            e.attackDuration = 0.15;
+            e.recoveryDuration = 1.4;
+            const clampDist = Math.min(dist, 3.6);
+            e.telegraphX = e.x + Math.sin(angleToPlayer) * clampDist;
+            e.telegraphZ = e.z + Math.cos(angleToPlayer) * clampDist;
+          } else {
+            e.bruteAttackKind = 'club_swing';
+            e.windupDuration = 0.65;
+            e.attackDuration = 0.15;
+            e.recoveryDuration = 0.6;
+          }
+          continue;
+        }
       }
 
       // Idle, Chase or Archer Kiting
@@ -1891,8 +4158,8 @@ export class PolygonWorld {
           e.facingAngle = dampAngle(e.facingAngle, angleToPlayer, 8.5, dt);
           const awayX = dist > 1e-4 ? -dx / dist : 0;
           const awayZ = dist > 1e-4 ? -dz / dist : 0;
-          e.vx = damp(e.vx, awayX * e.moveSpeed * 0.82, 10, dt);
-          e.vz = damp(e.vz, awayZ * e.moveSpeed * 0.82, 10, dt);
+          e.vx = damp(e.vx, awayX * effMoveSpeed * 0.82, 10, dt);
+          e.vz = damp(e.vz, awayZ * effMoveSpeed * 0.82, 10, dt);
           e.x += e.vx * dt;
           e.z += e.vz * dt;
           this.resolveEnemyCollisions(e);
@@ -1902,8 +4169,8 @@ export class PolygonWorld {
           const { dirX, dirZ } = this.resolveChaseDirection(e, p.position.x, p.position.z, dt);
           const steerAngle = Math.atan2(dirX, dirZ);
           e.facingAngle = dampAngle(e.facingAngle, steerAngle, 7.2, dt);
-          e.vx = damp(e.vx, dirX * e.moveSpeed, 10, dt);
-          e.vz = damp(e.vz, dirZ * e.moveSpeed, 10, dt);
+          e.vx = damp(e.vx, dirX * effMoveSpeed, 10, dt);
+          e.vz = damp(e.vz, dirZ * effMoveSpeed, 10, dt);
           e.x += e.vx * dt;
           e.z += e.vz * dt;
           this.resolveEnemyCollisions(e);
@@ -1915,7 +4182,7 @@ export class PolygonWorld {
           }
           e.vx = damp(e.vx, 0, 12, dt);
           e.vz = damp(e.vz, 0, 12, dt);
-          e.gaitPhase += dt * 2.0;
+          e.gaitPhase += effDt * 2.0;
         }
       } else if (dist <= e.attackRange && e.attackCooldown <= 0) {
         e.aiState = 'windup';
@@ -1928,8 +4195,8 @@ export class PolygonWorld {
         const { dirX, dirZ } = this.resolveChaseDirection(e, p.position.x, p.position.z, dt);
         const steerAngle = Math.atan2(dirX, dirZ);
         e.facingAngle = dampAngle(e.facingAngle, steerAngle, 7.0, dt);
-        e.vx = damp(e.vx, dirX * e.moveSpeed, 11, dt);
-        e.vz = damp(e.vz, dirZ * e.moveSpeed, 11, dt);
+        e.vx = damp(e.vx, dirX * effMoveSpeed, 11, dt);
+        e.vz = damp(e.vz, dirZ * effMoveSpeed, 11, dt);
         e.x += e.vx * dt;
         e.z += e.vz * dt;
         this.resolveEnemyCollisions(e);
@@ -1941,7 +4208,7 @@ export class PolygonWorld {
         }
         e.vx = damp(e.vx, 0, 12, dt);
         e.vz = damp(e.vz, 0, 12, dt);
-        e.gaitPhase += dt * 2.2;
+        e.gaitPhase += effDt * 2.2;
       }
     }
 
@@ -1981,6 +4248,7 @@ export class PolygonWorld {
       id: `arrow_${this.nextProjectileSeq++}`,
       ownerId: e.id,
       ownerName: e.name,
+      ownerMods: e.mods.length > 0 ? [...e.mods] : undefined,
       x: e.x + Math.sin(angle) * 0.65,
       z: e.z + Math.cos(angle) * 0.65,
       vx,
@@ -2007,7 +4275,19 @@ export class PolygonWorld {
       proj.z += proj.vz * dt;
       proj.lifeSec += dt;
 
-      if (proj.lifeSec >= proj.maxLifeSec || Math.hypot(proj.x, proj.z) > this.arenaRadius - 0.5) {
+      const outOfBounds =
+        this.worldMode === 'sandbox'
+          ? Math.hypot(proj.x, proj.z) > this.arenaRadius - 0.5
+          : this.worldMode === 'village_hub'
+            ? proj.x < VILLAGE_HUB_BOUNDS.minX ||
+              proj.x > VILLAGE_HUB_BOUNDS.maxX ||
+              proj.z < VILLAGE_HUB_BOUNDS.minZ ||
+              proj.z > VILLAGE_HUB_BOUNDS.maxZ
+            : proj.x < ACT1_BOUNDS.minX ||
+              proj.x > ACT1_BOUNDS.maxX ||
+              proj.z < ACT1_BOUNDS.minZ ||
+              proj.z > ACT1_BOUNDS.maxZ;
+      if (proj.lifeSec >= proj.maxLifeSec || outOfBounds) {
         this.projectiles.splice(i, 1);
         continue;
       }
@@ -2047,7 +4327,8 @@ export class PolygonWorld {
           proj.damage,
           proj.angle,
           sheet,
-          feedback
+          feedback,
+          proj.ownerMods
         );
     this.projectiles.splice(i, 1);
       }
@@ -2090,7 +4371,19 @@ export class PolygonWorld {
       proj.z += proj.vz * dt;
       proj.lifeSec += dt;
 
-      if (proj.lifeSec >= proj.maxLifeSec || Math.hypot(proj.x, proj.z) > this.arenaRadius - 0.5) {
+      const pOutOfBounds =
+        this.worldMode === 'sandbox'
+          ? Math.hypot(proj.x, proj.z) > this.arenaRadius - 0.5
+          : this.worldMode === 'village_hub'
+            ? proj.x < VILLAGE_HUB_BOUNDS.minX ||
+              proj.x > VILLAGE_HUB_BOUNDS.maxX ||
+              proj.z < VILLAGE_HUB_BOUNDS.minZ ||
+              proj.z > VILLAGE_HUB_BOUNDS.maxZ
+            : proj.x < ACT1_BOUNDS.minX ||
+              proj.x > ACT1_BOUNDS.maxX ||
+              proj.z < ACT1_BOUNDS.minZ ||
+              proj.z > ACT1_BOUNDS.maxZ;
+      if (proj.lifeSec >= proj.maxLifeSec || pOutOfBounds) {
         this.playerProjectiles.splice(i, 1);
         continue;
       }
@@ -2122,7 +4415,8 @@ export class PolygonWorld {
         if (e.aiState === 'dead') continue;
         if (Math.hypot(proj.x - e.x, proj.z - e.z) <= e.radius + proj.radius) {
           const strike = rollStrikeDamage(sheet, this.combatRng, e.armor);
-          let finalDmg = strike.totalDamage * proj.damageMult;
+          const shockMult = e.ailments.shock ? 1 + e.ailments.shock.increasedDmgPct / 100 : 1.0;
+          let finalDmg = strike.totalDamage * proj.damageMult * shockMult;
           if (proj.extraLightningPct > 0) {
             finalDmg *= 1 + proj.extraLightningPct / 100;
           }
@@ -2136,28 +4430,32 @@ export class PolygonWorld {
             p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
           }
 
-          let targetKilled = false;
-          if (e.hp <= 0) {
-            e.aiState = 'dead';
-            e.deathTimer = 0;
-            e.deathImpactAngle = proj.angle;
-            e.deathImpulse = strike.isCrit ? 5.2 : 3.8;
-            e.vx = Math.sin(proj.angle) * e.deathImpulse;
-            e.vz = Math.cos(proj.angle) * e.deathImpulse;
-            p.xpRatio = (p.xpRatio + 0.14) % 1;
-            targetKilled = true;
-            this.grantFlaskChargesOnKill(1);
-          } else {
-            e.aiState = 'hitstun';
-            e.stateTimer = 0.16;
-            e.vx = Math.sin(proj.angle) * 2.2;
-            e.vz = Math.cos(proj.angle) * 2.2;
-          }
-
           const domType =
             proj.kind === 'arcane_bolt' && strike.dominantType === 'physical'
               ? 'lightning'
               : strike.dominantType;
+
+          let targetKilled = false;
+          if (e.hp <= 0) {
+            this.handleEnemyKilled(e, proj.angle, strike.isCrit, feedback);
+            targetKilled = true;
+          } else {
+            this.applyAilmentFromPlayerHit(
+              e,
+              sheet,
+              null,
+              domType,
+              Math.max(1, finalDmg / (strike.isCrit ? sheet.critMultiplierPct / 100 : 1)),
+              rounded,
+              strike.isCrit
+            );
+            if (e.rarity === 'normal') {
+              e.aiState = 'hitstun';
+              e.stateTimer = 0.16;
+              e.vx = Math.sin(proj.angle) * 2.2;
+              e.vz = Math.cos(proj.angle) * 2.2;
+            }
+          }
           feedback.hits.push({
             dummyId: e.id,
             targetKind: e.kind,
@@ -2230,7 +4528,7 @@ export class PolygonWorld {
     feedback: WorldStepFeedback
   ): void {
     const impactAngle = Math.atan2(this.player.position.x - e.x, this.player.position.z - e.z);
-    this.applyIncomingEnemyHit(e.name, e.level, e.damage, impactAngle, sheet, feedback);
+    this.applyIncomingEnemyHit(e.name, e.level, e.damage, impactAngle, sheet, feedback, e.mods);
   }
 
   private applyIncomingEnemyHit(
@@ -2239,7 +4537,8 @@ export class PolygonWorld {
     baseDamage: number,
     impactAngle: number,
     sheet: ComputedManualSheet,
-    feedback: WorldStepFeedback
+    feedback: WorldStepFeedback,
+    attackerMods?: readonly EnemyModId[]
   ): void {
     const p = this.player;
     const enemyAccuracy = 100 + attackerLevel * 12;
@@ -2258,7 +4557,8 @@ export class PolygonWorld {
       return;
     }
 
-    let dmg = baseDamage * this.combatRng.range(0.88, 1.14);
+    const shockTakenMult = p.ailments.shock ? 1 + p.ailments.shock.increasedDmgPct / 100 : 1.0;
+    let dmg = baseDamage * this.combatRng.range(0.88, 1.14) * shockTakenMult;
     let blocked = false;
     if (sheet.blockChancePct > 0 && this.combatRng.chance(sheet.blockChancePct / 100)) {
       blocked = true;
@@ -2277,6 +4577,27 @@ export class PolygonWorld {
     }
     if (rem > 0) {
       p.hp = Math.max(0, p.hp - rem);
+    }
+
+    // Apply Elite mod ailments to player when hit lands
+    if (!p.isDead && p.hp > 0 && attackerMods && attackerMods.length > 0) {
+      for (const mod of attackerMods) {
+        const ailment = ENEMY_MOD_META[mod]?.ailment;
+        if (!ailment) continue;
+        applyHitAilment(p.ailments, {
+          ailment,
+          baseHitDamage: baseDamage,
+          dealtDamage: finalDmg,
+          targetMaxHp: p.maxHp,
+          targetMaxEs: p.maxEnergyShield,
+          targetTier: 'player',
+          isCrit: false,
+          chancePct: 65,
+          statusEfficiencyPct: 0,
+          useBuildupOrbs: false,
+          rng: this.combatRng,
+        });
+      }
     }
 
     let knockedDown = false;
@@ -2346,11 +4667,19 @@ export class PolygonWorld {
         }
       }
     }
-    const radial = Math.hypot(e.x, e.z);
-    if (radial > this.arenaRadius - e.radius) {
-      const s = (this.arenaRadius - e.radius) / radial;
-      e.x *= s;
-      e.z *= s;
+    if (this.worldMode === 'sandbox') {
+      const radial = Math.hypot(e.x, e.z);
+      if (radial > this.arenaRadius - e.radius) {
+        const s = (this.arenaRadius - e.radius) / radial;
+        e.x *= s;
+        e.z *= s;
+      }
+    } else if (this.worldMode === 'village_hub') {
+      e.x = clamp(e.x, VILLAGE_HUB_BOUNDS.minX + e.radius + 1.2, VILLAGE_HUB_BOUNDS.maxX - e.radius - 1.2);
+      e.z = clamp(e.z, VILLAGE_HUB_BOUNDS.minZ + e.radius + 1.2, VILLAGE_HUB_BOUNDS.maxZ - e.radius - 1.2);
+    } else {
+      e.x = clamp(e.x, ACT1_BOUNDS.minX + e.radius + 1.5, ACT1_BOUNDS.maxX - e.radius - 1.5);
+      e.z = clamp(e.z, ACT1_BOUNDS.minZ + e.radius + 1.5, ACT1_BOUNDS.maxZ - e.radius - 1.5);
     }
   }
 
@@ -2503,7 +4832,8 @@ export class PolygonWorld {
       if (!isRadialNova && angleDiff > halfArcRad && centerDist > 0.85) continue;
 
       const strike = rollStrikeDamage(sheet, this.combatRng, e.armor);
-      let finalDmg = strike.totalDamage * dmgMult;
+      const shockMult = e.ailments.shock ? 1 + e.ailments.shock.increasedDmgPct / 100 : 1.0;
+      let finalDmg = strike.totalDamage * dmgMult * shockMult;
       if (compSkill?.extraLightningPct) {
         finalDmg *= 1 + compSkill.extraLightningPct / 100;
       }
@@ -2517,32 +4847,39 @@ export class PolygonWorld {
       this.lastHitEnemyId = e.id;
       this.lastHitEnemyTimer = 3.5;
 
+      const domType = compSkill?.def.forcedDominantElement ?? strike.dominantType;
       const kbDirX = centerDist > 1e-4 ? dx / centerDist : Math.sin(p.facingAngle);
       const kbDirZ = centerDist > 1e-4 ? dz / centerDist : Math.cos(p.facingAngle);
       if (e.hp <= 0) {
-        e.aiState = 'dead';
-        e.deathTimer = 0;
-        e.deathImpactAngle = Math.atan2(kbDirX, kbDirZ);
-        e.deathImpulse = strike.isCrit ? 5.6 : 3.9;
-        e.vx = kbDirX * (strike.isCrit ? 3.8 : 2.5);
-        e.vz = kbDirZ * (strike.isCrit ? 3.8 : 2.5);
-        p.xpRatio = (p.xpRatio + 0.12) % 1;
-        this.grantFlaskChargesOnKill(1);
+        this.handleEnemyKilled(e, Math.atan2(kbDirX, kbDirZ), strike.isCrit, feedback);
       } else {
-        e.aiState = 'hitstun';
-        e.stateTimer = 0.2;
-        e.vx = kbDirX * 2.6;
-        e.vz = kbDirZ * 2.6;
+        const preCritBase = strike.isCrit
+          ? finalDmg / Math.max(1.0, sheet.critMultiplierPct / 100)
+          : finalDmg;
+        this.applyAilmentFromPlayerHit(
+          e,
+          sheet,
+          compSkill,
+          domType,
+          Math.max(1, preCritBase),
+          roundedDmg,
+          strike.isCrit
+        );
+        if (e.rarity === 'normal') {
+          e.aiState = 'hitstun';
+          e.stateTimer = 0.2;
+          e.vx = kbDirX * 2.6;
+          e.vz = kbDirZ * 2.6;
+        }
       }
 
-      const domType = compSkill?.def.forcedDominantElement ?? strike.dominantType;
       totalDealt += roundedDmg;
       if (strike.isCrit) anyCrit = true;
 
       feedback.hits.push({
         dummyId: e.id,
         targetKind: e.kind,
-        isKill: e.aiState === 'dead',
+        isKill: e.hp <= 0,
         impactAngle: Math.atan2(kbDirX, kbDirZ),
         worldX: e.x,
         worldZ: e.z,
@@ -2556,7 +4893,6 @@ export class PolygonWorld {
 
     if (feedback.hits.length > 0) {
       this.hitstopTimer = sheet.weapon.isUnarmed ? 0.022 : 0.034;
-      p.xpRatio = (p.xpRatio + 0.035 * feedback.hits.length) % 1;
 
       if (pattern === 'basic_combo') {
         p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
@@ -2622,20 +4958,31 @@ export class PolygonWorld {
               this.lastHitEnemyId = e.id;
               this.lastHitEnemyTimer = 3.5;
               if (e.hp <= 0) {
-                e.aiState = 'dead';
-                e.deathTimer = 0;
-                e.deathImpactAngle = Math.atan2(e.x - p.position.x, e.z - p.position.z);
-                e.deathImpulse = 5.4;
-                p.xpRatio = (p.xpRatio + 0.12) % 1;
-                this.grantFlaskChargesOnKill(1);
+                this.handleEnemyKilled(
+                  e,
+                  Math.atan2(e.x - p.position.x, e.z - p.position.z),
+                  waveStrike.isCrit,
+                  feedback
+                );
               } else {
-                e.aiState = 'hitstun';
-                e.stateTimer = 0.22;
+                this.applyAilmentFromPlayerHit(
+                  e,
+                  sheet,
+                  null,
+                  'lightning',
+                  waveDmg,
+                  waveDmg,
+                  waveStrike.isCrit
+                );
+                if (e.rarity === 'normal') {
+                  e.aiState = 'hitstun';
+                  e.stateTimer = 0.22;
+                }
               }
               feedback.hits.push({
                 dummyId: e.id,
                 targetKind: e.kind,
-                isKill: e.aiState === 'dead',
+                isKill: e.hp <= 0,
                 impactAngle: Math.atan2(e.x - p.position.x, e.z - p.position.z),
                 worldX: e.x,
                 worldZ: e.z,
@@ -2727,12 +5074,36 @@ export class PolygonWorld {
         }
       }
 
-      const maxRadial = this.arenaRadius - p.radius;
-      const r = lengthVec2(p.position);
-      if (r > maxRadial && r > 1e-5) {
-        const scale = maxRadial / r;
-        p.position.x *= scale;
-        p.position.z *= scale;
+      if (this.worldMode === 'sandbox') {
+        const maxRadial = this.arenaRadius - p.radius;
+        const r = lengthVec2(p.position);
+        if (r > maxRadial && r > 1e-5) {
+          const scale = maxRadial / r;
+          p.position.x *= scale;
+          p.position.z *= scale;
+        }
+      } else if (this.worldMode === 'village_hub') {
+        p.position.x = clamp(
+          p.position.x,
+          VILLAGE_HUB_BOUNDS.minX + p.radius + 1.0,
+          VILLAGE_HUB_BOUNDS.maxX - p.radius - 1.0
+        );
+        p.position.z = clamp(
+          p.position.z,
+          VILLAGE_HUB_BOUNDS.minZ + p.radius + 1.0,
+          VILLAGE_HUB_BOUNDS.maxZ - p.radius - 1.0
+        );
+      } else {
+        p.position.x = clamp(
+          p.position.x,
+          ACT1_BOUNDS.minX + p.radius + 1.5,
+          ACT1_BOUNDS.maxX - p.radius - 1.5
+        );
+        p.position.z = clamp(
+          p.position.z,
+          ACT1_BOUNDS.minZ + p.radius + 1.5,
+          ACT1_BOUNDS.maxZ - p.radius - 1.5
+        );
       }
     }
   }

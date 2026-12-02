@@ -1,5 +1,5 @@
 import { AudioSettings } from '../../core/config/settings';
-import { ItemAudioMaterial } from '../../core/items/itemDefinitions';
+import { ItemAudioMaterial, ItemRarity } from '../../core/items/itemDefinitions';
 
 /**
  * Procedural WebAudio synthesizer for immersive material-based equipment sounds,
@@ -320,6 +320,103 @@ export class ProceduralSoundscape {
       g.connect(this.masterGain);
       osc.start(now);
       osc.stop(now + 0.31);
+    });
+  }
+
+  /**
+   * Path of Exile-style radiant ascending golden harmonic chord on Level-Up!
+   */
+  public playLevelUpChime(): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const v = this.settings.sfxVolume;
+
+    const chord = [293.66, 369.99, 440.0, 587.33, 880.0]; // D4, F#4, A4, D5, A5
+    chord.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const start = now + idx * 0.055;
+      const dur = 1.15 - idx * 0.08;
+      const osc = this.ctx.createOscillator();
+      osc.type = idx < 2 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.008, start + dur);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(v * (idx === 0 ? 0.26 : 0.18), start + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + dur + 0.03);
+    });
+  }
+
+  /**
+   * Distinct loot drop chimes: subtle clink (normal), crisp chime (magic), resonant bell (rare/gem).
+   */
+  public playLootDrop(rarity: ItemRarity | 'gem'): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const v = this.settings.sfxVolume;
+
+    if (rarity === 'normal') {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.09);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(v * 0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.11);
+      return;
+    }
+
+    const notes =
+      rarity === 'magic'
+        ? [523.25, 659.25]
+        : rarity === 'gem'
+          ? [587.33, 880.0, 1174.66]
+          : [440.0, 659.25, 880.0];
+    notes.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + idx * 0.045;
+      const dur = rarity === 'magic' ? 0.28 : 0.55;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t0);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(v * (rarity === 'magic' ? 0.18 : 0.24), t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    });
+  }
+
+  public playWeaponSwap(): void {
+    if (!this.ready() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const v = this.settings.sfxVolume;
+    [540, 820].forEach((f, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + i * 0.04;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t0);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.25, t0 + 0.09);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(v * 0.2, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.1);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.11);
     });
   }
 }

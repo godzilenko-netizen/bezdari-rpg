@@ -3,6 +3,7 @@ import {
   WeaponBaseTemplate,
   createZeroBonuses,
 } from '../combat/arpgManualStats';
+import { MAX_SKILL_GEM_LEVEL } from '../skills/activeSkillsAndSockets';
 import type { WeaponTier } from './weaponBaseCatalog';
 
 export {
@@ -32,7 +33,14 @@ export type EquipmentSlotId =
   | 'ring2'
   | 'cosmeticCloak'
   | 'flaskLife'
-  | 'flaskMana';
+  | 'flaskMana'
+  | 'skillGem';
+
+export interface SkillGemItemSpec {
+  kind: 'uncut' | 'level' | 'uncut_support' | 'jeweller_orb';
+  gemLevel?: number;
+  orbKind?: 'lesser' | 'greater' | 'perfect';
+}
 
 export type FlaskTier = 5 | 4 | 3 | 2 | 1;
 
@@ -660,13 +668,193 @@ export interface ItemDefinition {
   reqInt?: number;
   weapon?: WeaponBaseTemplate;
   flask?: FlaskSpec;
+  skillGem?: SkillGemItemSpec;
   defenseHeader?: ItemDefenseHeaderStats;
   affixes: ItemAffixDisplay[];
   applyBonuses?: (b: EquipmentStatBonuses) => void;
   flavorText: string;
 }
 
+export function createSkillGemItemDefinition(
+  kind: 'uncut' | 'level',
+  gemLevel = 2
+): ItemDefinition {
+  if (kind === 'uncut') {
+    return {
+      id: 'uncut_skill_gem',
+      name: 'Неогранённый камень умения',
+      typeLine: 'Камень умения • Огранка [K]',
+      slot: 'skillGem',
+      rarity: 'unique',
+      itemLevel: 1,
+      gridWidth: 1,
+      gridHeight: 1,
+      audioMaterial: 'jewelry',
+      iconGlyph: '💎',
+      skillGem: { kind: 'uncut' },
+      affixes: [
+        {
+          kind: 'implicit',
+          tier: 1,
+          modGroup: 'gem_uncut_use',
+          label: 'Вырезает новое активное умение из открытого Круга [K]',
+          rangeLabel: '1–4 гнезда',
+        },
+      ],
+      flavorText: 'Холодный самоцвет с пульсирующей жилой эфира. Ждёт руки мастера на Алтаре Огранки.',
+    };
+  }
+  const lvl = Math.max(2, Math.min(MAX_SKILL_GEM_LEVEL, Math.floor(gemLevel)));
+  return {
+    id: `skill_level_gem_${lvl}`,
+    name: `Камень уровня умения (Ур. ${lvl})`,
+    typeLine: `Камень повышения • До Ур. ${lvl} (макс. ${MAX_SKILL_GEM_LEVEL})`,
+    slot: 'skillGem',
+    rarity: 'rare',
+    itemLevel: lvl,
+    gridWidth: 1,
+    gridHeight: 1,
+    audioMaterial: 'jewelry',
+    iconGlyph: '⬆',
+    skillGem: { kind: 'level', gemLevel: lvl },
+    affixes: [
+      {
+        kind: 'implicit',
+        tier: 1,
+        modGroup: 'gem_level_use',
+        label: `Повышает уровень вырезанного умения до Ур. ${lvl} в окне [K]`,
+        rangeLabel: `Ур. ${lvl}`,
+      },
+    ],
+    flavorText: 'Гранёный кристалл силы, усиливающий уже изученный камень умения.',
+  };
+}
+
+export function createSupportGemItemDefinition(): ItemDefinition {
+  return {
+    id: 'uncut_support_gem',
+    name: 'Неогранённый камень поддержки',
+    typeLine: 'Камень поддержки • Огранка [K]',
+    slot: 'skillGem',
+    rarity: 'magic',
+    itemLevel: 1,
+    gridWidth: 1,
+    gridHeight: 1,
+    audioMaterial: 'jewelry',
+    iconGlyph: '💠',
+    skillGem: { kind: 'uncut_support' },
+    affixes: [
+      {
+        kind: 'implicit',
+        tier: 1,
+        modGroup: 'gem_uncut_support_use',
+        label: 'Открывает новый камень поддержки Силы, Ловкости или Интеллекта',
+        rangeLabel: '1 / 5 статов',
+      },
+    ],
+    flavorText: 'Чистая заготовка самоцвета, способная усилить любое активное умение.',
+  };
+}
+
+export function createJewellerOrbDefinition(
+  orbKind: 'lesser' | 'greater' | 'perfect'
+): ItemDefinition {
+  const cfg =
+    orbKind === 'lesser'
+      ? {
+          id: 'jeweller_orb_lesser',
+          name: 'Малая сфера ювелира',
+          typeLine: 'Сфера гнёзд • 2 → 3 гнезда',
+          rarity: 'magic' as ItemRarity,
+          glyph: '🔘',
+          desc: 'Увеличивает число гнёзд поддержки на камне умения до 3 в окне [G]',
+          range: '3 гнезда',
+          ilvl: 1,
+        }
+      : orbKind === 'greater'
+        ? {
+            id: 'jeweller_orb_greater',
+            name: 'Большая сфера ювелира',
+            typeLine: 'Сфера гнёзд • 3 → 4 гнезда',
+            rarity: 'rare' as ItemRarity,
+            glyph: '🪩',
+            desc: 'Увеличивает число гнёзд поддержки на камне умения до 4 в окне [G]',
+            range: '4 гнезда',
+            ilvl: 18,
+          }
+        : {
+            id: 'jeweller_orb_perfect',
+            name: 'Совершенная сфера ювелира',
+            typeLine: 'Сфера гнёзд • 4 → 5 гнёзд',
+            rarity: 'unique' as ItemRarity,
+            glyph: '🌟',
+            desc: 'Увеличивает число гнёзд поддержки на камне умения до максимума 5 в окне [G]',
+            range: '5 гнёзд',
+            ilvl: 42,
+          };
+
+  return {
+    id: cfg.id,
+    name: cfg.name,
+    typeLine: cfg.typeLine,
+    slot: 'skillGem',
+    rarity: cfg.rarity,
+    itemLevel: cfg.ilvl,
+    gridWidth: 1,
+    gridHeight: 1,
+    audioMaterial: 'jewelry',
+    iconGlyph: cfg.glyph,
+    skillGem: { kind: 'jeweller_orb', orbKind },
+    affixes: [
+      {
+        kind: 'implicit',
+        tier: 1,
+        modGroup: `jeweller_orb_${orbKind}`,
+        label: cfg.desc,
+        rangeLabel: cfg.range,
+      },
+    ],
+    flavorText: 'Редкая ремесленная сфера, прорезающая дополнительную грань в камне умения.',
+  };
+}
+
 export const ITEM_DEFINITIONS: Record<string, ItemDefinition> = {
+  uncut_skill_gem: createSkillGemItemDefinition('uncut'),
+  uncut_support_gem: createSupportGemItemDefinition(),
+  jeweller_orb_lesser: createJewellerOrbDefinition('lesser'),
+  jeweller_orb_greater: createJewellerOrbDefinition('greater'),
+  jeweller_orb_perfect: createJewellerOrbDefinition('perfect'),
+  ...Object.fromEntries(
+    Array.from({ length: MAX_SKILL_GEM_LEVEL - 1 }, (_, idx) => {
+      const lvl = idx + 2;
+      return [`skill_level_gem_${lvl}`, createSkillGemItemDefinition('level', lvl)];
+    })
+  ),
+  rusty_prologue_sword: {
+    id: 'rusty_prologue_sword',
+    name: 'Ржавый меч павшего солдата',
+    typeLine: 'Одноручный меч (T5)',
+    slot: 'mainHand',
+    rarity: 'normal',
+    itemLevel: 1,
+    gridWidth: 1,
+    gridHeight: 3,
+    audioMaterial: 'iron',
+    iconGlyph: '🗡',
+    visualWeaponKind: 'sword',
+    weaponTier: 5,
+    weapon: {
+      baseDamage: 12,
+      baseAttackSpeed: 1.48,
+      baseCritChancePct: 6.2,
+      range: 2.18,
+      cleaveArcDeg: 114,
+      addedDamageEffectiveness: 1.0,
+      isUnarmed: false,
+    },
+    affixes: [],
+    flavorText: 'Зазубренный строевой клинок с засохшей грязью на гарде. Ещё послужит живому.',
+  },
   wooden_sword: {
     id: 'wooden_sword',
     name: 'Тренировочный деревянный меч',
