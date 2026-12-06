@@ -3,10 +3,22 @@ import {
   AilmentType,
   applyHitAilment,
   createEmptyAilmentState,
-  defaultAilmentForDamageType,
   resetAilmentState,
   tickAilmentState,
 } from '../combat/ailmentSystem';
+import {
+  DeathStyle,
+  EnemySurfaceKind,
+  HitImpactRecord,
+  WeaponImpactWeight,
+  computeCameraKickStrength,
+  computeHitstopSec,
+  computeImpactPower,
+  computeRagdollLaunchSpeed,
+  getEnemyPhysicsProfile,
+  resolveDeathStyle,
+  resolveWeaponImpactWeight,
+} from '../combat/impactProfile';
 import {
   ComputedManualSheet,
   DAMAGE_TYPE_META,
@@ -17,6 +29,7 @@ import {
 } from '../combat/arpgManualStats';
 import { generateProceduralItem } from '../crafting/craftingAndGenerator';
 import { InventorySystem, ItemInstance, SpatialItemGrid } from '../inventory/inventorySystem';
+import { rollEnemyDropPlan } from '../loot/lootTable';
 import {
   ArmorBaseArchetypeId,
   ArmorVisualId,
@@ -63,12 +76,18 @@ import {
   ACT1_SPAWN_ZONES,
   ACT1_SWORD_POS,
   Act1StaticLayout,
+  DestructiblePropKind,
   PROLOGUE_SWORD_GATE_ID,
   VILLAGE_MAIN_GATE_ID,
   WorldMode,
   buildAct1StaticLayout,
 } from './act1Data';
 import { FogOfWarGrid } from './fogOfWarMap';
+import {
+  GroundSurfaceKind,
+  resolveGroundHeight,
+  resolveGroundSurface,
+} from './surfaceResolver';
 import {
   ALL_HUB_NPCS,
   HUB_NPC_DEFINITIONS,
@@ -244,6 +263,12 @@ export interface CombatHitFeedback {
   isUnarmed: boolean;
   dominantType: DamageType;
   colorHex: string;
+  weaponWeight: WeaponImpactWeight;
+  surfaceKind: EnemySurfaceKind | 'wood';
+  overkillRatio: number;
+  isArrow: boolean;
+  deathStyle?: DeathStyle;
+  cameraKickStrength: number;
 }
 
 export type EnemyAiState = 'idle' | 'chase' | 'windup' | 'attack' | 'recovery' | 'hitstun' | 'dead';
@@ -544,6 +569,10 @@ export interface EnemySimState {
   telegraphX?: number;
   telegraphZ?: number;
   telegraphAngle?: number;
+  lastImpact?: HitImpactRecord;
+  deathStyle?: DeathStyle;
+  impactSeq?: number;
+  aggroSoundPlayed?: boolean;
 }
 
 export interface PlayerHitTakenFeedback {
@@ -552,8 +581,35 @@ export interface PlayerHitTakenFeedback {
   evaded: boolean;
   knockedDown: boolean;
   killedPlayer: boolean;
+  esBroken: boolean;
+  impactAngle: number;
+  hpRatioAfter: number;
   worldX: number;
   worldZ: number;
+}
+
+export interface EnemyAudioEvent {
+  kind: 'aggro' | 'swing' | 'bow_shot' | 'brute_roar';
+  enemyKind: EnemyKind;
+  x: number;
+  z: number;
+}
+
+export interface DestructiblePropState {
+  id: string;
+  kind: DestructiblePropKind;
+  x: number;
+  z: number;
+  rotY: number;
+  radius: number;
+  broken: boolean;
+}
+
+export interface DestructibleBreakEvent {
+  id: string;
+  kind: DestructiblePropKind;
+  x: number;
+  z: number;
 }
 
 export interface SkillBurstVisualEvent {
@@ -589,6 +645,8 @@ export interface WorldStepFeedback {
   ailmentTicks: AilmentDotFeedback[];
   swingTriggered: boolean;
   swingIsUnarmed: boolean;
+  swingWeaponWeight: WeaponImpactWeight;
+  swingMode: 'melee' | 'bow_arrow' | 'arcane_bolt';
   dodgeTriggered: boolean;
   chestStateChanged: 'opened' | 'closed' | null;
   stationOpened: InteractiveStationKind | null;
@@ -596,12 +654,16 @@ export interface WorldStepFeedback {
   gateBashEvent?: { x: number; z: number };
   bossSlamEvent?: { x: number; z: number; radius: number; heavy?: boolean };
   bossChargeDustEvent?: { x: number; z: number };
+  corpseImpulses: Array<{ x: number; z: number; radius: number; force: number }>;
+  enemyAudioEvents: EnemyAudioEvent[];
+  brokenDestructibles: DestructibleBreakEvent[];
 }
 
 export interface PlayerInputCommand {
   moveRight: number;
   moveForward: number;
   sprint?: boolean;
+  standStill?: boolean;
   cameraAzimuthRad: number;
   aimWorldPoint?: Vec2;
   attackRequested?: boolean;
@@ -693,6 +755,7 @@ export interface PlayerSimState {
 export interface InterpolatedPlayerView {
   appearanceId: CharacterAppearanceId;
   position: Vec2;
+  groundY: number;
   velocity: Vec2;
   speedRatio: number;
   facingAngle: number;
@@ -786,6 +849,7 @@ export class PolygonWorld {
 
   public readonly dummies: TrainingDummyState[] = [];
   public readonly enemies: EnemySimState[] = [];
+  public readonly destructibles: DestructiblePropState[] = [];
   public readonly projectiles: EnemyProjectile[] = [];
   public readonly playerProjectiles: PlayerProjectile[] = [];
   public readonly groundLoot: GroundLootDrop[] = [];
@@ -828,9 +892,15 @@ export class PolygonWorld {
   private nextEnemySeq = 1;
   private nextProjectileSeq = 1;
   private nextLootSeq = 1;
+  private nextImpactSeq = 1;
+  private normalLootDryStreak = 0;
   private tickCounter = 0;
   private lastFidgetWasScratch = false;
   private hitstopTimer = 0;
+  private bufferedDodgeTimer = 0;
+  private bufferedSkillSlot: HotbarSlotId | null = null;
+  private bufferedSkillTimer = 0;
+  private bufferedAimPoint: Vec2 | undefined = undefined;
   private pendingStationApproach: InteractiveStationKind | null = null;
   private pendingLootPickupId: string | null = null;
   private pendingLevelUpEvents: LevelUpVisualEvent[] = [];
@@ -1039,6 +1109,8 @@ export class PolygonWorld {
     this.pendingStationApproach = null;
     this.enemies.length = 0;
     this.dummies.length = 0;
+    this.clearInputBuffers();
+    this.normalLootDryStreak = 0;
     this.projectiles.length = 0;
     this.playerProjectiles.length = 0;
     this.groundLoot.length = 0;
@@ -1053,8 +1125,20 @@ export class PolygonWorld {
     this.vendorShop.regenerateAllStock(this.inventory.getLevel(), this.seed);
     this.colliders.length = 0;
     this.props.length = 0;
+    this.destructibles.length = 0;
     for (const c of this.act1Layout.colliders) {
       this.colliders.push({ ...c });
+    }
+    for (const d of this.act1Layout.destructibles) {
+      this.destructibles.push({
+        id: d.id,
+        kind: d.kind,
+        x: d.x,
+        z: d.z,
+        rotY: d.rotY,
+        radius: d.radius,
+        broken: false,
+      });
     }
 
     this.fogOfWar.reset();
@@ -1168,6 +1252,8 @@ export class PolygonWorld {
     this.pendingStationApproach = null;
     this.enemies.length = 0;
     this.dummies.length = 0;
+    this.clearInputBuffers();
+    this.normalLootDryStreak = 0;
     this.projectiles.length = 0;
     this.playerProjectiles.length = 0;
     this.groundLoot.length = 0;
@@ -1220,6 +1306,7 @@ export class PolygonWorld {
    */
   public returnToAct1FromHub(): void {
     this.worldMode = 'act1_prologue';
+    this.clearInputBuffers();
     this.closeAllStations();
     this.activeHubNpc = null;
     this.pendingHubNpcApproach = null;
@@ -1227,6 +1314,8 @@ export class PolygonWorld {
     this.pendingStationApproach = null;
     this.enemies.length = 0;
     this.dummies.length = 0;
+    this.clearInputBuffers();
+    this.normalLootDryStreak = 0;
     this.projectiles.length = 0;
     this.playerProjectiles.length = 0;
     this.groundLoot.length = 0;
@@ -2670,7 +2759,6 @@ export class PolygonWorld {
   public spawnLootForEnemy(enemy: EnemySimState, feedback?: WorldStepFeedback): GroundLootDrop[] {
     const spawned: GroundLootDrop[] = [];
     const isAct1 = this.worldMode === 'act1_prologue';
-    // In Act 1 Prologue/Tract, the entire location is strictly Level 1!
     const ilvlBonus = isAct1
       ? 0
       : enemy.rarity === 'magic'
@@ -2680,138 +2768,53 @@ export class PolygonWorld {
           : 0;
     const dropIlvl = isAct1 ? 1 : clamp(enemy.level + ilvlBonus, 1, 80);
 
-    // Guaranteed Level-1 Gate Mini-Boss rewards so player unlocks their first Skill + Support Gem + Magic/Rare gear!
-    if (isAct1 && enemy.rarity === 'boss' && enemy.kind === 'zombie_brute') {
-      const bossGold = Math.floor(this.combatRng.range(48, 62));
+    const plan = rollEnemyDropPlan({
+      worldMode: this.worldMode,
+      enemyRarity: enemy.rarity,
+      enemyKind: enemy.kind,
+      enemyLevel: enemy.level,
+      normalDryStreak: this.normalLootDryStreak,
+      rng: this.combatRng,
+    });
+    this.normalLootDryStreak = plan.nextNormalDryStreak;
+
+    for (const rar of plan.equipRarities) {
       spawned.push(
-        this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'gold_coins', amount: bossGold }, feedback)
+        this.spawnGroundDrop(
+          enemy.x,
+          enemy.z,
+          { kind: 'equipment', item: this.createDroppedEquipment(dropIlvl, rar) },
+          feedback
+        )
       );
+    }
+
+    if (plan.skillGemKind === 'uncut_skill_gem') {
       spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_skill_gem' }, feedback));
+    } else if (plan.skillGemKind === 'skill_level_gem') {
+      const gemLvl = computeDroppedSkillGemLevel(enemy.level, plan.skillGemLevelBonus);
+      spawned.push(
+        this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'skill_level_gem', gemLevel: gemLvl }, feedback)
+      );
+    }
+
+    if (plan.dropSupportGem) {
       spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_support_gem' }, feedback));
+    }
+
+    if (plan.jewellerOrb !== 'none') {
+      spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: plan.jewellerOrb }, feedback));
+    }
+
+    if (plan.goldAmount > 0) {
       spawned.push(
         this.spawnGroundDrop(
           enemy.x,
           enemy.z,
-          { kind: 'equipment', item: this.createDroppedEquipment(1, 'rare') },
+          { kind: 'gold_coins', amount: plan.goldAmount },
           feedback
         )
       );
-      spawned.push(
-        this.spawnGroundDrop(
-          enemy.x,
-          enemy.z,
-          { kind: 'equipment', item: this.createDroppedEquipment(1, 'magic') },
-          feedback
-        )
-      );
-      return spawned;
-    }
-
-    if (enemy.rarity === 'normal') {
-      if (this.combatRng.chance(0.62)) {
-        const rar: ItemRarity = this.combatRng.chance(0.1)
-          ? 'rare'
-          : this.combatRng.chance(0.35)
-            ? 'magic'
-            : 'normal';
-        spawned.push(
-          this.spawnGroundDrop(
-            enemy.x,
-            enemy.z,
-            { kind: 'equipment', item: this.createDroppedEquipment(dropIlvl, rar) },
-            feedback
-          )
-        );
-      }
-      if (this.combatRng.chance(0.2)) {
-        if (this.combatRng.chance(0.42)) {
-          spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_skill_gem' }, feedback));
-        } else {
-          const gemLvl = computeDroppedSkillGemLevel(enemy.level, 0);
-          spawned.push(
-            this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'skill_level_gem', gemLevel: gemLvl }, feedback)
-          );
-        }
-      }
-    } else if (enemy.rarity === 'magic') {
-      const count = this.combatRng.chance(0.55) ? 2 : 1;
-      for (let i = 0; i < count; i++) {
-        const rar: ItemRarity = this.combatRng.chance(0.28) ? 'rare' : 'magic';
-        spawned.push(
-          this.spawnGroundDrop(
-            enemy.x,
-            enemy.z,
-            { kind: 'equipment', item: this.createDroppedEquipment(dropIlvl, rar) },
-            feedback
-          )
-        );
-      }
-      if (this.combatRng.chance(0.5)) {
-        if (this.combatRng.chance(0.45)) {
-          spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_skill_gem' }, feedback));
-        } else {
-          const gemLvl = computeDroppedSkillGemLevel(enemy.level, 1);
-          spawned.push(
-            this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'skill_level_gem', gemLevel: gemLvl }, feedback)
-          );
-        }
-      }
-    } else {
-      // Rare / Boss: guaranteed 2-3 items (at least 1 Rare) + guaranteed Skill Gem or Level Gem
-      const count = enemy.rarity === 'boss' ? 4 : this.combatRng.chance(0.5) ? 3 : 2;
-      for (let i = 0; i < count; i++) {
-        const rar: ItemRarity = i === 0 ? 'rare' : this.combatRng.chance(0.55) ? 'rare' : 'magic';
-        spawned.push(
-          this.spawnGroundDrop(
-            enemy.x,
-            enemy.z,
-            { kind: 'equipment', item: this.createDroppedEquipment(dropIlvl, rar) },
-            feedback
-          )
-        );
-      }
-      if (this.combatRng.chance(0.5)) {
-        spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_skill_gem' }, feedback));
-      } else {
-        const gemLvl = computeDroppedSkillGemLevel(enemy.level, 2);
-        spawned.push(
-          this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'skill_level_gem', gemLevel: gemLvl }, feedback)
-        );
-      }
-    }
-
-    // Separate PoE 2 Support Gem drops + tiered Rare Jeweller's Orbs (2->3, 3->4, 4->5 sockets!)
-    const supportChance = enemy.rarity === 'normal' ? 0.14 : enemy.rarity === 'magic' ? 0.34 : 0.65;
-    if (this.combatRng.chance(supportChance)) {
-      spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'uncut_support_gem' }, feedback));
-    }
-    const orbBaseChance = enemy.rarity === 'normal' ? 0.04 : enemy.rarity === 'magic' ? 0.12 : 0.28;
-    if (this.combatRng.chance(orbBaseChance)) {
-      if (enemy.level >= 42 && this.combatRng.chance(0.14)) {
-        spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'jeweller_orb_perfect' }, feedback));
-      } else if (enemy.level >= 18 && this.combatRng.chance(0.32)) {
-        spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'jeweller_orb_greater' }, feedback));
-      } else {
-        spawned.push(this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'jeweller_orb_lesser' }, feedback));
-      }
-    }
-
-    // Balanced Gold Coin Drops on Enemy Kill!
-    if (enemy.rarity === 'boss') {
-      const bossGold = Math.floor(this.combatRng.range(48, 62));
-      spawned.push(
-        this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'gold_coins', amount: bossGold }, feedback)
-      );
-    } else {
-      const goldChance = isAct1 ? 0.85 : 0.7;
-      if (this.combatRng.chance(goldChance)) {
-        const minG = enemy.rarity === 'rare' ? 16 : enemy.rarity === 'magic' ? 9 : 3;
-        const maxG = enemy.rarity === 'rare' ? 26 : enemy.rarity === 'magic' ? 15 : 8;
-        const amt = Math.floor(this.combatRng.range(minG, maxG + 0.99));
-        spawned.push(
-          this.spawnGroundDrop(enemy.x, enemy.z, { kind: 'gold_coins', amount: amt }, feedback)
-        );
-      }
     }
 
     return spawned;
@@ -3015,18 +3018,77 @@ export class PolygonWorld {
     }
   }
 
+  private recordEnemyHitImpact(
+    e: EnemySimState,
+    opts: {
+      angle: number;
+      damage: number;
+      hpBefore: number;
+      weaponWeight: WeaponImpactWeight;
+      damageType: DamageType;
+      isCrit: boolean;
+      isArrow: boolean;
+      isDot: boolean;
+      hitHeightRatio?: number;
+    }
+  ): HitImpactRecord {
+    const isKill = e.hp <= 0;
+    const overkillRatio = isKill
+      ? clamp((opts.damage - Math.max(0, opts.hpBefore)) / Math.max(1, e.maxHp), 0, 2.0)
+      : 0;
+    const power = computeImpactPower(opts.weaponWeight, opts.isCrit, overkillRatio, opts.isDot);
+    const rec: HitImpactRecord = {
+      seq: this.nextImpactSeq++,
+      angle: opts.angle,
+      power,
+      weaponWeight: opts.weaponWeight,
+      damageType: opts.damageType,
+      isCrit: opts.isCrit,
+      isKill,
+      isArrow: opts.isArrow,
+      isDot: opts.isDot,
+      overkillRatio,
+      hitHeightRatio: opts.hitHeightRatio ?? 0.62,
+    };
+    e.lastImpact = rec;
+    e.impactSeq = rec.seq;
+    return rec;
+  }
+
   private handleEnemyKilled(
     e: EnemySimState,
     impactAngle: number,
     isCrit: boolean,
-    feedback: WorldStepFeedback
+    feedback: WorldStepFeedback,
+    impact?: HitImpactRecord
   ): void {
+    const isFrozen = Boolean(e.ailments.freeze);
+    const isIgnited = Boolean(e.ailments.ignite);
+    const profile = getEnemyPhysicsProfile(e.kind);
+    const finalImpact: HitImpactRecord =
+      impact ??
+      e.lastImpact ?? {
+        seq: this.nextImpactSeq++,
+        angle: impactAngle,
+        power: isCrit ? 1.25 : 0.9,
+        weaponWeight: 'medium',
+        damageType: 'physical',
+        isCrit,
+        isKill: true,
+        isArrow: false,
+        isDot: false,
+        overkillRatio: 0,
+        hitHeightRatio: 0.62,
+      };
+
     e.aiState = 'dead';
     e.deathTimer = 0;
     e.deathImpactAngle = impactAngle;
-    e.deathImpulse = isCrit ? 5.6 : 3.9;
-    e.vx = Math.sin(impactAngle) * (isCrit ? 3.8 : 2.5);
-    e.vz = Math.cos(impactAngle) * (isCrit ? 3.8 : 2.5);
+    e.deathStyle = resolveDeathStyle(finalImpact, isFrozen, isIgnited);
+    e.deathImpulse = computeRagdollLaunchSpeed(finalImpact, profile.mass);
+    // Keep simulation root anchored on death so ArticulatedRagdoll owns 100% of displacement & wall bounces
+    e.vx = 0;
+    e.vz = 0;
     resetAilmentState(e.ailments);
 
     if (e.kind === 'zombie_brute') {
@@ -3046,19 +3108,19 @@ export class PolygonWorld {
     e: EnemySimState,
     sheet: ComputedManualSheet,
     compSkill: ComputedActiveSkillStats | null,
-    dominantType: DamageType,
     preCritBaseDmg: number,
     dealtDmg: number,
-    isCrit: boolean
+    isCrit: boolean,
+    explicitAilment?: { tag: AilmentType; chancePct: number }
   ): void {
-    const skillTag = compSkill?.def.ailmentTag;
-    const ailment: AilmentType | null =
-      skillTag ?? defaultAilmentForDamageType(dominantType);
+    // Per COMBAT_MANUAL.md §2: weapons & basic attacks NEVER inflict ailments passively;
+    // statuses come strictly from explicit abilities (ailmentTag) or class/passive mechanics.
+    const ailment: AilmentType | undefined = explicitAilment?.tag ?? compSkill?.def.ailmentTag;
     if (!ailment) return;
 
-    const baseChance =
-      compSkill?.def.ailmentChancePct ??
-      (isCrit ? 100 : dominantType === 'physical' ? 22 : 45);
+    const baseChance = explicitAilment?.chancePct ?? compSkill?.def.ailmentChancePct ?? 0;
+    if (baseChance <= 0) return;
+
     const useBuildupOrbs = e.rarity !== 'normal';
 
     applyHitAilment(e.ailments, {
@@ -3150,7 +3212,23 @@ export class PolygonWorld {
     }
     this.projectiles.length = 0;
     this.playerProjectiles.length = 0;
+    this.clearInputBuffers();
     this.logger.info('Combat', 'PLAYER_RESPAWNED', 'Hero respawned at Sanctuary center');
+  }
+
+  public clearInputBuffers(): void {
+    this.bufferedDodgeTimer = 0;
+    this.bufferedSkillSlot = null;
+    this.bufferedSkillTimer = 0;
+    this.bufferedAimPoint = undefined;
+  }
+
+  public getGroundSurfaceAt(x: number, z: number): GroundSurfaceKind {
+    return resolveGroundSurface(this.worldMode, x, z);
+  }
+
+  public getGroundHeightAt(x: number, z: number): number {
+    return resolveGroundHeight(this.worldMode, x, z);
   }
 
   public step(input: PlayerInputCommand, dt = PolygonWorld.FIXED_DT): WorldStepFeedback {
@@ -3166,11 +3244,39 @@ export class PolygonWorld {
       ailmentTicks: [],
       swingTriggered: false,
       swingIsUnarmed: false,
+      swingWeaponWeight: 'light',
+      swingMode: 'melee',
       dodgeTriggered: false,
       chestStateChanged: null,
       stationOpened: null,
       stationClosed: null,
+      corpseImpulses: [],
+      enemyAudioEvents: [],
+      brokenDestructibles: [],
     };
+
+    // Decay & capture short ~150ms input buffer BEFORE hitstop/intro checks so presses during hitstop aren't lost!
+    this.bufferedDodgeTimer = Math.max(0, this.bufferedDodgeTimer - dt);
+    if (this.bufferedSkillTimer > 0) {
+      this.bufferedSkillTimer = Math.max(0, this.bufferedSkillTimer - dt);
+      if (this.bufferedSkillTimer === 0) {
+        this.bufferedSkillSlot = null;
+      }
+    }
+    if (!this.introCameraActive && !this.player.isDead) {
+      if (input.dodgeRequested) {
+        this.bufferedDodgeTimer = 0.16;
+      }
+      if (input.requestedSkillSlot) {
+        this.bufferedSkillSlot = input.requestedSkillSlot;
+        this.bufferedSkillTimer = 0.15;
+        this.bufferedAimPoint = input.aimWorldPoint;
+      } else if (input.attackRequested && !this.bufferedSkillSlot) {
+        this.bufferedSkillSlot = 'LMB';
+        this.bufferedSkillTimer = 0.13;
+        this.bufferedAimPoint = input.aimWorldPoint;
+      }
+    }
 
     if (this.pendingLevelUpEvents.length > 0) {
       feedback.levelUps.push(...this.pendingLevelUpEvents);
@@ -3425,6 +3531,7 @@ export class PolygonWorld {
       p.position.x += p.velocity.x * dt;
       p.position.z += p.velocity.z * dt;
       this.resolveCollisions(p);
+      this.checkDestructibleRollSmash(p.position.x, p.position.z, p.radius, feedback);
       p.strideBlend = damp(p.strideBlend, 0, 14, dt);
       p.isSprinting = false;
       p.isAttacking = false;
@@ -3433,12 +3540,14 @@ export class PolygonWorld {
       return feedback;
     }
 
-    let wishDir = screenInputToIsoWorld(
-      clamp(input.moveRight, -1, 1),
-      clamp(input.moveForward, -1, 1),
-      input.cameraAzimuthRad
-    );
-    const manualMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
+    let wishDir = input.standStill
+      ? { x: 0, z: 0 }
+      : screenInputToIsoWorld(
+          clamp(input.moveRight, -1, 1),
+          clamp(input.moveForward, -1, 1),
+          input.cameraAzimuthRad
+        );
+    const manualMoveInput = !input.standStill && (wishDir.x !== 0 || wishDir.z !== 0);
     const anySkillRequest = Boolean(input.attackRequested || input.requestedSkillSlot);
 
     if (manualMoveInput || input.dodgeRequested || anySkillRequest) {
@@ -3500,15 +3609,19 @@ export class PolygonWorld {
 
     const hasMoveInput = wishDir.x !== 0 || wishDir.z !== 0;
 
-    // 1. DODGE ROLL TRIGGER (Cancel Window strictly in Recovery >= 40%)
+    // 1. DODGE ROLL TRIGGER (Cancel Window strictly in Recovery >= 40% + Input Buffer!)
     const canCancelCurrentAttack = !p.isAttacking || p.attackImpactApplied;
+    const dodgeWanted = Boolean(input.dodgeRequested || this.bufferedDodgeTimer > 0);
     if (
-      input.dodgeRequested &&
+      dodgeWanted &&
       !p.isDodging &&
       canCancelCurrentAttack &&
       p.dodgeCharges > 0 &&
       p.postDodgeDelay <= 0
     ) {
+      this.bufferedDodgeTimer = 0;
+      this.bufferedSkillSlot = null;
+      this.bufferedSkillTimer = 0;
       p.dodgeCharges--;
       p.isDodging = true;
       p.dodgeElapsed = 0;
@@ -3560,6 +3673,7 @@ export class PolygonWorld {
       p.position.x += p.velocity.x * dt;
       p.position.z += p.velocity.z * dt;
       this.resolveCollisions(p);
+      this.checkDestructibleRollSmash(p.position.x, p.position.z, p.radius, feedback);
       this.checkStationAutoClose(feedback);
 
       p.strideBlend = damp(p.strideBlend, 0.25, 10, dt);
@@ -3571,14 +3685,24 @@ export class PolygonWorld {
       return feedback;
     }
 
-    // 3. ACTIVE SKILL / UNIVERSAL 3-HIT LMB TRIGGER
+    // 3. ACTIVE SKILL / UNIVERSAL 3-HIT LMB TRIGGER (with ~150ms Input Buffer!)
     const requestedSlot: HotbarSlotId | null =
-      input.requestedSkillSlot ?? (input.attackRequested ? 'LMB' : null);
+      input.requestedSkillSlot ??
+      (input.attackRequested ? 'LMB' : this.bufferedSkillSlot);
+    const effectiveAimPoint = input.aimWorldPoint ?? this.bufferedAimPoint;
 
     if (requestedSlot && !p.isAttacking && p.attackCooldown <= 0) {
       const bindings = this.inventory.getHotbarBindings();
       const boundSkillId = bindings[requestedSlot];
       const compSkill = boundSkillId ? this.inventory.getComputedActiveSkill(boundSkillId) : null;
+      const mainVisual = this.inventory.getEquipped('mainHand')?.def.visualWeaponKind ?? 'none';
+      const isHeavySkill = Boolean(
+        compSkill &&
+          (compSkill.def.pattern === 'qi_nova' ||
+            compSkill.def.pattern === 'frost_whirl' ||
+            compSkill.def.pattern === 'seven_strikes' ||
+            compSkill.totalDamageMultiplier >= 1.35)
+      );
 
       // Fallback to basic LMB strike if LMB is unbound
       if (compSkill) {
@@ -3588,14 +3712,29 @@ export class PolygonWorld {
           if (compSkill.finalCooldownSec > 0) {
             p.skillCooldowns[compSkill.def.id] = compSkill.finalCooldownSec;
           }
-          this.beginSkillSwing(p, sheet, compSkill, input.aimWorldPoint);
+          this.beginSkillSwing(p, sheet, compSkill, effectiveAimPoint);
+          this.bufferedSkillSlot = null;
+          this.bufferedSkillTimer = 0;
           feedback.swingTriggered = true;
           feedback.swingIsUnarmed = sheet.weapon.isUnarmed;
+          feedback.swingWeaponWeight = resolveWeaponImpactWeight(mainVisual, isHeavySkill);
+          feedback.swingMode =
+            compSkill.def.pattern === 'basic_combo' &&
+            (sheet.weapon.attackMode === 'bow_arrow' || sheet.weapon.attackMode === 'arcane_bolt')
+              ? sheet.weapon.attackMode
+              : 'melee';
         }
       } else if (requestedSlot === 'LMB') {
-        this.beginSkillSwing(p, sheet, null, input.aimWorldPoint);
+        this.beginSkillSwing(p, sheet, null, effectiveAimPoint);
+        this.bufferedSkillSlot = null;
+        this.bufferedSkillTimer = 0;
         feedback.swingTriggered = true;
         feedback.swingIsUnarmed = sheet.weapon.isUnarmed;
+        feedback.swingWeaponWeight = resolveWeaponImpactWeight(mainVisual, false);
+        feedback.swingMode =
+          sheet.weapon.attackMode === 'bow_arrow' || sheet.weapon.attackMode === 'arcane_bolt'
+            ? sheet.weapon.attackMode
+            : 'melee';
       }
     }
 
@@ -3632,7 +3771,7 @@ export class PolygonWorld {
     }
 
     // 5. SPRINT STAMINA
-    const wantsSprint = Boolean(input.sprint) && manualMoveInput && !p.isAttacking;
+    const wantsSprint = Boolean(input.sprint) && manualMoveInput && !p.isAttacking && !input.standStill;
     const canSprint = wantsSprint && p.stamina > 0;
     p.isSprinting = canSprint;
 
@@ -3663,10 +3802,20 @@ export class PolygonWorld {
     let targetVx = wishDir.x * maxSpeed;
     let targetVz = wishDir.z * maxSpeed;
 
-    if (p.isAttacking && p.activeSkillPattern === 'dash_palm' && p.attackElapsed < p.attackDuration * 0.52) {
+    if (
+      p.isAttacking &&
+      p.activeSkillPattern === 'dash_palm' &&
+      !input.standStill &&
+      p.attackElapsed < p.attackDuration * 0.52
+    ) {
       targetVx = p.skillDashVel.x;
       targetVz = p.skillDashVel.z;
-    } else if (p.isAttacking && !hasMoveInput && p.attackElapsed < p.attackDuration * 0.34) {
+    } else if (
+      p.isAttacking &&
+      !hasMoveInput &&
+      !input.standStill &&
+      p.attackElapsed < p.attackDuration * 0.34
+    ) {
       // Crisp micro-step forward into every universal 3-hit LMB strike!
       targetVx = Math.sin(p.facingAngle) * 2.35;
       targetVz = Math.cos(p.facingAngle) * 2.35;
@@ -3693,6 +3842,12 @@ export class PolygonWorld {
     if (hasMoveInput && !p.isAttacking) {
       const desiredYaw = Math.atan2(wishDir.x, wishDir.z);
       p.facingAngle = dampAngle(p.facingAngle, desiredYaw, 15.0, dt);
+    } else if (input.standStill && input.aimWorldPoint && !p.isAttacking) {
+      const adx = input.aimWorldPoint.x - p.position.x;
+      const adz = input.aimWorldPoint.z - p.position.z;
+      if (Math.hypot(adx, adz) > 0.1) {
+        p.facingAngle = dampAngle(p.facingAngle, Math.atan2(adx, adz), 18.0, dt);
+      }
     }
 
     const speedRatio = clamp(actualSpeed / p.baseMoveSpeed, 0, 1.45);
@@ -3784,6 +3939,7 @@ export class PolygonWorld {
       const isEnemyMoving = Math.hypot(e.vx, e.vz) > 0.2;
       const eAil = tickAilmentState(e.ailments, dt, isEnemyMoving, e.resistances);
       if (eAil.totalDotDamage > 0) {
+        const hpBefore = e.hp;
         e.hp = Math.max(0, e.hp - eAil.totalDotDamage);
         if (eAil.floatingDotPopup) {
           feedback.ailmentTicks.push({
@@ -3796,7 +3952,18 @@ export class PolygonWorld {
           });
         }
         if (e.hp <= 0) {
-          this.handleEnemyKilled(e, e.facingAngle + Math.PI, false, feedback);
+          const dotType: DamageType = eAil.fireDot > 0 ? 'fire' : 'chaos';
+          const impact = this.recordEnemyHitImpact(e, {
+            angle: e.facingAngle + Math.PI,
+            damage: eAil.totalDotDamage,
+            hpBefore,
+            weaponWeight: 'light',
+            damageType: dotType,
+            isCrit: false,
+            isArrow: false,
+            isDot: true,
+          });
+          this.handleEnemyKilled(e, e.facingAngle + Math.PI, false, feedback, impact);
           continue;
         }
       }
@@ -3832,6 +3999,15 @@ export class PolygonWorld {
       if (canSeePlayer) {
         e.lookTargetX = p.position.x;
         e.lookTargetZ = p.position.z;
+        if (!e.aggroSoundPlayed) {
+          e.aggroSoundPlayed = true;
+          feedback.enemyAudioEvents.push({
+            kind: 'aggro',
+            enemyKind: e.kind,
+            x: e.x,
+            z: e.z,
+          });
+        }
       }
 
       if (!this.enemiesAggressive || p.isDead) {
@@ -4001,12 +4177,19 @@ export class PolygonWorld {
             const impactX = e.x + Math.sin(ang) * 1.35;
             const impactZ = e.z + Math.cos(ang) * 1.35;
             this.cameraShakeIntensity = hitArenaWall ? 0.52 : 0.44;
+            const slamRad = hitArenaWall ? 2.9 : 2.5;
             feedback.bossSlamEvent = {
               x: impactX,
               z: impactZ,
-              radius: hitArenaWall ? 2.9 : 2.5,
+              radius: slamRad,
               heavy: true,
             };
+            feedback.corpseImpulses.push({
+              x: impactX,
+              z: impactZ,
+              radius: slamRad + 1.5,
+              force: 5.2,
+            });
             if (
               !e.bruteChargeHitPlayer &&
               !isPlayerInvuln &&
@@ -4031,6 +4214,12 @@ export class PolygonWorld {
           e.attackImpactApplied = true;
           if (e.kind === 'skeleton_archer') {
             this.fireEnemyArrow(e, angleToPlayer);
+            feedback.enemyAudioEvents.push({
+              kind: 'bow_shot',
+              enemyKind: e.kind,
+              x: e.x,
+              z: e.z,
+            });
           } else if (e.kind === 'zombie_brute') {
             const bKind = e.bruteAttackKind ?? 'club_swing';
             if (bKind === 'overhead_smash') {
@@ -4038,6 +4227,7 @@ export class PolygonWorld {
               const tz = e.telegraphZ ?? e.z + Math.cos(e.facingAngle) * 2.4;
               this.cameraShakeIntensity = 0.56;
               feedback.bossSlamEvent = { x: tx, z: tz, radius: 3.2, heavy: true };
+              feedback.corpseImpulses.push({ x: tx, z: tz, radius: 4.7, force: 5.4 });
               if (!isPlayerInvuln && Math.hypot(p.position.x - tx, p.position.z - tz) <= 3.0 + p.radius * 0.35) {
                 this.applyIncomingEnemyHit(e.name, e.level, 22, e.facingAngle, sheet, feedback, e.mods);
               }
@@ -4047,6 +4237,7 @@ export class PolygonWorld {
               const sz = e.z + Math.cos(e.facingAngle) * 2.1;
               this.cameraShakeIntensity = 0.24;
               feedback.bossSlamEvent = { x: sx, z: sz, radius: 1.85, heavy: false };
+              feedback.corpseImpulses.push({ x: sx, z: sz, radius: 3.2, force: 3.2 });
               if (
                 !isPlayerInvuln &&
                 dist <= 3.05 + p.radius &&
@@ -4055,8 +4246,16 @@ export class PolygonWorld {
                 this.applyIncomingEnemyHit(e.name, e.level, e.damage, e.facingAngle, sheet, feedback, e.mods);
               }
             }
-          } else if (dist <= e.attackRange + p.radius + 0.35 && !isPlayerInvuln) {
-            this.resolveEnemyStrikeOnPlayer(e, sheet, feedback);
+          } else {
+            feedback.enemyAudioEvents.push({
+              kind: 'swing',
+              enemyKind: e.kind,
+              x: e.x,
+              z: e.z,
+            });
+            if (dist <= e.attackRange + p.radius + 0.35 && !isPlayerInvuln) {
+              this.resolveEnemyStrikeOnPlayer(e, sheet, feedback);
+            }
           }
         }
         if (e.stateTimer >= e.attackDuration) {
@@ -4122,6 +4321,12 @@ export class PolygonWorld {
             e.facingAngle = angleToPlayer;
             e.bruteChargeHitPlayer = false;
             e.bruteWallStun = false;
+            feedback.enemyAudioEvents.push({
+              kind: 'brute_roar',
+              enemyKind: e.kind,
+              x: e.x,
+              z: e.z,
+            });
           } else if (wantSmash) {
             e.bruteAttackKind = 'overhead_smash';
             e.windupDuration = 1.3;
@@ -4130,6 +4335,12 @@ export class PolygonWorld {
             const clampDist = Math.min(dist, 3.6);
             e.telegraphX = e.x + Math.sin(angleToPlayer) * clampDist;
             e.telegraphZ = e.z + Math.cos(angleToPlayer) * clampDist;
+            feedback.enemyAudioEvents.push({
+              kind: 'brute_roar',
+              enemyKind: e.kind,
+              x: e.x,
+              z: e.z,
+            });
           } else {
             e.bruteAttackKind = 'club_swing';
             e.windupDuration = 0.65;
@@ -4421,6 +4632,7 @@ export class PolygonWorld {
             finalDmg *= 1 + proj.extraLightningPct / 100;
           }
           const rounded = Math.max(1, Math.round(finalDmg));
+          const hpBefore = e.hp;
           e.hp = Math.max(0, e.hp - rounded);
           e.hitFlash = 1.0;
           this.lastHitEnemyId = e.id;
@@ -4434,17 +4646,28 @@ export class PolygonWorld {
             proj.kind === 'arcane_bolt' && strike.dominantType === 'physical'
               ? 'lightning'
               : strike.dominantType;
+          const isArrow = proj.kind === 'bow_arrow';
+          const projWeight: WeaponImpactWeight = isArrow ? 'light' : 'medium';
+          const impact = this.recordEnemyHitImpact(e, {
+            angle: proj.angle,
+            damage: rounded,
+            hpBefore,
+            weaponWeight: projWeight,
+            damageType: domType,
+            isCrit: strike.isCrit,
+            isArrow,
+            isDot: false,
+          });
 
           let targetKilled = false;
           if (e.hp <= 0) {
-            this.handleEnemyKilled(e, proj.angle, strike.isCrit, feedback);
+            this.handleEnemyKilled(e, proj.angle, strike.isCrit, feedback, impact);
             targetKilled = true;
           } else {
             this.applyAilmentFromPlayerHit(
               e,
               sheet,
               null,
-              domType,
               Math.max(1, finalDmg / (strike.isCrit ? sheet.critMultiplierPct / 100 : 1)),
               rounded,
               strike.isCrit
@@ -4456,6 +4679,7 @@ export class PolygonWorld {
               e.vz = Math.cos(proj.angle) * 2.2;
             }
           }
+          const profile = getEnemyPhysicsProfile(e.kind);
           feedback.hits.push({
             dummyId: e.id,
             targetKind: e.kind,
@@ -4469,6 +4693,12 @@ export class PolygonWorld {
             dominantType: domType,
             colorHex:
               proj.kind === 'arcane_bolt' ? '#7dd3fc' : DAMAGE_TYPE_META[domType].hexColor,
+            weaponWeight: projWeight,
+            surfaceKind: profile.surfaceKind,
+            overkillRatio: impact.overkillRatio,
+            isArrow,
+            deathStyle: targetKilled ? e.deathStyle : undefined,
+            cameraKickStrength: computeCameraKickStrength(projWeight, strike.isCrit, targetKilled),
           });
           consumed = true;
           break;
@@ -4477,6 +4707,16 @@ export class PolygonWorld {
       if (consumed) {
         this.playerProjectiles.splice(i, 1);
         continue;
+      }
+
+      // 1b. Smash breakable Act 1 props (arrows & bolts punch cleanly through crates/urns)
+      if (this.worldMode === 'act1_prologue' && this.destructibles.length > 0) {
+        for (const prop of this.destructibles) {
+          if (prop.broken) continue;
+          if (Math.hypot(proj.x - prop.x, proj.z - prop.z) <= prop.radius + proj.radius + 0.16) {
+            this.breakDestructibleProp(prop, feedback);
+          }
+        }
       }
 
       // 2. Check hit against training dummies
@@ -4498,6 +4738,7 @@ export class PolygonWorld {
             proj.kind === 'arcane_bolt' && strike.dominantType === 'physical'
               ? 'lightning'
               : strike.dominantType;
+          const projWeight: WeaponImpactWeight = proj.kind === 'bow_arrow' ? 'light' : 'medium';
           feedback.hits.push({
             dummyId: d.id,
             targetKind: 'dummy',
@@ -4511,6 +4752,11 @@ export class PolygonWorld {
             dominantType: domType,
             colorHex:
               proj.kind === 'arcane_bolt' ? '#7dd3fc' : DAMAGE_TYPE_META[domType].hexColor,
+            weaponWeight: projWeight,
+            surfaceKind: 'wood',
+            overkillRatio: 0,
+            isArrow: proj.kind === 'bow_arrow',
+            cameraKickStrength: computeCameraKickStrength(projWeight, strike.isCrit, false),
           });
           consumed = true;
           break;
@@ -4551,6 +4797,9 @@ export class PolygonWorld {
         evaded: true,
         knockedDown: false,
         killedPlayer: false,
+        esBroken: false,
+        impactAngle,
+        hpRatioAfter: p.maxHp > 0 ? p.hp / p.maxHp : 1,
         worldX: p.position.x,
         worldZ: p.position.z,
       });
@@ -4569,12 +4818,14 @@ export class PolygonWorld {
     const finalDmg = Math.max(1, Math.round(dmg * (1 - armorDr)));
 
     p.timeSinceLastHit = 0;
+    const hadEsBefore = p.energyShield > 0;
     let rem = finalDmg;
     if (p.energyShield > 0) {
       const esAbsorb = Math.min(p.energyShield, rem);
       p.energyShield -= esAbsorb;
       rem -= esAbsorb;
     }
+    const esBroken = hadEsBefore && p.energyShield <= 0;
     if (rem > 0) {
       p.hp = Math.max(0, p.hp - rem);
     }
@@ -4635,6 +4886,9 @@ export class PolygonWorld {
       evaded: false,
       knockedDown,
       killedPlayer,
+      esBroken,
+      impactAngle,
+      hpRatioAfter: p.maxHp > 0 ? p.hp / p.maxHp : 0,
       worldX: p.position.x,
       worldZ: p.position.z,
     });
@@ -4720,6 +4974,64 @@ export class PolygonWorld {
     }
   }
 
+  private breakDestructibleProp(prop: DestructiblePropState, feedback: WorldStepFeedback): void {
+    if (prop.broken) return;
+    prop.broken = true;
+    feedback.brokenDestructibles.push({
+      id: prop.id,
+      kind: prop.kind,
+      x: prop.x,
+      z: prop.z,
+    });
+
+    // Lean reward roll: small chance of 1–3 coins or +1 flask charge, never floods loot
+    if (this.combatRng.chance(0.26)) {
+      const amt = this.combatRng.int(1, 3);
+      this.spawnGroundDrop(prop.x, prop.z, { kind: 'gold_coins', amount: amt }, feedback);
+    } else if (this.combatRng.chance(0.18)) {
+      this.grantFlaskChargesOnKill(1);
+    }
+  }
+
+  private checkDestructibleRollSmash(
+    px: number,
+    pz: number,
+    pRadius: number,
+    feedback: WorldStepFeedback
+  ): void {
+    if (this.worldMode !== 'act1_prologue' || this.destructibles.length === 0) return;
+    for (const prop of this.destructibles) {
+      if (prop.broken) continue;
+      if (Math.hypot(prop.x - px, prop.z - pz) <= pRadius + prop.radius + 0.22) {
+        this.breakDestructibleProp(prop, feedback);
+      }
+    }
+  }
+
+  private checkDestructibleMeleeSmash(
+    px: number,
+    pz: number,
+    facingAngle: number,
+    effRange: number,
+    isRadialNova: boolean,
+    halfArcRad: number,
+    feedback: WorldStepFeedback
+  ): void {
+    if (this.worldMode !== 'act1_prologue' || this.destructibles.length === 0) return;
+    for (const prop of this.destructibles) {
+      if (prop.broken) continue;
+      const dx = prop.x - px;
+      const dz = prop.z - pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > effRange + prop.radius + 0.32) continue;
+      if (!isRadialNova && dist > 0.35) {
+        const angleTo = Math.atan2(dx, dz);
+        if (Math.abs(wrapAngle(angleTo - facingAngle)) > halfArcRad + 0.28) continue;
+      }
+      this.breakDestructibleProp(prop, feedback);
+    }
+  }
+
   private executeStrikeImpact(
     sheet: ComputedManualSheet,
     compSkill: ComputedActiveSkillStats | null,
@@ -4760,19 +5072,34 @@ export class PolygonWorld {
       return;
     }
 
+    const mainVisual = this.inventory.getEquipped('mainHand')?.def.visualWeaponKind ?? 'none';
+    const isHeavySkill = Boolean(isRadialNova || (compSkill && dmgMult >= 1.35));
+    const meleeWeight = resolveWeaponImpactWeight(mainVisual, isHeavySkill);
+
     // Visual 3D Ring Burst for Non-basic skills!
     if (pattern !== 'basic_combo') {
       const burstColor = compSkill?.def.accentHex ?? '#63B3ED';
+      const bx = p.position.x + (isRadialNova ? 0 : Math.sin(p.facingAngle) * 1.15);
+      const bz = p.position.z + (isRadialNova ? 0 : Math.cos(p.facingAngle) * 1.15);
       feedback.skillBursts.push({
-        x: p.position.x + (isRadialNova ? 0 : Math.sin(p.facingAngle) * 1.15),
-        z: p.position.z + (isRadialNova ? 0 : Math.cos(p.facingAngle) * 1.15),
+        x: bx,
+        z: bz,
         radius: effRange,
         colorHex: burstColor,
       });
+      if (isRadialNova || isHeavySkill) {
+        feedback.corpseImpulses.push({
+          x: bx,
+          z: bz,
+          radius: effRange + 1.2,
+          force: isHeavySkill ? 4.2 : 2.8,
+        });
+      }
     }
 
     let totalDealt = 0;
     let anyCrit = false;
+    let maxHitstop = 0;
 
     for (const d of this.dummies) {
       const dx = d.x - p.position.x;
@@ -4816,7 +5143,13 @@ export class PolygonWorld {
         isUnarmed: sheet.weapon.isUnarmed,
         dominantType: domType,
         colorHex: DAMAGE_TYPE_META[domType].hexColor,
+        weaponWeight: meleeWeight,
+        surfaceKind: 'wood',
+        overkillRatio: 0,
+        isArrow: false,
+        cameraKickStrength: computeCameraKickStrength(meleeWeight, strike.isCrit, false),
       });
+      maxHitstop = Math.max(maxHitstop, computeHitstopSec(meleeWeight, strike.isCrit, false));
     }
 
     // Strike living enemies (Goblins) in range & arc!
@@ -4842,6 +5175,7 @@ export class PolygonWorld {
       }
       const roundedDmg = Math.max(1, Math.floor(finalDmg));
 
+      const hpBefore = e.hp;
       e.hp = Math.max(0, e.hp - roundedDmg);
       e.hitFlash = 1.0;
       this.lastHitEnemyId = e.id;
@@ -4850,8 +5184,21 @@ export class PolygonWorld {
       const domType = compSkill?.def.forcedDominantElement ?? strike.dominantType;
       const kbDirX = centerDist > 1e-4 ? dx / centerDist : Math.sin(p.facingAngle);
       const kbDirZ = centerDist > 1e-4 ? dz / centerDist : Math.cos(p.facingAngle);
-      if (e.hp <= 0) {
-        this.handleEnemyKilled(e, Math.atan2(kbDirX, kbDirZ), strike.isCrit, feedback);
+      const impactAngle = Math.atan2(kbDirX, kbDirZ);
+      const impact = this.recordEnemyHitImpact(e, {
+        angle: impactAngle,
+        damage: roundedDmg,
+        hpBefore,
+        weaponWeight: meleeWeight,
+        damageType: domType,
+        isCrit: strike.isCrit,
+        isArrow: false,
+        isDot: false,
+      });
+
+      const isKill = e.hp <= 0;
+      if (isKill) {
+        this.handleEnemyKilled(e, impactAngle, strike.isCrit, feedback, impact);
       } else {
         const preCritBase = strike.isCrit
           ? finalDmg / Math.max(1.0, sheet.critMultiplierPct / 100)
@@ -4860,7 +5207,6 @@ export class PolygonWorld {
           e,
           sheet,
           compSkill,
-          domType,
           Math.max(1, preCritBase),
           roundedDmg,
           strike.isCrit
@@ -4876,11 +5222,12 @@ export class PolygonWorld {
       totalDealt += roundedDmg;
       if (strike.isCrit) anyCrit = true;
 
+      const profile = getEnemyPhysicsProfile(e.kind);
       feedback.hits.push({
         dummyId: e.id,
         targetKind: e.kind,
-        isKill: e.hp <= 0,
-        impactAngle: Math.atan2(kbDirX, kbDirZ),
+        isKill,
+        impactAngle,
         worldX: e.x,
         worldZ: e.z,
         damage: roundedDmg,
@@ -4888,11 +5235,28 @@ export class PolygonWorld {
         isUnarmed: sheet.weapon.isUnarmed,
         dominantType: domType,
         colorHex: DAMAGE_TYPE_META[domType].hexColor,
+        weaponWeight: meleeWeight,
+        surfaceKind: profile.surfaceKind,
+        overkillRatio: impact.overkillRatio,
+        isArrow: false,
+        deathStyle: isKill ? e.deathStyle : undefined,
+        cameraKickStrength: computeCameraKickStrength(meleeWeight, strike.isCrit, isKill),
       });
+      maxHitstop = Math.max(maxHitstop, computeHitstopSec(meleeWeight, strike.isCrit, isKill));
     }
 
+    this.checkDestructibleMeleeSmash(
+      p.position.x,
+      p.position.z,
+      p.facingAngle,
+      effRange,
+      isRadialNova,
+      halfArcRad,
+      feedback
+    );
+
     if (feedback.hits.length > 0) {
-      this.hitstopTimer = sheet.weapon.isUnarmed ? 0.022 : 0.034;
+      this.hitstopTimer = Math.max(this.hitstopTimer, maxHitstop);
 
       if (pattern === 'basic_combo') {
         p.mana = clamp(p.mana + sheet.manaOnHit, 0, p.maxMana);
@@ -4920,6 +5284,12 @@ export class PolygonWorld {
             radius: sheet.skillMods.qiWaveRadius,
             colorHex: '#63B3ED',
           });
+          feedback.corpseImpulses.push({
+            x: p.position.x,
+            z: p.position.z,
+            radius: sheet.skillMods.qiWaveRadius + 0.8,
+            force: 3.8,
+          });
           for (const d of this.dummies) {
             if (Math.hypot(d.x - p.position.x, d.z - p.position.z) <= sheet.skillMods.qiWaveRadius + d.radius) {
               const waveStrike = rollStrikeDamage(sheet, this.combatRng, 0);
@@ -4942,6 +5312,11 @@ export class PolygonWorld {
                 isUnarmed: true,
                 dominantType: 'lightning',
                 colorHex: DAMAGE_TYPE_META.lightning.hexColor,
+                weaponWeight: 'medium',
+                surfaceKind: 'wood',
+                overkillRatio: 0,
+                isArrow: false,
+                cameraKickStrength: computeCameraKickStrength('medium', waveStrike.isCrit, false),
               });
             }
           }
@@ -4953,23 +5328,30 @@ export class PolygonWorld {
                 1,
                 Math.floor(waveStrike.totalDamage * sheet.skillMods.qiWaveDamageMultiplier)
               );
+              const hpBefore = e.hp;
               e.hp = Math.max(0, e.hp - waveDmg);
               e.hitFlash = 1.0;
               this.lastHitEnemyId = e.id;
               this.lastHitEnemyTimer = 3.5;
-              if (e.hp <= 0) {
-                this.handleEnemyKilled(
-                  e,
-                  Math.atan2(e.x - p.position.x, e.z - p.position.z),
-                  waveStrike.isCrit,
-                  feedback
-                );
+              const waveAngle = Math.atan2(e.x - p.position.x, e.z - p.position.z);
+              const waveImpact = this.recordEnemyHitImpact(e, {
+                angle: waveAngle,
+                damage: waveDmg,
+                hpBefore,
+                weaponWeight: 'medium',
+                damageType: 'lightning',
+                isCrit: waveStrike.isCrit,
+                isArrow: false,
+                isDot: false,
+              });
+              const waveKilled = e.hp <= 0;
+              if (waveKilled) {
+                this.handleEnemyKilled(e, waveAngle, waveStrike.isCrit, feedback, waveImpact);
               } else {
                 this.applyAilmentFromPlayerHit(
                   e,
                   sheet,
                   null,
-                  'lightning',
                   waveDmg,
                   waveDmg,
                   waveStrike.isCrit
@@ -4979,11 +5361,12 @@ export class PolygonWorld {
                   e.stateTimer = 0.22;
                 }
               }
+              const profile = getEnemyPhysicsProfile(e.kind);
               feedback.hits.push({
                 dummyId: e.id,
                 targetKind: e.kind,
-                isKill: e.hp <= 0,
-                impactAngle: Math.atan2(e.x - p.position.x, e.z - p.position.z),
+                isKill: waveKilled,
+                impactAngle: waveAngle,
                 worldX: e.x,
                 worldZ: e.z,
                 damage: waveDmg,
@@ -4991,6 +5374,12 @@ export class PolygonWorld {
                 isUnarmed: true,
                 dominantType: 'lightning',
                 colorHex: DAMAGE_TYPE_META.lightning.hexColor,
+                weaponWeight: 'medium',
+                surfaceKind: profile.surfaceKind,
+                overkillRatio: waveImpact.overkillRatio,
+                isArrow: false,
+                deathStyle: waveKilled ? e.deathStyle : undefined,
+                cameraKickStrength: computeCameraKickStrength('medium', waveStrike.isCrit, waveKilled),
               });
             }
           }
@@ -5198,9 +5587,11 @@ export class PolygonWorld {
     const k = clamp(alpha, 0, 1);
     const speed = lengthVec2(p.velocity);
 
+    const interpPos = lerpVec2(p.prevPosition, p.position, k);
     return {
       appearanceId: p.appearanceId,
-      position: lerpVec2(p.prevPosition, p.position, k),
+      position: interpPos,
+      groundY: this.getGroundHeightAt(interpPos.x, interpPos.z),
       velocity: cloneVec2(p.velocity),
       speedRatio: clamp(speed / p.baseMoveSpeed, 0, 1.45),
       facingAngle: lerpAngle(p.prevFacingAngle, p.facingAngle, k),

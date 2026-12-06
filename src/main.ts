@@ -52,6 +52,7 @@ class BezdariGameApplication {
   private lastFrameTime = performance.now();
   private smoothedFps = 60;
   private diagTimer = 0;
+  private zoomSaveTimer: number | null = null;
   private cachedSaveSnapshot: SaveGameSnapshotV1 | null = null;
 
   constructor() {
@@ -102,6 +103,7 @@ class BezdariGameApplication {
 
   private completeZoneTransition(bannerText: string): void {
     this.clearAllInput();
+    this.ui.triggerZoneFade();
     this.soundscape.playLevelUpChime();
     void this.world.initNavigation();
     this.renderer.syncEnvironmentMode('GAMEPLAY');
@@ -411,6 +413,7 @@ class BezdariGameApplication {
     this.lmbQueuedPulse = false;
     this.queuedSkillSlot = undefined;
     this.dodgeQueuedPulse = false;
+    this.world?.clearInputBuffers();
     this.ui?.setAltInspectHeld(false);
     this.ui?.setTabMapHeld(false);
   }
@@ -487,6 +490,9 @@ class BezdariGameApplication {
     window.addEventListener(
       'keydown',
       (e) => {
+        if (this.ui.isListeningForKeybind()) {
+          return;
+        }
         this.soundscape.unlockAndStart();
 
         if (e.key === 'Alt') {
@@ -558,49 +564,51 @@ class BezdariGameApplication {
           !this.stateMachine.isSettingsOpen() &&
           !this.ui.isCodexModalOpen()
         ) {
-          if (e.code === 'Digit1' && !e.repeat) {
+          const kb = this.settings.keybinds;
+
+          if (e.code === kb.flaskLife && !e.repeat) {
             e.preventDefault();
             const res = this.world.useFlask('flaskLife');
             if (res.ok) this.soundscape.playUiClick(true);
             return;
           }
 
-          if (e.code === 'Digit2' && !e.repeat) {
+          if (e.code === kb.flaskMana && !e.repeat) {
             e.preventDefault();
             const res = this.world.useFlask('flaskMana');
             if (res.ok) this.soundscape.playUiClick(true);
             return;
           }
 
-          if (e.code === 'KeyP' && !e.repeat) {
+          if (e.code === kb.passives && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();
             this.ui.toggleBuildWindow('passives');
             return;
           }
 
-          if (e.code === 'KeyK' && !e.repeat) {
+          if (e.code === kb.skills && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();
             this.ui.toggleBuildWindow('active_tree');
             return;
           }
 
-          if (e.code === 'KeyG' && !e.repeat) {
+          if (e.code === kb.sockets && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();
             this.ui.toggleBuildWindow('sockets');
             return;
           }
 
-          if (e.code === 'KeyI' && !e.repeat) {
+          if (e.code === kb.inventory && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();
             this.ui.toggleInventory();
             return;
           }
 
-          if (e.code === 'KeyX' && !e.repeat) {
+          if (e.code === kb.swapWeapon && !e.repeat) {
             e.preventDefault();
             this.world.inventory.swapWeaponSet();
             this.world.syncVitalsWithEquipment();
@@ -610,34 +618,44 @@ class BezdariGameApplication {
             return;
           }
 
-          if (e.code === 'KeyC' && !e.repeat) {
+          if (e.code === kb.stats && !e.repeat) {
             e.preventDefault();
             this.soundscape.playUiClick();
             this.ui.toggleStatsSheet();
             return;
           }
 
-          if (e.code === 'Space' && !e.repeat) {
+          if (e.code === kb.dodge && !e.repeat) {
             e.preventDefault();
             this.dodgeQueuedPulse = true;
             return;
           }
 
-          // Active combat skill hotkeys (Q, E when bound, R, T, V)
-          if (
-            !this.ui.isAnyBuildWindowOpen() &&
-            (e.code === 'KeyQ' ||
-              e.code === 'KeyR' ||
-              e.code === 'KeyT' ||
-              e.code === 'KeyV') &&
-            !e.repeat
-          ) {
-            e.preventDefault();
-            this.queuedSkillSlot = e.code as HotbarSlotId;
-            return;
+          // Active combat skill hotkeys (remappable Q, R, T, V)
+          if (!this.ui.isAnyBuildWindowOpen() && !e.repeat) {
+            if (e.code === kb.skillQ) {
+              e.preventDefault();
+              this.queuedSkillSlot = 'KeyQ';
+              return;
+            }
+            if (e.code === kb.skillR) {
+              e.preventDefault();
+              this.queuedSkillSlot = 'KeyR';
+              return;
+            }
+            if (e.code === kb.skillT) {
+              e.preventDefault();
+              this.queuedSkillSlot = 'KeyT';
+              return;
+            }
+            if (e.code === kb.skillV) {
+              e.preventDefault();
+              this.queuedSkillSlot = 'KeyV';
+              return;
+            }
           }
 
-          if (e.code === 'KeyE' && !e.repeat) {
+          if (e.code === kb.skillE && !e.repeat) {
             e.preventDefault();
             if (!this.ui.isAnyBuildWindowOpen() && this.world.inventory.getHotbarBindings().KeyE) {
               this.queuedSkillSlot = 'KeyE';
@@ -658,7 +676,7 @@ class BezdariGameApplication {
             return;
           }
 
-          if (e.code === 'KeyF' && !e.repeat) {
+          if (e.code === kb.interact && !e.repeat) {
             e.preventDefault();
             if (this.world.worldMode === 'act1_prologue' || this.world.worldMode === 'village_hub') {
               this.handleAct1KeyInteraction();
@@ -675,7 +693,7 @@ class BezdariGameApplication {
             return;
           }
 
-          if (e.code === 'Tab') {
+          if (e.code === kb.map) {
             e.preventDefault();
             if (!e.repeat) {
               this.ui.setTabMapHeld(true);
@@ -711,7 +729,18 @@ class BezdariGameApplication {
           return;
         }
 
-        if (MOVEMENT_KEY_CODES.has(e.code)) {
+        const kb = this.settings.keybinds;
+        if (
+          MOVEMENT_KEY_CODES.has(e.code) ||
+          e.code === kb.moveUp ||
+          e.code === kb.moveDown ||
+          e.code === kb.moveLeft ||
+          e.code === kb.moveRight ||
+          e.code === kb.sprint ||
+          e.code === kb.standStill ||
+          e.code === 'ControlLeft' ||
+          e.code === 'ControlRight'
+        ) {
           this.keysDown.add(e.code);
         }
       },
@@ -724,7 +753,7 @@ class BezdariGameApplication {
         if (e.key === 'Alt') {
           this.ui.setAltInspectHeld(false);
         }
-        if (e.code === 'Tab') {
+        if (e.code === this.settings.keybinds.map || e.code === 'Tab') {
           e.preventDefault();
           this.ui.setTabMapHeld(false);
         }
@@ -732,6 +761,10 @@ class BezdariGameApplication {
         if (e.key === 'Shift') {
           this.keysDown.delete('ShiftLeft');
           this.keysDown.delete('ShiftRight');
+        }
+        if (e.key === 'Control') {
+          this.keysDown.delete('ControlLeft');
+          this.keysDown.delete('ControlRight');
         }
       },
       { capture: true }
@@ -766,8 +799,14 @@ class BezdariGameApplication {
           5.6,
           21.5
         );
-        this.renderer.applySettings(this.settings);
-        void this.bridge.saveSettings(this.settings);
+        this.renderer.setTargetZoom(this.settings.gameplay.cameraZoom);
+        if (this.zoomSaveTimer !== null) {
+          window.clearTimeout(this.zoomSaveTimer);
+        }
+        this.zoomSaveTimer = window.setTimeout(() => {
+          this.zoomSaveTimer = null;
+          void this.bridge.saveSettings(this.settings);
+        }, 350);
       },
       { passive: true }
     );
@@ -777,19 +816,25 @@ class BezdariGameApplication {
     });
   }
 
-  private readMovementAxes(): { right: number; forward: number; sprint: boolean } {
+  private readMovementAxes(): { right: number; forward: number; sprint: boolean; standStill: boolean } {
     if (typeof document.hasFocus === 'function' && !document.hasFocus()) {
       if (this.keysDown.size > 0) this.clearAllInput();
-      return { right: 0, forward: 0, sprint: false };
+      return { right: 0, forward: 0, sprint: false, standStill: false };
     }
 
-    const w = this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp') ? 1 : 0;
-    const s = this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown') ? 1 : 0;
-    const d = this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight') ? 1 : 0;
-    const a = this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft') ? 1 : 0;
-    const sprint = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+    const kb = this.settings.keybinds;
+    const w = this.keysDown.has(kb.moveUp) || this.keysDown.has('ArrowUp') ? 1 : 0;
+    const s = this.keysDown.has(kb.moveDown) || this.keysDown.has('ArrowDown') ? 1 : 0;
+    const d = this.keysDown.has(kb.moveRight) || this.keysDown.has('ArrowRight') ? 1 : 0;
+    const a = this.keysDown.has(kb.moveLeft) || this.keysDown.has('ArrowLeft') ? 1 : 0;
+    const sprint =
+      this.keysDown.has(kb.sprint) ||
+      (kb.sprint === 'ShiftLeft' && this.keysDown.has('ShiftRight'));
+    const standStill =
+      this.keysDown.has(kb.standStill) ||
+      (kb.standStill === 'ControlLeft' && this.keysDown.has('ControlRight'));
 
-    return { right: d - a, forward: w - s, sprint };
+    return { right: d - a, forward: w - s, sprint, standStill };
   }
 
   private readonly frameLoop = (now: number): void => {
@@ -810,6 +855,7 @@ class BezdariGameApplication {
       const azimuthRad = (this.settings.gameplay.cameraAzimuthDeg * Math.PI) / 180;
       const aimWorld: Vec2 | undefined =
         this.renderer.screenToGroundXZ(this.pointerScreen.x, this.pointerScreen.y) ?? undefined;
+      this.renderer.setCursorAimWorld(this.ui.isAnyBuildWindowOpen() ? null : (aimWorld ?? null));
 
       let safetySteps = 0;
       while (this.simAccumulator >= fixedDt && safetySteps < 6) {
@@ -819,6 +865,7 @@ class BezdariGameApplication {
             moveRight: axes.right,
             moveForward: axes.forward,
             sprint: axes.sprint,
+            standStill: axes.standStill,
             cameraAzimuthRad: azimuthRad,
             aimWorldPoint: aimWorld,
             attackRequested: this.lmbHeld || this.lmbQueuedPulse,
@@ -842,10 +889,14 @@ class BezdariGameApplication {
 
         if (stepOut.dodgeTriggered) {
           this.soundscape.playDodgeRoll();
-          this.renderer.environment.spawnFootstepDust(
-            this.world.player.position,
+          const px = this.world.player.position.x;
+          const pz = this.world.player.position.z;
+          this.renderer.impactVfx.spawnFootstepSurface(
+            px,
+            pz,
             this.world.player.facingAngle,
             0,
+            this.world.getGroundSurfaceAt(px, pz),
             true
           );
         }
@@ -854,12 +905,8 @@ class BezdariGameApplication {
         }
         for (const burst of stepOut.skillBursts) {
           this.soundscape.playSkillBurst();
-          this.renderer.environment.spawnSkillBurstEffect(
-            burst.x,
-            burst.z,
-            burst.radius,
-            burst.colorHex
-          );
+          const ringHex = parseInt(burst.colorHex.replace('#', ''), 16) || 0x90cdf4;
+          this.renderer.impactVfx.spawnSkillRing(burst.x, burst.z, burst.radius, ringHex);
         }
         if (stepOut.gateBashEvent) {
           this.soundscape.playDummyImpact(true, false);
@@ -880,32 +927,28 @@ class BezdariGameApplication {
             stepOut.bossSlamEvent.heavy ?? true
           );
         }
+        for (const imp of stepOut.corpseImpulses) {
+          this.renderer.applyCorpseImpulse(imp.x, imp.z, imp.radius, imp.force);
+        }
+        for (const br of stepOut.brokenDestructibles) {
+          this.renderer.spawnAct1Splinters(br.x, br.z, br.kind === 'urn' ? 7 : 10);
+          this.soundscape.playEquipMaterial(br.kind === 'urn' ? 'jewelry' : 'wood', false);
+        }
         for (const hit of stepOut.hits) {
           this.soundscape.playDummyImpact(hit.isCrit, hit.isUnarmed);
           this.renderer.triggerHeroHitRecoil(hit.isCrit);
-          if (
-            hit.targetKind === 'goblin' ||
-            hit.targetKind === 'zombie_basic' ||
-            hit.targetKind === 'zombie_brute'
-          ) {
-            this.renderer.environment.spawnBloodImpact(
-              hit.worldX,
-              hit.worldZ,
-              hit.impactAngle,
-              hit.isCrit,
-              hit.isKill
-            );
-            this.renderer.addHeroBloodSplatter(hit.isKill);
-          } else if (hit.targetKind === 'skeleton_archer') {
-            this.renderer.environment.spawnBoneShatter(
-              hit.worldX,
-              hit.worldZ,
-              hit.impactAngle,
-              hit.isCrit,
-              hit.isKill
-            );
-          } else {
+          this.renderer.spawnCombatImpact(hit);
+          if (hit.targetKind === 'dummy') {
             this.renderer.environment.spawnDummyHitSplinters(hit.worldX, hit.worldZ, hit.isCrit);
+          } else {
+            this.renderer.triggerCameraKick(hit.impactAngle, hit.cameraKickStrength);
+            if (
+              hit.targetKind === 'goblin' ||
+              hit.targetKind === 'zombie_basic' ||
+              hit.targetKind === 'zombie_brute'
+            ) {
+              this.renderer.addHeroBloodSplatter(hit.isKill);
+            }
           }
           this.ui.spawnFloatingDamage(
             hit.worldX,
@@ -923,12 +966,24 @@ class BezdariGameApplication {
             this.ui.spawnFloatingDamage(ph.worldX, ph.worldZ, `Блок (${ph.damage})`, false, '#90cdf4');
           } else {
             this.soundscape.playDummyImpact(ph.knockedDown || ph.killedPlayer, true);
+            this.renderer.triggerHeroHurtFlinch(
+              ph.impactAngle,
+              ph.knockedDown || ph.killedPlayer || ph.esBroken
+            );
+            if (ph.esBroken) {
+              this.renderer.impactVfx.spawnShieldBreak(ph.worldX, ph.worldZ);
+              this.ui.triggerScreenDamageFlash('es_break');
+            } else {
+              this.ui.triggerScreenDamageFlash(ph.knockedDown || ph.killedPlayer ? 'heavy' : 'hit');
+            }
             this.ui.spawnFloatingDamage(ph.worldX, ph.worldZ, `-${ph.damage}`, false, '#fc8181');
             if (ph.knockedDown) {
-              this.renderer.environment.spawnFootstepDust(
-                this.world.player.position,
+              this.renderer.impactVfx.spawnFootstepSurface(
+                this.world.player.position.x,
+                this.world.player.position.z,
                 this.world.player.facingAngle,
                 0,
+                this.world.getGroundSurfaceAt(this.world.player.position.x, this.world.player.position.z),
                 true
               );
               this.ui.spawnFloatingDamage(

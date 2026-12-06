@@ -5,21 +5,27 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { AilmentType, getDominantVisualAilment } from '../../core/combat/ailmentSystem';
+import type { EnemySurfaceKind } from '../../core/combat/impactProfile';
 import { GameSettings, LightingPresetId } from '../../core/config/settings';
 import { Vec2, clamp, damp } from '../../core/math/vec2';
 import { ACT1_RIFT_POS, ACT1_SWORD_POS } from '../../core/world/act1Data';
+import type { GroundSurfaceKind } from '../../core/world/surfaceResolver';
 import {
+  CombatHitFeedback,
   EnemyRarity,
   EnemySimState,
   InterpolatedPlayerView,
   PolygonWorld,
+  StaticCollider,
 } from '../../core/world/polygonWorld';
+import type { CombatBodyController, CombatBodyEvent } from '../actors/combatBodyController';
 import { GoblinRig } from '../actors/goblinRig';
 import { GroundLootMeshFactory, GroundLootVisualInstance } from '../actors/groundLootMeshes';
 import { SkeletonArcherRig } from '../actors/skeletonArcherRig';
 import { WandererRig } from '../actors/wandererRig';
 import { ZombieBasicRig } from '../actors/zombieBasicRig';
 import { ZombieBruteRig } from '../actors/zombieBruteRig';
+import { ImpactVfxPool } from '../effects/impactVfxPool';
 import { Act1ForestEnvironment } from '../environment/act1ForestScene';
 import { ClassSelectDiorama } from '../environment/classSelectDiorama';
 import { VillageHubEnvironment } from '../environment/villageHubScene';
@@ -45,8 +51,14 @@ interface LineTelegraphVisual {
 
 interface EnemyRigLike {
   readonly root: THREE.Group;
-  update(enemy: EnemySimState, dt: number, isHovered: boolean, highlightEnabled: boolean): void;
-  consumeLandedCorpseBloodPoint?: () => { x: number; z: number } | null;
+  readonly bodyController: CombatBodyController;
+  update(
+    enemy: EnemySimState,
+    dt: number,
+    isHovered: boolean,
+    highlightEnabled: boolean,
+    colliders?: readonly StaticCollider[]
+  ): void;
   dispose(): void;
 }
 import { SanctuaryEnvironment } from '../environment/sanctuaryScene';
@@ -228,9 +240,27 @@ export class WorldRenderer {
   });
 
   private readonly camTarget = new THREE.Vector3(0, 0.9, 3.6);
+  private targetZoom = 12.2;
+  private smoothedZoom = 12.2;
+  private hasAimWorld = false;
+  private aimWorldX = 0;
+  private aimWorldZ = 0;
+  private lookAheadX = 0;
+  private lookAheadZ = 0;
+  private camKickX = 0;
+  private camKickZ = 0;
   private menuOrbitAngle = 0.65;
   private currentSettings: GameSettings;
   private lastKnownStep = 0;
+  private lastSyncedWorldMode = '';
+  public readonly impactVfx = new ImpactVfxPool();
+  private readonly scratchBodyEvents: CombatBodyEvent[] = [];
+  private onBodyAudioEvent?: (ev: {
+    kind: 'touchdown' | 'wall_hit' | 'freeze_shatter';
+    mass: number;
+    surfaceKind: EnemySurfaceKind;
+    isWall: boolean;
+  }) => void;
 
   constructor(container: HTMLElement, world: PolygonWorld, initialSettings: GameSettings) {
     this.world = world;
@@ -319,6 +349,7 @@ export class WorldRenderer {
     Object.assign(this.introPlayerView, world.getInterpolatedPlayer(1));
 
     this.scene.add(this.environment.group);
+    this.scene.add(this.impactVfx.group);
     this.scene.add(this.classSelectDiorama.group);
     this.scene.add(this.heroRig.root);
     this.scene.add(this.heroRig.weaponTrailMesh);
@@ -340,6 +371,8 @@ export class WorldRenderer {
     this.composer.addPass(this.retroPass);
     this.composer.addPass(outputPass);
 
+    this.targetZoom = initialSettings.gameplay.cameraZoom;
+    this.smoothedZoom = initialSettings.gameplay.cameraZoom;
     this.applySettings(initialSettings);
     this.handleResize();
 
@@ -464,6 +497,13 @@ export class WorldRenderer {
   }
 
   public syncEnvironmentMode(screenMode: ScreenRenderMode = 'GAMEPLAY'): void {
+    if (this.lastSyncedWorldMode && this.lastSyncedWorldMode !== this.world.worldMode) {
+      this.impactVfx.clearAll();
+      this.camKickX = 0;
+      this.camKickZ = 0;
+    }
+    this.lastSyncedWorldMode = this.world.worldMode;
+
     if (screenMode === 'CLASS_SELECT') {
       this.environment.setStaticSanctuaryVisible(false);
       if (this.act1Environment) this.act1Environment.group.visible = false;
@@ -510,28 +550,92 @@ export class WorldRenderer {
 
   private applyAct1NightLighting(): void {
     this.activeEnvLightingMode = 'act1_night';
+    const presetId = this.currentSettings.display.lightingPreset;
+    const fogMult = Math.max(0, this.currentSettings.display.fogDensity);
+
+    if (presetId === 'diablo_catacombs') {
+      this.scratchBgColor.set('#06080E');
+      this.scene.background = this.scratchBgColor;
+      this.fog.color.set('#090C14');
+      this.fog.density = 0.0155 * fogMult;
+      this.hemiLight.color.set('#36445C');
+      this.hemiLight.groundColor.set('#12161E');
+      this.hemiLight.intensity = 0.6;
+      this.directionalMoon.color.set('#748DB5');
+      this.directionalMoon.intensity = 0.94;
+      this.act1Environment?.interactiveFog.setBaseFogColor('#080A11');
+      return;
+    }
+
+    if (presetId === 'ember_dusk') {
+      this.scratchBgColor.set('#181018');
+      this.scene.background = this.scratchBgColor;
+      this.fog.color.set('#22161E');
+      this.fog.density = 0.0112 * fogMult;
+      this.hemiLight.color.set('#965D51');
+      this.hemiLight.groundColor.set('#241615');
+      this.hemiLight.intensity = 0.92;
+      this.directionalMoon.color.set('#E39A6F');
+      this.directionalMoon.intensity = 1.48;
+      this.act1Environment?.interactiveFog.setBaseFogColor('#1D1219');
+      return;
+    }
+
     this.scratchBgColor.set('#0B101C');
     this.scene.background = this.scratchBgColor;
     this.fog.color.set('#0F1726');
-    this.fog.density = 0.0115 * Math.max(0.55, this.currentSettings.display.fogDensity);
+    this.fog.density = 0.0115 * fogMult;
     this.hemiLight.color.set('#56749C');
     this.hemiLight.groundColor.set('#1E2634');
     this.hemiLight.intensity = 0.95;
     this.directionalMoon.color.set('#8FB4DE');
     this.directionalMoon.intensity = 1.48;
+    this.act1Environment?.interactiveFog.setBaseFogColor('#0B101B');
   }
 
   private applyVillageHubLighting(): void {
     this.activeEnvLightingMode = 'village_hub';
+    const presetId = this.currentSettings.display.lightingPreset;
+    const fogMult = Math.max(0, this.currentSettings.display.fogDensity);
+
+    if (presetId === 'diablo_catacombs') {
+      this.scratchBgColor.set('#090B12');
+      this.scene.background = this.scratchBgColor;
+      this.fog.color.set('#0D101A');
+      this.fog.density = 0.012 * fogMult;
+      this.hemiLight.color.set('#4D5970');
+      this.hemiLight.groundColor.set('#1E1815');
+      this.hemiLight.intensity = 0.74;
+      this.directionalMoon.color.set('#869EC2');
+      this.directionalMoon.intensity = 1.04;
+      this.villageHubEnvironment?.interactiveFog.setBaseFogColor('#0D101A');
+      return;
+    }
+
+    if (presetId === 'ember_dusk') {
+      this.scratchBgColor.set('#1A1318');
+      this.scene.background = this.scratchBgColor;
+      this.fog.color.set('#24191F');
+      this.fog.density = 0.0088 * fogMult;
+      this.hemiLight.color.set('#A66F5D');
+      this.hemiLight.groundColor.set('#2E2019');
+      this.hemiLight.intensity = 1.04;
+      this.directionalMoon.color.set('#EAA97E');
+      this.directionalMoon.intensity = 1.46;
+      this.villageHubEnvironment?.interactiveFog.setBaseFogColor('#21171D');
+      return;
+    }
+
     this.scratchBgColor.set('#111520');
     this.scene.background = this.scratchBgColor;
     this.fog.color.set('#161B28');
-    this.fog.density = 0.009 * Math.max(0.5, this.currentSettings.display.fogDensity);
+    this.fog.density = 0.009 * fogMult;
     this.hemiLight.color.set('#7A88A8');
     this.hemiLight.groundColor.set('#2C241E');
     this.hemiLight.intensity = 1.05;
     this.directionalMoon.color.set('#B4C8E6');
     this.directionalMoon.intensity = 1.42;
+    this.villageHubEnvironment?.interactiveFog.setBaseFogColor('#161B28');
   }
 
   public updateClassSelectHover(clientX: number, clientY: number): number {
@@ -554,6 +658,9 @@ export class WorldRenderer {
 
   public snapCameraToPlayer(): void {
     const p = this.world.player.position;
+    this.smoothedZoom = this.targetZoom;
+    this.lookAheadX = 0;
+    this.lookAheadZ = 0;
     this.camTarget.set(p.x, 1.05, p.z);
   }
 
@@ -569,8 +676,48 @@ export class WorldRenderer {
     this.act1Environment?.spawnChargeDust(worldX, worldZ, 3, 0.7);
   }
 
+  public setBodyAudioCallback(
+    cb: (ev: {
+      kind: 'touchdown' | 'wall_hit' | 'freeze_shatter';
+      mass: number;
+      surfaceKind: EnemySurfaceKind;
+      isWall: boolean;
+    }) => void
+  ): void {
+    this.onBodyAudioEvent = cb;
+  }
+
+  public triggerCameraKick(angle: number, strength: number): void {
+    this.camKickX += Math.sin(angle) * strength;
+    this.camKickZ += Math.cos(angle) * strength;
+    const mag = Math.hypot(this.camKickX, this.camKickZ);
+    if (mag > 0.26) {
+      const s = 0.26 / mag;
+      this.camKickX *= s;
+      this.camKickZ *= s;
+    }
+  }
+
+  public spawnCombatImpact(hit: CombatHitFeedback): void {
+    this.impactVfx.spawnHit(hit);
+  }
+
+  public applyCorpseImpulse(x: number, z: number, radius: number, force: number): void {
+    for (let i = 0; i < this.world.enemies.length; i++) {
+      const enemy = this.world.enemies[i]!;
+      if (enemy.aiState !== 'dead') continue;
+      const rig = this.enemyRigs.get(enemy.id);
+      if (rig) {
+        rig.bodyController.applyAoEImpulse(x, z, radius, force, enemy);
+      }
+    }
+  }
+
   public rebuildForWorld(world: PolygonWorld): void {
     this.world = world;
+    this.impactVfx.clearAll();
+    this.camKickX = 0;
+    this.camKickZ = 0;
     for (const rig of this.enemyRigs.values()) {
       this.scene.remove(rig.root);
       rig.dispose();
@@ -615,6 +762,7 @@ export class WorldRenderer {
     Object.assign(this.introPlayerView, world.getInterpolatedPlayer(1));
 
     this.scene.add(this.environment.group);
+    this.scene.add(this.impactVfx.group);
     this.scene.add(this.classSelectDiorama.group);
     this.scene.add(this.heroRig.root);
     this.scene.add(this.heroRig.weaponTrailMesh);
@@ -697,6 +845,7 @@ export class WorldRenderer {
 
   public applySettings(settings: GameSettings): void {
     this.currentSettings = structuredClone(settings);
+    this.targetZoom = settings.gameplay.cameraZoom;
     const d = settings.display;
     const preset = LIGHTING_PRESETS[d.lightingPreset];
 
@@ -756,12 +905,31 @@ export class WorldRenderer {
     this.retroPass.uniforms['uResolution']!.value.set(renderW, renderH);
   }
 
+  public setTargetZoom(zoom: number): void {
+    this.targetZoom = clamp(zoom, 5.6, 21.5);
+    this.currentSettings.gameplay.cameraZoom = this.targetZoom;
+  }
+
+  public setCursorAimWorld(pt: Vec2 | null): void {
+    if (pt) {
+      this.hasAimWorld = true;
+      this.aimWorldX = pt.x;
+      this.aimWorldZ = pt.z;
+    } else {
+      this.hasAimWorld = false;
+    }
+  }
+
+  public triggerHeroHurtFlinch(impactAngle: number, heavy: boolean): void {
+    this.heroRig?.triggerHeroHurtFlinch(impactAngle, heavy);
+  }
+
   public renderFrame(
     playerView: InterpolatedPlayerView,
     dt: number,
     screenMode: ScreenRenderMode,
     hoveredEnemyId: string | null,
-    onFootstepSound?: (stepIndex: number, isBarefoot: boolean) => void
+    onFootstepSound?: (stepIndex: number, isBarefoot: boolean, surface: GroundSurfaceKind) => void
   ): void {
     this.syncEnvironmentMode(screenMode);
     const torchMult = this.currentSettings.display.torchIntensity;
@@ -811,12 +979,19 @@ export class WorldRenderer {
 
     if (!inMainMenuDiorama && !inIntro && activePlayerView.stepCount > this.lastKnownStep) {
       this.lastKnownStep = activePlayerView.stepCount;
-      this.environment.spawnFootstepDust(
-        activePlayerView.position,
-        activePlayerView.facingAngle,
-        activePlayerView.stepCount
+      const surface = this.world.getGroundSurfaceAt(
+        activePlayerView.position.x,
+        activePlayerView.position.z
       );
-      onFootstepSound?.(activePlayerView.stepCount, activePlayerView.isBarefoot);
+      this.impactVfx.spawnFootstepSurface(
+        activePlayerView.position.x,
+        activePlayerView.position.z,
+        activePlayerView.facingAngle,
+        activePlayerView.stepCount,
+        surface,
+        false
+      );
+      onFootstepSound?.(activePlayerView.stepCount, activePlayerView.isBarefoot, surface);
     }
 
     this.heroRig.update(activePlayerView, dt, torchMult, (x, y, z) => {
@@ -831,6 +1006,9 @@ export class WorldRenderer {
     this.syncGroundLoot();
     this.syncProjectiles();
     this.syncTelegraphs();
+    this.impactVfx.update(dt);
+    this.camKickX = damp(this.camKickX, 0, 15, dt);
+    this.camKickZ = damp(this.camKickZ, 0, 15, dt);
     this.environment.update(
       dt,
       torchMult,
@@ -838,24 +1016,6 @@ export class WorldRenderer {
       activePlayerView.hasBeltLantern,
       this.currentSettings.display.fogDensity
     );
-    if (this.act1Environment && this.act1Environment.group.visible) {
-      this.act1Environment.update(
-        dt,
-        torchMult,
-        activePlayerView.position,
-        activePlayerView.hasBeltLantern,
-        this.currentSettings.display.fogDensity
-      );
-    }
-    if (this.villageHubEnvironment && this.villageHubEnvironment.group.visible) {
-      this.villageHubEnvironment.update(
-        dt,
-        torchMult,
-        activePlayerView.position,
-        activePlayerView.hasBeltLantern,
-        this.currentSettings.display.fogDensity
-      );
-    }
 
     if (inMainMenuDiorama) {
       this.menuOrbitAngle += dt * 0.11;
@@ -925,14 +1085,30 @@ export class WorldRenderer {
       }
       this.camera.lookAt(this.camTarget);
     } else {
-      const dist = this.currentSettings.gameplay.cameraZoom;
+      this.smoothedZoom = damp(this.smoothedZoom, this.targetZoom, 11.0, dt);
+      const dist = this.smoothedZoom;
       const pitchRad = 0.76;
       const azimuthRad = (this.currentSettings.gameplay.cameraAzimuthDeg * Math.PI) / 180;
 
+      let targetLookX = 0;
+      let targetLookZ = 0;
+      if (this.hasAimWorld) {
+        const dx = this.aimWorldX - playerView.position.x;
+        const dz = this.aimWorldZ - playerView.position.z;
+        const len = Math.hypot(dx, dz);
+        if (len > 0.5) {
+          const scale = Math.min(0.65, (len - 0.5) * 0.085) / len;
+          targetLookX = dx * scale;
+          targetLookZ = dz * scale;
+        }
+      }
+      this.lookAheadX = damp(this.lookAheadX, targetLookX, 5.5, dt);
+      this.lookAheadZ = damp(this.lookAheadZ, targetLookZ, 5.5, dt);
+
       this.camTarget.set(
-        damp(this.camTarget.x, playerView.position.x, 11.0, dt),
-        0.95,
-        damp(this.camTarget.z, playerView.position.z, 11.0, dt)
+        damp(this.camTarget.x, playerView.position.x + this.lookAheadX, 11.0, dt),
+        0.95 + playerView.groundY * 0.5,
+        damp(this.camTarget.z, playerView.position.z + this.lookAheadZ, 11.0, dt)
       );
 
       const horizDist = dist * Math.cos(pitchRad);
@@ -943,11 +1119,32 @@ export class WorldRenderer {
       const shakeY = shake > 0.005 ? Math.cos(this.elapsedClock * 67) * shake * 0.24 : 0;
 
       this.camera.position.set(
-        this.camTarget.x + Math.sin(azimuthRad) * horizDist + shakeX,
+        this.camTarget.x + Math.sin(azimuthRad) * horizDist + shakeX + this.camKickX,
         this.camTarget.y + vertDist + shakeY,
-        this.camTarget.z + Math.cos(azimuthRad) * horizDist
+        this.camTarget.z + Math.cos(azimuthRad) * horizDist + this.camKickZ
       );
       this.camera.lookAt(this.camTarget);
+    }
+
+    if (this.act1Environment && this.act1Environment.group.visible) {
+      this.act1Environment.update(
+        dt,
+        torchMult,
+        activePlayerView.position,
+        activePlayerView.hasBeltLantern,
+        this.currentSettings.display.fogDensity,
+        this.camera.position
+      );
+    }
+    if (this.villageHubEnvironment && this.villageHubEnvironment.group.visible) {
+      this.villageHubEnvironment.update(
+        dt,
+        torchMult,
+        activePlayerView.position,
+        activePlayerView.hasBeltLantern,
+        this.currentSettings.display.fogDensity,
+        this.camera.position
+      );
     }
 
     // Keep Moon directional shadow frustum centered on camTarget across the 180m forest!
@@ -1047,15 +1244,63 @@ export class WorldRenderer {
           enemy.kind === 'skeleton_archer'
             ? new SkeletonArcherRig(enemy.id, this.materials)
             : enemy.kind === 'zombie_basic'
-              ? new ZombieBasicRig(this.materials)
+              ? new ZombieBasicRig(this.materials, enemy.id)
               : enemy.kind === 'zombie_brute'
-                ? new ZombieBruteRig(this.materials)
+                ? new ZombieBruteRig(this.materials, enemy.id)
                 : new GoblinRig(enemy.id, this.materials);
         this.enemyRigs.set(enemy.id, rig);
         this.scene.add(rig.root);
       }
-      rig.update(enemy, dt, hoveredEnemyId === enemy.id, hlEnabled);
+      rig.update(enemy, dt, hoveredEnemyId === enemy.id, hlEnabled, this.world.colliders);
       rig.root.scale.setScalar(enemy.scale);
+
+      this.scratchBodyEvents.length = 0;
+      rig.bodyController.consumeEvents(this.scratchBodyEvents);
+      for (let ei = 0; ei < this.scratchBodyEvents.length; ei++) {
+        const ev = this.scratchBodyEvents[ei]!;
+        if (ev.kind === 'touchdown') {
+          if (ev.isFirst) {
+            this.impactVfx.spawnBloodPool(
+              ev.worldX,
+              ev.worldZ,
+              ev.impactAngle,
+              ev.surfaceKind,
+              ev.scale * (ev.mass >= 2.0 ? 1.55 : 1.0)
+            );
+            if (ev.mass >= 2.2) {
+              this.spawnBossEarthShatter(ev.worldX, ev.worldZ, 2.2, false);
+              this.triggerCameraKick(ev.impactAngle, 0.16);
+            }
+          }
+          this.onBodyAudioEvent?.({
+            kind: 'touchdown',
+            mass: ev.mass,
+            surfaceKind: ev.surfaceKind,
+            isWall: false,
+          });
+        } else if (ev.kind === 'wall_hit') {
+          this.impactVfx.spawnWallImpact(ev.worldX, ev.worldZ, ev.impactAngle, ev.surfaceKind);
+          this.onBodyAudioEvent?.({
+            kind: 'wall_hit',
+            mass: rig.bodyController.profile.mass,
+            surfaceKind: ev.surfaceKind,
+            isWall: true,
+          });
+        } else if (ev.kind === 'drag_streak') {
+          this.impactVfx.spawnDragStreak(ev.worldX, ev.worldZ, ev.angle, ev.surfaceKind);
+        } else if (ev.kind === 'freeze_shatter') {
+          this.impactVfx.spawnFreezeShatter(ev.worldX, ev.worldZ, ev.scale);
+          this.triggerCameraKick(enemy.deathImpactAngle, 0.12);
+          this.onBodyAudioEvent?.({
+            kind: 'freeze_shatter',
+            mass: rig.bodyController.profile.mass,
+            surfaceKind: rig.bodyController.profile.surfaceKind,
+            isWall: false,
+          });
+        } else if (ev.kind === 'ignite_char') {
+          this.impactVfx.spawnIgniteChar(ev.worldX, ev.worldZ, ev.scale);
+        }
+      }
 
       // Elite rarity ground aura ring + active ailment status ring (zero hot-loop allocations)
       let aura = this.enemyAuraRings.get(enemy.id);
@@ -1088,18 +1333,6 @@ export class WorldRenderer {
         aura.statusRing.scale.set(sPulse, 1, sPulse);
       } else {
         aura.statusRing.visible = false;
-      }
-
-      // Spawn fleshy enemy blood pool directly underneath the landed corpse's actual torso position!
-      if (
-        enemy.aiState === 'dead' &&
-        (enemy.kind === 'goblin' || enemy.kind === 'zombie_basic' || enemy.kind === 'zombie_brute') &&
-        rig.consumeLandedCorpseBloodPoint
-      ) {
-        const pt = rig.consumeLandedCorpseBloodPoint();
-        if (pt) {
-          this.environment.spawnBloodPool(pt.x, pt.z, enemy.deathImpactAngle);
-        }
       }
     }
 

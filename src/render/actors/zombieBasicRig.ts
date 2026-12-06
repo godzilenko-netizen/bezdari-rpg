@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { getEnemyPhysicsProfile } from '../../core/combat/impactProfile';
 import { clamp } from '../../core/math/vec2';
-import { EnemySimState } from '../../core/world/polygonWorld';
+import type { EnemySimState, StaticCollider } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
+import { CombatBodyController } from './combatBodyController';
 import { bakePart, getSharedMobOverlayMaterials, mergeBakedParts } from './mobRigShared';
 import { createSpring, stepSpring } from './proceduralAnim';
+import type { RagdollClampArm } from './ragdollGroundClamp';
 
 interface SharedZombieGeoms {
   pelvisGeo: THREE.BufferGeometry;
@@ -115,6 +118,7 @@ function getSharedZombieGeoms(): SharedZombieGeoms {
  */
 export class ZombieBasicRig {
   public readonly root = new THREE.Group();
+  private readonly bodyPivot = new THREE.Group();
   private readonly pelvis = new THREE.Group();
   private readonly spine = new THREE.Group();
   private readonly head = new THREE.Group();
@@ -131,6 +135,9 @@ export class ZombieBasicRig {
   private readonly veinsMesh: THREE.Mesh;
   private readonly bodyMeshes: THREE.Mesh[] = [];
   private readonly origMats: THREE.Material[] = [];
+  private readonly ragdollMarkers: THREE.Object3D[] = [];
+  private readonly ragdollArms: RagdollClampArm[] = [];
+  public readonly bodyController: CombatBodyController;
 
   // Damped springs (zero GC in update!)
   private readonly spSpineX = createSpring(0.34);
@@ -148,10 +155,12 @@ export class ZombieBasicRig {
   private readonly spKneeRX = createSpring(0.12);
 
   private clock = 0;
-  private corpseBloodSpawned = false;
-  private pendingBloodPos: { x: number; z: number } | null = null;
 
-  constructor(_mats: PixelMaterialSet) {
+  constructor(_mats: PixelMaterialSet, enemyId = 'zombie_basic') {
+    let h = 23;
+    for (let i = 0; i < enemyId.length; i++) h = (h * 31 + enemyId.charCodeAt(i)) | 0;
+    const seedHash = Math.abs(h) + 3;
+
     const sh = getSharedZombieGeoms();
     const ov = getSharedMobOverlayMaterials();
 
@@ -160,8 +169,9 @@ export class ZombieBasicRig {
     this.targetRing.visible = false;
     this.root.add(this.targetRing);
 
+    this.root.add(this.bodyPivot);
     this.pelvis.position.y = 0.88;
-    this.root.add(this.pelvis);
+    this.bodyPivot.add(this.pelvis);
     const pelvM = new THREE.Mesh(sh.pelvisGeo, sh.ragsMudMat);
     this.registerMesh(pelvM);
     this.pelvis.add(pelvM);
@@ -235,6 +245,74 @@ export class ZombieBasicRig {
     const shR = new THREE.Mesh(sh.shinFootGeo, sh.skinMat);
     this.registerMesh(shR);
     this.kneeR.add(shR);
+
+    // Ragdoll floor-clearance markers & arm fold helpers (zero ground clipping!)
+    const pelvisMarker = new THREE.Object3D();
+    this.pelvis.add(pelvisMarker);
+    const headTopMarker = new THREE.Object3D();
+    headTopMarker.position.set(0, 0.28, 0.02);
+    this.head.add(headTopMarker);
+    const elbowLMarker = new THREE.Object3D();
+    this.elbowL.add(elbowLMarker);
+    const handLMarker = new THREE.Object3D();
+    handLMarker.position.set(0, -0.38, 0);
+    this.elbowL.add(handLMarker);
+    const elbowRMarker = new THREE.Object3D();
+    this.elbowR.add(elbowRMarker);
+    const handRMarker = new THREE.Object3D();
+    handRMarker.position.set(0, -0.38, 0);
+    this.elbowR.add(handRMarker);
+    const soleLHeel = new THREE.Object3D();
+    soleLHeel.position.set(0, -0.44, -0.06);
+    const soleLToe = new THREE.Object3D();
+    soleLToe.position.set(0, -0.44, 0.16);
+    this.kneeL.add(soleLHeel, soleLToe);
+    const soleRHeel = new THREE.Object3D();
+    soleRHeel.position.set(0, -0.44, -0.06);
+    const soleRToe = new THREE.Object3D();
+    soleRToe.position.set(0, -0.44, 0.16);
+    this.kneeR.add(soleRHeel, soleRToe);
+
+    this.ragdollMarkers.push(
+      pelvisMarker,
+      headTopMarker,
+      elbowLMarker,
+      handLMarker,
+      elbowRMarker,
+      handRMarker,
+      soleLHeel,
+      soleLToe,
+      soleRHeel,
+      soleRToe
+    );
+    this.ragdollArms.push(
+      { shoulder: this.armL, elbow: this.elbowL, handMarker: handLMarker, elbowMarker: elbowLMarker },
+      { shoulder: this.armR, elbow: this.elbowR, handMarker: handRMarker, elbowMarker: elbowRMarker }
+    );
+
+    this.bodyController = new CombatBodyController(
+      {
+        root: this.root,
+        bodyPivot: this.bodyPivot,
+        pelvis: this.pelvis,
+        spine: this.spine,
+        head: this.head,
+        armL: this.armL,
+        elbowL: this.elbowL,
+        armR: this.armR,
+        elbowR: this.elbowR,
+        legL: this.legL,
+        kneeL: this.kneeL,
+        legR: this.legR,
+        kneeR: this.kneeR,
+        ragdollMarkers: this.ragdollMarkers,
+        ragdollArms: this.ragdollArms,
+        bodyMeshes: this.bodyMeshes,
+      },
+      getEnemyPhysicsProfile('zombie_basic'),
+      seedHash,
+      { x: 0.22, y: 0.27, z: 0.16 }
+    );
   }
 
   private registerMesh(m: THREE.Mesh): void {
@@ -244,17 +322,12 @@ export class ZombieBasicRig {
     this.origMats.push(m.material as THREE.Material);
   }
 
-  public consumeLandedCorpseBloodPoint(): { x: number; z: number } | null {
-    const pt = this.pendingBloodPos;
-    this.pendingBloodPos = null;
-    return pt;
-  }
-
   public update(
     enemy: EnemySimState,
     dt: number,
     isHovered: boolean,
-    highlightEnabled: boolean
+    highlightEnabled: boolean,
+    colliders?: readonly StaticCollider[]
   ): void {
     this.clock += dt;
     const sh = getSharedZombieGeoms();
@@ -269,39 +342,31 @@ export class ZombieBasicRig {
     this.eyeMesh.material = isDead ? sh.eyeDeadMat : sh.riftGlowMat;
     this.veinsMesh.visible = !isDead;
 
-    // Hit flash / hover highlight material swap (zero allocation)
-    const wantFlash = !isDead && enemy.hitFlash > 0.15;
-    const wantHover = !isDead && !wantFlash && isHovered && highlightEnabled;
-    for (let i = 0; i < this.bodyMeshes.length; i++) {
-      this.bodyMeshes[i]!.material = wantFlash
-        ? ov.hitFlashMat
-        : wantHover
-          ? ov.hoverMat
-          : this.origMats[i]!;
+    if (!isDead || !this.bodyController.isCharred) {
+      // Hit flash / hover highlight material swap (zero allocation)
+      const wantFlash = !isDead && enemy.hitFlash > 0.15;
+      const wantHover = !isDead && !wantFlash && isHovered && highlightEnabled;
+      for (let i = 0; i < this.bodyMeshes.length; i++) {
+        this.bodyMeshes[i]!.material = wantFlash
+          ? ov.hitFlashMat
+          : wantHover
+            ? ov.hoverMat
+            : this.origMats[i]!;
+      }
     }
 
     if (isDead) {
-      // Fall onto knees -> topple sideways onto ground cleanly above y = 0
-      const t = clamp(enemy.deathTimer / 0.72, 0, 1);
-      const kneePhase = clamp(t / 0.45, 0, 1);
-      const sidePhase = clamp((t - 0.35) / 0.65, 0, 1);
-      this.pelvis.position.y = 0.88 - kneePhase * 0.46 - sidePhase * 0.27;
-      this.pelvis.rotation.z = sidePhase * 1.48;
-      this.pelvis.rotation.x = kneePhase * 0.35 * (1 - sidePhase * 0.6);
-      this.legL.rotation.x = -0.35 * kneePhase;
-      this.kneeL.rotation.x = 1.35 * kneePhase;
-      this.legR.rotation.x = -0.25 * kneePhase;
-      this.kneeR.rotation.x = 1.2 * kneePhase;
-      this.armR.rotation.z = -0.65 * sidePhase;
-      this.armL.rotation.x = -0.75 * kneePhase;
-
-      if (!this.corpseBloodSpawned && t >= 0.75) {
-        this.corpseBloodSpawned = true;
-        this.pendingBloodPos = { x: enemy.x, z: enemy.z };
-      }
+      this.bodyController.stepDead(enemy, dt, colliders);
       return;
     }
 
+    if (this.bodyController.isRagdollActive) {
+      this.bodyController.reset();
+    }
+    this.bodyController.stepLiving(enemy, dt);
+
+    this.bodyPivot.position.set(0, 0, 0);
+    this.bodyPivot.rotation.set(0, 0, 0);
     this.pelvis.rotation.set(0, 0, 0);
 
     // Target pose calculation: sluggish, eerie, authentic undead weight (no snappy cartoon swings!)
@@ -374,13 +439,6 @@ export class ZombieBasicRig {
       pelvisBob = -0.04 * k;
     }
 
-    // Subtle heavy torso recoil on hit
-    if (enemy.hitFlash > 0.05) {
-      tSpineX -= enemy.hitFlash * 0.24;
-      tSpineY += enemy.hitFlash * 0.2;
-      tArmRX += enemy.hitFlash * 0.18;
-    }
-
     this.pelvis.position.y = 0.88 + pelvisBob;
 
     // Heavily damped, sluggish springs for eerie undead weight (zero robotic jitter!)
@@ -410,6 +468,9 @@ export class ZombieBasicRig {
     this.kneeL.rotation.x = stepSpring(this.spKneeLX, tKneeLX, 108, 0.9, dt);
     this.legR.rotation.x = stepSpring(this.spLegRX, tLegRX, 108, 0.9, dt);
     this.kneeR.rotation.x = stepSpring(this.spKneeRX, tKneeRX, 108, 0.9, dt);
+
+    // Layer directional hit-react impulse on top of living undead pose!
+    this.bodyController.applyAdditiveHitReact();
   }
 
   public dispose(): void {

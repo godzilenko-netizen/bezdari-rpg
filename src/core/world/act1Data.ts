@@ -59,6 +59,17 @@ export interface MapContourPolyline {
   closed?: boolean;
 }
 
+export type DestructiblePropKind = 'crate' | 'barrel' | 'urn';
+
+export interface Act1DestructiblePlacement {
+  id: string;
+  kind: DestructiblePropKind;
+  x: number;
+  z: number;
+  rotY: number;
+  radius: number;
+}
+
 export interface Act1StaticLayout {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   riftCenter: Vec2;
@@ -80,6 +91,7 @@ export interface Act1StaticLayout {
   corpses: Act1CorpseProp[];
   beacons: Act1LightBeacon[];
   landmarks: Act1LandmarkProp[];
+  destructibles: Act1DestructiblePlacement[];
   mapContours: MapContourPolyline[];
 }
 
@@ -732,6 +744,36 @@ export function buildAct1StaticLayout(seed: number): Act1StaticLayout {
     { kind: 'fence_segment', x: 27.5, z: 17.5, rotY: 0.15, scale: 1.0 }
   );
 
+  // 9b. Breakable Roadside Crates, Oak Barrels & Ancient Urns (smashable by melee, projectiles or dodge roll!)
+  const destructibles: Act1DestructiblePlacement[] = [
+    // Prologue clearing exit near fallen soldier
+    { id: 'dest_01', kind: 'crate', x: -19.2, z: 57.6, rotY: 0.35, radius: 0.52 },
+    { id: 'dest_02', kind: 'barrel', x: -18.2, z: 58.1, rotY: 1.1, radius: 0.44 },
+    { id: 'dest_03', kind: 'crate', x: -12.6, z: 52.4, rotY: -0.4, radius: 0.52 },
+    // Campfire fork
+    { id: 'dest_04', kind: 'barrel', x: -2.4, z: 46.2, rotY: 0.8, radius: 0.44 },
+    { id: 'dest_05', kind: 'crate', x: -1.5, z: 45.4, rotY: -0.25, radius: 0.52 },
+    // First broken cart
+    { id: 'dest_06', kind: 'crate', x: 12.6, z: 41.2, rotY: 0.55, radius: 0.52 },
+    { id: 'dest_07', kind: 'barrel', x: 16.4, z: 39.2, rotY: 2.1, radius: 0.44 },
+    // South & North Bridge approaches
+    { id: 'dest_08', kind: 'barrel', x: 27.6, z: 16.8, rotY: 0.2, radius: 0.44 },
+    { id: 'dest_09', kind: 'crate', x: 35.6, z: 16.0, rotY: -0.6, radius: 0.52 },
+    { id: 'dest_10', kind: 'crate', x: 28.4, z: 3.4, rotY: 0.9, radius: 0.52 },
+    // Rocky Ford west bank
+    { id: 'dest_11', kind: 'urn', x: -14.8, z: 16.2, rotY: 0.4, radius: 0.38 },
+    { id: 'dest_12', kind: 'barrel', x: -20.8, z: 15.8, rotY: 1.4, radius: 0.44 },
+    // Western Ruined Chapel urns & crates
+    { id: 'dest_13', kind: 'urn', x: -37.2, z: -11.8, rotY: 0.7, radius: 0.38 },
+    { id: 'dest_14', kind: 'urn', x: -41.4, z: -14.8, rotY: 1.9, radius: 0.38 },
+    { id: 'dest_15', kind: 'crate', x: -38.4, z: -16.2, rotY: -0.3, radius: 0.52 },
+    // Eastern Graveyard urns & northern cart
+    { id: 'dest_16', kind: 'urn', x: 46.2, z: -12.6, rotY: 1.2, radius: 0.38 },
+    { id: 'dest_17', kind: 'crate', x: 16.2, z: -15.4, rotY: 0.3, radius: 0.52 },
+    // Approach to Wolf Clearing Boss Arena
+    { id: 'dest_18', kind: 'barrel', x: -9.8, z: -42.2, rotY: 0.6, radius: 0.44 },
+  ];
+
   // 10. Static Corpses (Peasants, Rift Zombies, Fallen Soldier at Glade Exit)
   corpses.push(
     { kind: 'fallen_soldier', x: ACT1_SOLDIER_POS.x, z: ACT1_SOLDIER_POS.z, rotY: -0.75, poseVariant: 0 },
@@ -859,6 +901,7 @@ export function buildAct1StaticLayout(seed: number): Act1StaticLayout {
     corpses,
     beacons,
     landmarks,
+    destructibles,
     mapContours,
   };
 }

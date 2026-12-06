@@ -105,6 +105,7 @@ export class CharacterPreviewViewport {
     const studioView: InterpolatedPlayerView = {
       ...sourceView,
       position: { x: 0, z: 0 },
+      groundY: 0,
       facingAngle: 0,
       strideBlend: 0,
       isDodging: false,

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applyLivingFoliageShader, createFoliageShaderUniforms, type FoliageShaderUniforms } from './foliageShader';
 import { SeededRandom } from '../../core/math/random';
 import { Vec2, clamp } from '../../core/math/vec2';
 import {
@@ -85,6 +86,17 @@ function distToPath(px: number, pz: number, pts: readonly Vec2[]): number {
  * - Zero-GC Earth-Shatter VFX pool (flying dirt/rock chunks, expanding shockwaves, cracked craters, charge dust)!
  */
 export class Act1ForestEnvironment {
+  private readonly foliageUniforms: FoliageShaderUniforms = createFoliageShaderUniforms();
+  private foliageElapsed = 0;
+  private emberPositions: Float32Array | null = null;
+  private emberState: Float32Array | null = null;
+  private emberPosAttr: THREE.BufferAttribute | null = null;
+  private emberPoints: THREE.Points | null = null;
+  private motePositions: Float32Array | null = null;
+  private moteState: Float32Array | null = null;
+  private motePosAttr: THREE.BufferAttribute | null = null;
+  private motePoints: THREE.Points | null = null;
+  private readonly destructibleMeshes = new Map<string, THREE.Group>();
   public readonly group = new THREE.Group();
   public readonly interactiveFog: InteractiveFogField;
 
@@ -280,6 +292,8 @@ export class Act1ForestEnvironment {
     for (let i = 0; i < this.layout.beacons.length; i++) {
       this.beaconRankIndices.push(i);
     }
+    this.buildAtmosphericParticles();
+    this.buildDestructibleProps();
 
     // 8. Zero-GC Earth-Shatter Clods, Shockwave Rings, Ground Cracks & Charge Dust Puffs
     this.ownedGeometries.push(this.earthClodGeo);
@@ -691,6 +705,28 @@ export class Act1ForestEnvironment {
     const reedMat = new THREE.MeshStandardMaterial({
       color: '#466144',
       roughness: 0.88,
+    });
+    applyLivingFoliageShader(nightNeedleMat, this.foliageUniforms, {
+      windStrength: 0.08,
+      swayHeightStart: 1.75,
+      brushStrength: 0,
+      enableCutout: true,
+      cutoutRadius: 2.4,
+      cutoutMinWorldY: 1.45,
+    });
+    applyLivingFoliageShader(darkBushMat, this.foliageUniforms, {
+      windStrength: 0.065,
+      swayHeightStart: 0.18,
+      brushStrength: 0.3,
+      enableCutout: true,
+      cutoutRadius: 2.15,
+      cutoutMinWorldY: 0.55,
+    });
+    applyLivingFoliageShader(reedMat, this.foliageUniforms, {
+      windStrength: 0.145,
+      swayHeightStart: 0.12,
+      brushStrength: 0.42,
+      enableCutout: false,
     });
     this.ownedMaterials.push(nightNeedleMat, darkBushMat, reedMat);
 
@@ -1283,8 +1319,23 @@ export class Act1ForestEnvironment {
     torchMult: number,
     playerPos: Vec2,
     hasBeltLantern: boolean,
-    fogDensity: number
+    fogDensity: number,
+    camPos?: THREE.Vector3
   ): void {
+    this.foliageElapsed += dt;
+    this.foliageUniforms.uTime.value = this.foliageElapsed;
+    this.foliageUniforms.uHeroPos.value.set(playerPos.x, 0, playerPos.z);
+    if (camPos) {
+      this.foliageUniforms.uCamPos.value.copy(camPos);
+    }
+    this.stepAtmosphericParticles(dt);
+    for (let i = 0; i < this.world.destructibles.length; i++) {
+      const d = this.world.destructibles[i]!;
+      const mesh = this.destructibleMeshes.get(d.id);
+      if (mesh) {
+        mesh.visible = !d.broken;
+      }
+    }
     const playerX = playerPos.x;
     const playerZ = playerPos.z;
     this.clock += dt;
@@ -1461,5 +1512,226 @@ export class Act1ForestEnvironment {
     this.interactiveFog.dispose();
     for (const g of this.ownedGeometries) g.dispose();
     for (const m of this.ownedMaterials) m.dispose();
+  }
+
+  private buildAtmosphericParticles(): void {
+    // Rising embers anchored at warm beacons (campfires / braziers / pyres)
+    const fireAnchors: Array<{ x: number; z: number; y: number }> = [];
+    for (const b of this.layout.beacons) {
+      fireAnchors.push({ x: b.x, z: b.z, y: 0.42 });
+    }
+    if (fireAnchors.length > 0) {
+      const emberCount = Math.min(72, fireAnchors.length * 10);
+      this.emberPositions = new Float32Array(emberCount * 3);
+      // Stride 5: baseX, baseZ, age, maxAge, seed
+      this.emberState = new Float32Array(emberCount * 5);
+      for (let i = 0; i < emberCount; i++) {
+        const a = fireAnchors[i % fireAnchors.length]!;
+        const s0 = Math.abs(Math.sin((i + 1) * 12.9898) * 43758.5453) % 1;
+        const s1 = Math.abs(Math.sin((i + 1) * 78.233) * 19341.123) % 1;
+        const maxAge = 1.45 + s0 * 1.15;
+        const off = i * 5;
+        this.emberState[off] = a.x + (s0 - 0.5) * 0.42;
+        this.emberState[off + 1] = a.z + (s1 - 0.5) * 0.42;
+        this.emberState[off + 2] = s1 * maxAge;
+        this.emberState[off + 3] = maxAge;
+        this.emberState[off + 4] = (i * 1.37) % 6.283;
+        this.emberPositions[i * 3] = this.emberState[off]!;
+        this.emberPositions[i * 3 + 1] = a.y + s1 * 1.8;
+        this.emberPositions[i * 3 + 2] = this.emberState[off + 1]!;
+      }
+      const emberGeo = new THREE.BufferGeometry();
+      this.emberPosAttr = new THREE.BufferAttribute(this.emberPositions, 3);
+      this.emberPosAttr.setUsage(THREE.DynamicDrawUsage);
+      emberGeo.setAttribute('position', this.emberPosAttr);
+      const emberMat = new THREE.PointsMaterial({
+        color: '#ff9d47',
+        size: 0.13,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        sizeAttenuation: true,
+      });
+      this.emberPoints = new THREE.Points(emberGeo, emberMat);
+      this.emberPoints.frustumCulled = false;
+      this.emberPoints.renderOrder = 4;
+      this.group.add(this.emberPoints);
+      this.ownedGeometries.push(emberGeo);
+      this.ownedMaterials.push(emberMat);
+    }
+
+    // Nocturnal dust motes & pale fireflies drifting above reeds, ford & winding forest path
+    const moteCount = 68;
+    this.motePositions = new Float32Array(moteCount * 3);
+    // Stride 4: baseX, baseY, baseZ, phase
+    this.moteState = new Float32Array(moteCount * 4);
+    const moteAnchors: Array<{ x: number; z: number }> = [
+      this.layout.fordCenter,
+      this.layout.bridgeCenter,
+      this.layout.bossArenaCenter,
+      ...this.layout.beacons,
+    ];
+    for (const c of this.layout.mapContours) {
+      for (const pt of c.points) {
+        moteAnchors.push(pt);
+      }
+    }
+    const anchorLen = moteAnchors.length;
+    for (let i = 0; i < moteCount; i++) {
+      const s0 = Math.abs(Math.sin((i + 7) * 23.14) * 29431.7) % 1;
+      const s1 = Math.abs(Math.sin((i + 13) * 51.73) * 18427.3) % 1;
+      let bx = 0;
+      let bz = 0;
+      if (anchorLen > 0) {
+        const pt = moteAnchors[i % anchorLen]!;
+        bx = pt.x + (s0 - 0.5) * 12.0;
+        bz = pt.z + (s1 - 0.5) * 12.0;
+      }
+      const by = 0.45 + s0 * 1.75;
+      const off = i * 4;
+      this.moteState[off] = bx;
+      this.moteState[off + 1] = by;
+      this.moteState[off + 2] = bz;
+      this.moteState[off + 3] = i * 0.91 + s1 * 3.14;
+      this.motePositions[i * 3] = bx;
+      this.motePositions[i * 3 + 1] = by;
+      this.motePositions[i * 3 + 2] = bz;
+    }
+    const moteGeo = new THREE.BufferGeometry();
+    this.motePosAttr = new THREE.BufferAttribute(this.motePositions, 3);
+    this.motePosAttr.setUsage(THREE.DynamicDrawUsage);
+    moteGeo.setAttribute('position', this.motePosAttr);
+    const moteMat = new THREE.PointsMaterial({
+      color: '#c4e7b5',
+      size: 0.1,
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.motePoints = new THREE.Points(moteGeo, moteMat);
+    this.motePoints.frustumCulled = false;
+    this.motePoints.renderOrder = 4;
+    this.group.add(this.motePoints);
+    this.ownedGeometries.push(moteGeo);
+    this.ownedMaterials.push(moteMat);
+  }
+
+  private buildDestructibleProps(): void {
+    const items = this.layout.destructibles;
+    if (!items || items.length === 0) return;
+
+    const crateGeo = new THREE.BoxGeometry(0.78, 0.72, 0.78);
+    const crateTrimGeo = new THREE.BoxGeometry(0.82, 0.1, 0.82);
+    const barrelGeo = new THREE.CylinderGeometry(0.32, 0.35, 0.86, 10);
+    const barrelHoopGeo = new THREE.CylinderGeometry(0.355, 0.355, 0.065, 10);
+    const urnBodyGeo = new THREE.CylinderGeometry(0.2, 0.27, 0.56, 9);
+    const urnNeckGeo = new THREE.CylinderGeometry(0.14, 0.21, 0.22, 9);
+    const urnRimGeo = new THREE.TorusGeometry(0.145, 0.03, 6, 10);
+    urnRimGeo.rotateX(Math.PI * 0.5);
+
+    const ironBandMat = new THREE.MeshStandardMaterial({
+      color: '#2d3138',
+      roughness: 0.55,
+      metalness: 0.65,
+      flatShading: true,
+    });
+    const clayUrnMat = new THREE.MeshStandardMaterial({
+      color: '#735644',
+      roughness: 0.86,
+      flatShading: true,
+    });
+    this.ownedGeometries.push(
+      crateGeo,
+      crateTrimGeo,
+      barrelGeo,
+      barrelHoopGeo,
+      urnBodyGeo,
+      urnNeckGeo,
+      urnRimGeo
+    );
+    this.ownedMaterials.push(ironBandMat, clayUrnMat);
+
+    for (const item of items) {
+      const g = new THREE.Group();
+      g.position.set(item.x, 0, item.z);
+      g.rotation.y = item.rotY;
+
+      if (item.kind === 'crate') {
+        const body = new THREE.Mesh(crateGeo, this.mats.roughTimber);
+        body.position.y = 0.36;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        const topTrim = new THREE.Mesh(crateTrimGeo, this.mats.pineBark);
+        topTrim.position.y = 0.64;
+        const botTrim = new THREE.Mesh(crateTrimGeo, this.mats.pineBark);
+        botTrim.position.y = 0.1;
+        g.add(body, topTrim, botTrim);
+      } else if (item.kind === 'barrel') {
+        const body = new THREE.Mesh(barrelGeo, this.mats.roughTimber);
+        body.position.y = 0.43;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        const h1 = new THREE.Mesh(barrelHoopGeo, ironBandMat);
+        h1.position.y = 0.22;
+        const h2 = new THREE.Mesh(barrelHoopGeo, ironBandMat);
+        h2.position.y = 0.66;
+        g.add(body, h1, h2);
+      } else {
+        const body = new THREE.Mesh(urnBodyGeo, clayUrnMat);
+        body.position.y = 0.28;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        const neck = new THREE.Mesh(urnNeckGeo, clayUrnMat);
+        neck.position.y = 0.64;
+        const rim = new THREE.Mesh(urnRimGeo, clayUrnMat);
+        rim.position.y = 0.75;
+        g.add(body, neck, rim);
+      }
+
+      this.group.add(g);
+      this.destructibleMeshes.set(item.id, g);
+    }
+  }
+
+  private stepAtmosphericParticles(dt: number): void {
+    if (this.emberPositions && this.emberState && this.emberPosAttr) {
+      const count = this.emberPositions.length / 3;
+      const t = this.foliageElapsed;
+      for (let i = 0; i < count; i++) {
+        const off = i * 5;
+        const maxAge = this.emberState[off + 3]!;
+        let age = this.emberState[off + 2]! + dt;
+        if (age >= maxAge) {
+          age %= maxAge;
+        }
+        this.emberState[off + 2] = age;
+        const life = age / maxAge;
+        const seed = this.emberState[off + 4]!;
+        const pOff = i * 3;
+        this.emberPositions[pOff] =
+          this.emberState[off]! + Math.sin(t * 2.4 + seed + life * 4.5) * (0.14 + life * 0.35);
+        this.emberPositions[pOff + 1] = 0.38 + life * 2.35;
+        this.emberPositions[pOff + 2] =
+          this.emberState[off + 1]! + Math.cos(t * 1.9 + seed * 1.3 + life * 3.8) * (0.12 + life * 0.32);
+      }
+      this.emberPosAttr.needsUpdate = true;
+    }
+
+    if (this.motePositions && this.moteState && this.motePosAttr) {
+      const count = this.motePositions.length / 3;
+      const t = this.foliageElapsed;
+      for (let i = 0; i < count; i++) {
+        const off = i * 4;
+        const phase = this.moteState[off + 3]!;
+        const pOff = i * 3;
+        this.motePositions[pOff] = this.moteState[off]! + Math.sin(t * 0.55 + phase) * 0.85;
+        this.motePositions[pOff + 1] = this.moteState[off + 1]! + Math.sin(t * 1.15 + phase * 1.4) * 0.28;
+        this.motePositions[pOff + 2] = this.moteState[off + 2]! + Math.cos(t * 0.48 + phase * 0.9) * 0.85;
+      }
+      this.motePosAttr.needsUpdate = true;
+    }
   }
 }

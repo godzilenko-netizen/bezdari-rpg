@@ -2739,6 +2739,131 @@ select {
   color: #fff3de;
 }
 
+.visual-preset-section {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(150, 115, 67, 0.28);
+}
+
+.visual-preset-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+  font-size: 13px;
+  color: #e6d7bd;
+  font-weight: 600;
+}
+
+.visual-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.visual-preset-btn {
+  padding: 6px 8px;
+  background: #141720;
+  border: 1px solid #53422c;
+  color: #b5a792;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.visual-preset-btn:hover {
+  border-color: #9e7746;
+  color: #f3e4c9;
+}
+
+.visual-preset-btn.active {
+  background: linear-gradient(180deg, #3a2a19 0%, #21170e 100%);
+  border-color: #d69e5c;
+  color: #fff3d6;
+  box-shadow: inset 0 1px 0 rgba(255, 224, 178, 0.2);
+}
+
+.visual-preset-desc {
+  margin: 7px 0 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #a89b87;
+}
+
+.visual-reset-row {
+  margin-top: 6px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.visual-reset-btn {
+  padding: 5px 11px;
+  background: #181a24;
+  border: 1px solid #634d33;
+  color: #d4c3a7;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.visual-reset-btn:hover {
+  border-color: #b88a4e;
+  color: #fff2d8;
+}
+
+.keybinds-help {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #b7a994;
+  line-height: 1.38;
+}
+
+.keybinds-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  max-height: 330px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.keybind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  background: rgba(16, 19, 27, 0.72);
+  border: 1px solid rgba(112, 88, 55, 0.36);
+  font-size: 12px;
+  color: #ddd0ba;
+}
+
+.keybind-btn {
+  min-width: 72px;
+  padding: 4px 8px;
+  background: #141720;
+  border: 1px solid #6b5436;
+  color: #f3e4c9;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.keybind-btn:hover {
+  border-color: #d69e5c;
+  color: #fff6e5;
+}
+
+.keybind-btn.listening {
+  background: linear-gradient(180deg, #4b2f16 0%, #2b1a0c 100%);
+  border-color: #f6ad55;
+  color: #fff3d6;
+}
+
 /* ==========================================================================
    ENEMY HEALTH BARS: TOP-CENTER TARGET NAMEPLATE & FLOATING OVERHEAD BARS
    ========================================================================== */
@@ -2857,6 +2982,79 @@ select {
   background: linear-gradient(90deg, #a61c17 0%, #e53e3e 100%);
 }
 
+
+/* ==========================================================================
+   IMMERSION VIGNETTE (DAMAGE / ES BREAK / LOW HP) & ZONE TRANSITION FADE
+   ========================================================================== */
+.screen-damage-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 52;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.22s ease-out;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0) 56%,
+    rgba(165, 22, 22, 0.42) 86%,
+    rgba(115, 10, 12, 0.72) 100%
+  );
+}
+
+.screen-damage-vignette.low-hp-pulse {
+  animation: lowHpVignettePulse 1.45s ease-in-out infinite;
+}
+
+.screen-damage-vignette.flash-hit {
+  opacity: 0.74;
+  transition: opacity 0.04s linear;
+}
+
+.screen-damage-vignette.flash-heavy {
+  opacity: 0.94;
+  transition: opacity 0.04s linear;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0) 48%,
+    rgba(185, 26, 22, 0.56) 84%,
+    rgba(130, 8, 12, 0.86) 100%
+  );
+}
+
+.screen-damage-vignette.flash-es-break {
+  opacity: 0.9;
+  transition: opacity 0.04s linear;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0) 50%,
+    rgba(56, 189, 248, 0.48) 84%,
+    rgba(30, 110, 195, 0.78) 100%
+  );
+}
+
+@keyframes lowHpVignettePulse {
+  0%, 100% {
+    opacity: 0.34;
+  }
+  50% {
+    opacity: 0.68;
+  }
+}
+
+.zone-fade-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 62;
+  background: #050608;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.48s ease-out;
+}
+
+.zone-fade-overlay.active {
+  opacity: 1;
+  transition: opacity 0.06s linear;
+}
 
 /* ==========================================================================
    HERO DEATH SCREEN OVERLAY (DARKENING VIGNETTE + RESPAWN BUTTON)

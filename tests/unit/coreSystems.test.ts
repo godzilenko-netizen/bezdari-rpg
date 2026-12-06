@@ -6,6 +6,7 @@ import {
   getActiveBuildupOrbs,
   tickAilmentState,
 } from '../../src/core/combat/ailmentSystem';
+import { ITEM_DEFINITIONS } from '../../src/core/items/itemDefinitions';
 import { DiagnosticLogger } from '../../src/core/logging/logger';
 import { SeededRandom } from '../../src/core/math/random';
 import {
@@ -112,6 +113,76 @@ describe('Status Effects / Ailments & Elite Buildup Orbs', () => {
     const movingTick = tickAilmentState(state, 1.0, true, { chaos: 0 });
     expect(movingTick.bleedDot).toBeCloseTo(18, 1); // +50% while moving!
     expect(movingTick.esBypassDamage).toBeCloseTo(26, 1);
+  });
+
+  it('never inflicts Bleed or elemental ailments from basic weapon attacks; only explicit ailment abilities apply them', () => {
+    const world = new PolygonWorld(909, new DiagnosticLogger('ERROR'));
+    world.startAct1Prologue('wanderer', false);
+    world.inventory.equipItemInstance(
+      {
+        instanceId: 'test_rusty_sword',
+        defId: 'rusty_prologue_sword',
+        def: ITEM_DEFINITIONS['rusty_prologue_sword']!,
+      },
+      'mainHand'
+    );
+    world.syncVitalsWithEquipment(true);
+
+    const zmb = world.enemies.find((e) => e.kind === 'zombie_basic')!;
+    expect(zmb).toBeDefined();
+    zmb.maxHp = 5000;
+    zmb.hp = 5000;
+    world.player.position = { x: zmb.x, z: zmb.z - 1.25 };
+
+    // Strike 15 times with the sword (keeping hero within melee range & alive) -> ZERO ailments!
+    let landedHits = 0;
+    for (let step = 0; step < 800 && landedHits < 15; step++) {
+      world.player.position = { x: zmb.x, z: zmb.z - 1.15 };
+      world.player.hp = world.player.maxHp;
+      const fb = world.step(
+        {
+          moveRight: 0,
+          moveForward: 0,
+          cameraAzimuthRad: 0,
+          aimWorldPoint: { x: zmb.x, z: zmb.z },
+          attackRequested: true,
+        },
+        PolygonWorld.FIXED_DT
+      );
+      landedHits += fb.hits.length;
+    }
+    expect(landedHits).toBe(15);
+    expect(zmb.ailments.bleedStacks.length).toBe(0);
+    expect(zmb.ailments.ignite).toBeNull();
+    expect(zmb.ailments.chill).toBeNull();
+    expect(zmb.ailments.freeze).toBeNull();
+    expect(zmb.ailments.shock).toBeNull();
+    expect(zmb.ailments.poisonStacks.length).toBe(0);
+
+    // Cut & use Wanderer's Heavy Cleave (explicit ailmentTag: 'bleed') -> applies Bleed!
+    world.inventory.addUncutSkillGems(1);
+    const cut = world.inventory.cutSkillGem('heavy_cleave', 'wanderer');
+    expect(cut.ok).toBe(true);
+    world.inventory.bindSkillToHotbar('RMB', 'heavy_cleave', 'wanderer');
+    world.player.isAttacking = false;
+    world.player.attackCooldown = 0;
+
+    for (let step = 0; step < 240 && zmb.ailments.bleedStacks.length === 0; step++) {
+      world.player.position = { x: zmb.x, z: zmb.z - 1.15 };
+      world.player.hp = world.player.maxHp;
+      world.player.mana = world.player.maxMana;
+      world.step(
+        {
+          moveRight: 0,
+          moveForward: 0,
+          cameraAzimuthRad: 0,
+          aimWorldPoint: { x: zmb.x, z: zmb.z },
+          requestedSkillSlot: step % 40 === 0 ? 'RMB' : undefined,
+        },
+        PolygonWorld.FIXED_DT
+      );
+    }
+    expect(zmb.ailments.bleedStacks.length).toBeGreaterThan(0);
   });
 });
 

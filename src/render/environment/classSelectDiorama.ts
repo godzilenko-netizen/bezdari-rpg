@@ -35,6 +35,7 @@ export class ClassSelectDiorama {
   private readonly mockView: InterpolatedPlayerView = {
     appearanceId: 'leva_junior',
     position: { x: -4.25, z: 260 },
+    groundY: 0,
     velocity: { x: 0, z: 0 },
     speedRatio: 0,
     facingAngle: 0,

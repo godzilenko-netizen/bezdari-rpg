@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applyLivingFoliageShader, createFoliageShaderUniforms, type FoliageShaderUniforms } from './foliageShader';
 import { SeededRandom } from '../../core/math/random';
 import { Vec2, clamp } from '../../core/math/vec2';
 import { ALL_HUB_NPCS } from '../../core/world/hubNpcSystem';
@@ -24,6 +25,17 @@ import { FogLightDescriptor, InteractiveFogField } from './interactiveFogField';
  * - Dense outer pine forest framing the camp so camera edges never look empty!
  */
 export class VillageHubEnvironment {
+  private readonly foliageUniforms: FoliageShaderUniforms = createFoliageShaderUniforms();
+  private hubFoliageElapsed = 0;
+  private forgeRoofMat!: THREE.MeshStandardMaterial;
+  private towerRoofMat!: THREE.MeshStandardMaterial;
+  private warmFlameMatRef!: THREE.MeshBasicMaterial;
+  private readonly emberCount = 42;
+  private emberPositions: Float32Array = new Float32Array(42 * 3);
+  private emberState: Float32Array = new Float32Array(42 * 5);
+  private emberPosAttr: THREE.BufferAttribute | null = null;
+  private emberAnchored = false;
+  private readonly tmpFlamePos = new THREE.Vector3();
   public readonly group = new THREE.Group();
   public readonly interactiveFog: InteractiveFogField;
 
@@ -78,11 +90,55 @@ export class VillageHubEnvironment {
     this.ownedGeometries.push(box, cyl, octa);
 
     const warmFlameMat = new THREE.MeshBasicMaterial({ color: '#FB923C' });
+    this.warmFlameMatRef = warmFlameMat;
     const greenBrewMat = new THREE.MeshBasicMaterial({ color: '#48BB78' });
     const violetLampMat = new THREE.MeshBasicMaterial({ color: '#B794F4' });
     const clothRoofMat = new THREE.MeshStandardMaterial({ color: '#3E5B48', roughness: 0.92 });
     const wagonCanvasMat = new THREE.MeshStandardMaterial({ color: '#8A7B69', roughness: 0.94 });
-    this.ownedMaterials.push(warmFlameMat, greenBrewMat, violetLampMat, clothRoofMat, wagonCanvasMat);
+    this.forgeRoofMat = this.mats.roughTimber.clone();
+    this.towerRoofMat = this.mats.pineBark.clone();
+    applyLivingFoliageShader(clothRoofMat, this.foliageUniforms, {
+      windStrength: 0.025,
+      swayHeightStart: 1.6,
+      brushStrength: 0,
+      enableCutout: true,
+      cutoutRadius: 2.4,
+      cutoutMinWorldY: 1.35,
+    });
+    applyLivingFoliageShader(wagonCanvasMat, this.foliageUniforms, {
+      windStrength: 0.015,
+      swayHeightStart: 1.5,
+      brushStrength: 0,
+      enableCutout: true,
+      cutoutRadius: 2.25,
+      cutoutMinWorldY: 1.35,
+    });
+    applyLivingFoliageShader(this.forgeRoofMat, this.foliageUniforms, {
+      windStrength: 0,
+      swayHeightStart: 99,
+      brushStrength: 0,
+      enableCutout: true,
+      cutoutRadius: 2.65,
+      cutoutMinWorldY: 1.9,
+    });
+    applyLivingFoliageShader(this.towerRoofMat, this.foliageUniforms, {
+      windStrength: 0,
+      swayHeightStart: 99,
+      brushStrength: 0,
+      enableCutout: true,
+      cutoutRadius: 2.65,
+      cutoutMinWorldY: 2.1,
+    });
+    this.initHubEmberPool();
+    this.ownedMaterials.push(
+      warmFlameMat,
+      greenBrewMat,
+      violetLampMat,
+      clothRoofMat,
+      wagonCanvasMat,
+      this.forgeRoofMat,
+      this.towerRoofMat
+    );
 
     // 2. Timber Palisade Perimeter + 4 Corner Watchtowers + Open South Gate Arch
     this.buildPalisadeAndWatchtowers(box, cyl, octa, warmFlameMat);
@@ -315,7 +371,7 @@ export class VillageHubEnvironment {
       const railS = new THREE.Mesh(box, this.mats.roughTimber);
       railS.scale.set(2.8, 0.85, 0.16);
       railS.position.set(0, 4.7, 1.32);
-      const roof = new THREE.Mesh(box, this.mats.pineBark);
+      const roof = new THREE.Mesh(box, this.towerRoofMat);
       roof.scale.set(3.2, 0.22, 3.2);
       roof.position.y = 6.1;
       tw.add(deck, railN, railS, roof);
@@ -355,6 +411,14 @@ export class VillageHubEnvironment {
     const rocks = this.layout.outerRocks;
 
     const pineMat = new THREE.MeshStandardMaterial({ color: '#274032', roughness: 0.92, flatShading: true });
+    applyLivingFoliageShader(pineMat, this.foliageUniforms, {
+      windStrength: 0.075,
+      swayHeightStart: 1.6,
+      brushStrength: 0,
+      enableCutout: true,
+      cutoutRadius: 2.4,
+      cutoutMinWorldY: 1.45,
+    });
     this.ownedMaterials.push(pineMat);
 
     if (pines.length > 0) {
@@ -586,7 +650,7 @@ export class VillageHubEnvironment {
       post.castShadow = true;
       g.add(post);
     }
-    const roof = new THREE.Mesh(box, this.mats.roughTimber);
+    const roof = new THREE.Mesh(box, this.forgeRoofMat);
     roof.scale.set(5.8, 0.24, 4.3);
     roof.position.set(0, 3.32, 0);
     roof.rotation.z = -0.14;
@@ -828,8 +892,16 @@ export class VillageHubEnvironment {
     torchMult: number,
     playerPos: Vec2,
     hasBeltLantern: boolean,
-    fogDensity: number
+    fogDensity: number,
+    camPos?: THREE.Vector3
   ): void {
+    this.hubFoliageElapsed += dt;
+    this.foliageUniforms.uTime.value = this.hubFoliageElapsed;
+    this.foliageUniforms.uHeroPos.value.set(playerPos.x, 0, playerPos.z);
+    if (camPos) {
+      this.foliageUniforms.uCamPos.value.copy(camPos);
+    }
+    this.stepHubEmbers(dt);
     this.clock += dt;
 
     // 1. Waypoint Crystal float & spin
@@ -860,6 +932,86 @@ export class VillageHubEnvironment {
     // 6. Ground Mist tracking hero
     this.interactiveFog.group.position.set(playerPos.x, 0, playerPos.z);
     this.interactiveFog.update(dt, playerPos, hasBeltLantern, fogDensity * 0.65, torchMult);
+  }
+
+  private initHubEmberPool(): void {
+    const emberGeo = new THREE.BufferGeometry();
+    this.emberPosAttr = new THREE.BufferAttribute(this.emberPositions, 3);
+    this.emberPosAttr.setUsage(THREE.DynamicDrawUsage);
+    emberGeo.setAttribute('position', this.emberPosAttr);
+    const emberMat = new THREE.PointsMaterial({
+      color: '#ff9d47',
+      size: 0.13,
+      transparent: true,
+      opacity: 0.86,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    const points = new THREE.Points(emberGeo, emberMat);
+    points.frustumCulled = false;
+    points.renderOrder = 4;
+    this.group.add(points);
+    this.ownedGeometries.push(emberGeo);
+    this.ownedMaterials.push(emberMat);
+  }
+
+  private anchorHubEmbersIfNeeded(): void {
+    this.emberAnchored = true;
+    this.group.updateMatrixWorld(true);
+    const anchorsX: number[] = [];
+    const anchorsY: number[] = [];
+    const anchorsZ: number[] = [];
+    this.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.material === this.warmFlameMatRef) {
+        this.tmpFlamePos.setFromMatrixPosition(obj.matrixWorld);
+        anchorsX.push(this.tmpFlamePos.x);
+        anchorsY.push(this.tmpFlamePos.y);
+        anchorsZ.push(this.tmpFlamePos.z);
+      }
+    });
+    if (anchorsX.length === 0) {
+      anchorsX.push(0);
+      anchorsY.push(0.4);
+      anchorsZ.push(0);
+    }
+    for (let i = 0; i < this.emberCount; i++) {
+      const aIdx = i % anchorsX.length;
+      const s0 = Math.abs(Math.sin((i + 3) * 19.31) * 31415.9) % 1;
+      const s1 = Math.abs(Math.sin((i + 5) * 41.77) * 27182.8) % 1;
+      const maxAge = 1.4 + s0 * 1.1;
+      const off = i * 5;
+      this.emberState[off] = anchorsX[aIdx]! + (s0 - 0.5) * 0.36;
+      this.emberState[off + 1] = anchorsZ[aIdx]! + (s1 - 0.5) * 0.36;
+      this.emberState[off + 2] = s1 * maxAge;
+      this.emberState[off + 3] = maxAge;
+      this.emberState[off + 4] = anchorsY[aIdx]!;
+    }
+  }
+
+  private stepHubEmbers(dt: number): void {
+    if (!this.emberAnchored) {
+      this.anchorHubEmbersIfNeeded();
+    }
+    if (!this.emberPosAttr) return;
+    const t = this.hubFoliageElapsed;
+    for (let i = 0; i < this.emberCount; i++) {
+      const off = i * 5;
+      const maxAge = this.emberState[off + 3]!;
+      let age = this.emberState[off + 2]! + dt;
+      if (age >= maxAge) {
+        age %= maxAge;
+      }
+      this.emberState[off + 2] = age;
+      const life = age / maxAge;
+      const pOff = i * 3;
+      this.emberPositions[pOff] =
+        this.emberState[off]! + Math.sin(t * 2.2 + i * 1.3 + life * 4.2) * (0.12 + life * 0.32);
+      this.emberPositions[pOff + 1] = this.emberState[off + 4]! + life * 2.15;
+      this.emberPositions[pOff + 2] =
+        this.emberState[off + 1]! + Math.cos(t * 1.8 + i * 1.7 + life * 3.6) * (0.12 + life * 0.28);
+    }
+    this.emberPosAttr.needsUpdate = true;
   }
 
   public dispose(): void {

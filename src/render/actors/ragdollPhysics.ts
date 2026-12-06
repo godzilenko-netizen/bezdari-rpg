@@ -1,4 +1,35 @@
 import { clamp, wrapAngle } from '../../core/math/vec2';
+import type { StaticCollider } from '../../core/world/polygonWorld';
+
+export interface RagdollWorldBounceContext {
+  rootX: number;
+  rootZ: number;
+  facingAngle: number;
+  corpseRadius: number;
+  colliders: readonly StaticCollider[];
+}
+
+export interface RagdollTriggerOptions {
+  isDotCollapse?: boolean;
+  verticalLift?: number;
+  horizontalScale?: number;
+}
+
+export interface RagdollTouchdownEvent {
+  localX: number;
+  localZ: number;
+  speed: number;
+  isFirst: boolean;
+  isWall: boolean;
+  wallAngle: number;
+}
+
+export interface RagdollDragStreakEvent {
+  localX: number;
+  localZ: number;
+  localDirX: number;
+  localDirZ: number;
+}
 
 export interface RagdollJointState {
   rx: number;
@@ -81,6 +112,12 @@ export class ArticulatedRagdoll {
   private settledBasin: 'none' | 'back' | 'front' | 'left' | 'right' = 'none';
   private basinJitterX = 0;
   private basinJitterZ = 0;
+  private hasTouchedGround = false;
+  private wallBounceCount = 0;
+  private dragDistAccum = 0;
+  private dragStreaksEmitted = 0;
+  private readonly pendingTouchdowns: RagdollTouchdownEvent[] = [];
+  private readonly pendingDragStreaks: RagdollDragStreakEvent[] = [];
 
   public readonly joints: Record<RagdollJointKey, RagdollJointState> = {
     spine: makeJoint(-0.55, 0.58, -0.42, 0.42),
@@ -103,6 +140,12 @@ export class ArticulatedRagdoll {
     this.settledBasin = 'none';
     this.basinJitterX = 0;
     this.basinJitterZ = 0;
+    this.hasTouchedGround = false;
+    this.wallBounceCount = 0;
+    this.dragDistAccum = 0;
+    this.dragStreaksEmitted = 0;
+    this.pendingTouchdowns.length = 0;
+    this.pendingDragStreaks.length = 0;
     this.x = 0;
     this.y = 0;
     this.z = 0;
@@ -145,7 +188,8 @@ export class ArticulatedRagdoll {
     strength: number,
     seed: number,
     startY = 0.72,
-    initialPose?: RagdollInitialPose
+    initialPose?: RagdollInitialPose,
+    opts?: RagdollTriggerOptions
   ): void {
     this.reset();
     this.active = true;
@@ -156,10 +200,39 @@ export class ArticulatedRagdoll {
     const nx = len > 1e-4 ? localDirX / len : (hash01(seed, 91) - 0.5) * 0.6;
     const nz = len > 1e-4 ? localDirZ / len : -1;
 
-    const spd = clamp(strength, 1.8, 6.8);
-    this.vx = nx * spd * (0.62 + hash01(seed, 1) * 0.34);
-    this.vz = nz * spd * (0.62 + hash01(seed, 2) * 0.34);
-    this.vy = 1.65 + hash01(seed, 3) * 1.65 + spd * 0.18;
+    if (opts?.isDotCollapse) {
+      // Gentle in-place DoT collapse (knees buckle, torso folds forward/sideways onto the ground)
+      const spd = clamp(strength, 0.25, 1.15);
+      this.vx = nx * spd * 0.45;
+      this.vz = nz * spd * 0.45;
+      this.vy = 0.22;
+      this.avx = (hash01(seed, 6) > 0.35 ? 1 : -1) * (2.6 + hash01(seed, 7) * 1.4);
+      this.avy = (hash01(seed, 8) - 0.5) * 1.8;
+      this.avz = (hash01(seed, 5) - 0.5) * 3.8;
+      this.basinJitterX = (hash01(seed, 8) - 0.5) * 0.2;
+      this.basinJitterZ = (hash01(seed, 9) - 0.5) * 0.22;
+
+      const keys = Object.keys(this.joints) as RagdollJointKey[];
+      keys.forEach((k, idx) => {
+        const j = this.joints[k];
+        const init = initialPose?.[k];
+        if (init) {
+          j.rx = clamp(init.rx, j.minRx, j.maxRx);
+          j.rz = clamp(init.rz, j.minRz, j.maxRz);
+        }
+        j.vrx = (hash01(seed, 50 + idx) - 0.5) * 3.2;
+        j.vrz = (hash01(seed, 70 + idx) - 0.5) * 2.8;
+      });
+      this.joints.kneeL.vrx = 4.2;
+      this.joints.kneeR.vrx = 3.8;
+      return;
+    }
+
+    const spd = clamp(strength, 1.4, 8.6) * (opts?.horizontalScale ?? 1.0);
+    this.vx = nx * spd * (0.64 + hash01(seed, 1) * 0.32);
+    this.vz = nz * spd * (0.64 + hash01(seed, 2) * 0.32);
+    const liftMult = opts?.verticalLift ?? 1.0;
+    this.vy = (1.55 + hash01(seed, 3) * 1.55 + spd * 0.2) * liftMult;
 
     // Varied free-body angular tumble so characters can land on back, belly, or either side!
     const pitchDir = nz > 0.2 ? 1 : nz < -0.2 ? -1 : hash01(seed, 4) > 0.5 ? 1 : -1;
@@ -188,6 +261,39 @@ export class ArticulatedRagdoll {
     });
   }
 
+  public applyWorldImpulse(
+    worldDirX: number,
+    worldDirZ: number,
+    strength: number,
+    facingAngle: number
+  ): void {
+    if (!this.active || strength <= 0.05) return;
+    const len = Math.hypot(worldDirX, worldDirZ);
+    if (len < 1e-4) return;
+    const wnx = worldDirX / len;
+    const wnz = worldDirZ / len;
+    const c = Math.cos(facingAngle);
+    const s = Math.sin(facingAngle);
+    // Transform world dir -> local enemy space
+    const lx = wnx * c - wnz * s;
+    const lz = wnx * s + wnz * c;
+
+    this.isSettled = false;
+    this.vx += lx * strength;
+    this.vz += lz * strength;
+    this.vy = Math.max(this.vy, Math.min(1.8, strength * 0.38));
+    this.avx += lz * strength * 0.9;
+    this.avz -= lx * strength * 0.9;
+  }
+
+  public consumeTouchdownEvent(): RagdollTouchdownEvent | null {
+    return this.pendingTouchdowns.shift() ?? null;
+  }
+
+  public consumeDragStreakStep(): RagdollDragStreakEvent | null {
+    return this.pendingDragStreaks.shift() ?? null;
+  }
+
   private pickNearestLyingBasin(): void {
     const rx = wrapAngle(this.rotX);
     const rz = wrapAngle(this.rotZ);
@@ -203,12 +309,98 @@ export class ArticulatedRagdoll {
     else this.settledBasin = 'back';
   }
 
-  public step(dt: number, floorY = 0.2): void {
+  private resolveWorldColliderBounce(ctx: RagdollWorldBounceContext): void {
+    const horizSpd = Math.hypot(this.vx, this.vz);
+    if (horizSpd < 0.25 && this.bounces > 0) return;
+
+    const c = Math.cos(ctx.facingAngle);
+    const s = Math.sin(ctx.facingAngle);
+    // Transform local -> world XZ (Three.js rotation.y convention)
+    let wx = ctx.rootX + this.x * c + this.z * s;
+    let wz = ctx.rootZ - this.x * s + this.z * c;
+    let wvx = this.vx * c + this.vz * s;
+    let wvz = -this.vx * s + this.vz * c;
+    let bounced = false;
+    let hitNormalX = 0;
+    let hitNormalZ = 0;
+
+    for (let i = 0; i < ctx.colliders.length; i++) {
+      const col = ctx.colliders[i]!;
+      let nx = 0;
+      let nz = 0;
+      let pen = 0;
+      if (col.kind === 'circle') {
+        const dx = wx - col.x;
+        const dz = wz - col.z;
+        const minD = ctx.corpseRadius + col.radius;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 1e-6 && dSq < minD * minD) {
+          const d = Math.sqrt(dSq);
+          nx = dx / d;
+          nz = dz / d;
+          pen = minD - d;
+        }
+      } else {
+        const cx = clamp(wx, col.x - col.halfWidth, col.x + col.halfWidth);
+        const cz = clamp(wz, col.z - col.halfDepth, col.z + col.halfDepth);
+        const dx = wx - cx;
+        const dz = wz - cz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 1e-6 && dSq < ctx.corpseRadius * ctx.corpseRadius) {
+          const d = Math.sqrt(dSq);
+          nx = dx / d;
+          nz = dz / d;
+          pen = ctx.corpseRadius - d;
+        }
+      }
+
+      if (pen > 0) {
+        wx += nx * pen;
+        wz += nz * pen;
+        const vn = wvx * nx + wvz * nz;
+        if (vn < 0) {
+          const restitution = 0.42;
+          wvx -= (1 + restitution) * vn * nx;
+          wvz -= (1 + restitution) * vn * nz;
+          wvx *= 0.8;
+          wvz *= 0.8;
+          bounced = true;
+          hitNormalX = nx;
+          hitNormalZ = nz;
+        }
+      }
+    }
+
+    if (bounced) {
+      const dx = wx - ctx.rootX;
+      const dz = wz - ctx.rootZ;
+      this.x = dx * c - dz * s;
+      this.z = dx * s + dz * c;
+      this.vx = wvx * c - wvz * s;
+      this.vz = wvx * s + wvz * c;
+      this.avx *= -0.5;
+      this.avz *= -0.5;
+      if (horizSpd > 1.35 && this.wallBounceCount < 3) {
+        this.wallBounceCount++;
+        this.pendingTouchdowns.push({
+          localX: this.x,
+          localZ: this.z,
+          speed: horizSpd,
+          isFirst: false,
+          isWall: true,
+          wallAngle: Math.atan2(hitNormalX, hitNormalZ),
+        });
+      }
+    }
+  }
+
+  public step(dt: number, floorY = 0.2, worldCtx?: RagdollWorldBounceContext): void {
     if (!this.active || this.isSettled) return;
     const stepDt = Math.min(dt, 0.04);
     this.elapsed += stepDt;
 
     // 1. Ballistic root torso
+    const preVy = this.vy;
     this.vy -= 18.5 * stepDt;
     this.x += this.vx * stepDt;
     this.y += this.vy * stepDt;
@@ -218,9 +410,34 @@ export class ArticulatedRagdoll {
     this.rotY += this.avy * stepDt;
     this.rotZ += this.avz * stepDt;
 
+    if (worldCtx && worldCtx.colliders.length > 0) {
+      this.resolveWorldColliderBounce(worldCtx);
+    }
+
     const onFloor = this.y <= floorY;
     if (onFloor) {
       this.y = floorY;
+      if (preVy < -0.9 && !this.hasTouchedGround) {
+        this.hasTouchedGround = true;
+        this.pendingTouchdowns.push({
+          localX: this.x,
+          localZ: this.z,
+          speed: Math.abs(preVy),
+          isFirst: true,
+          isWall: false,
+          wallAngle: 0,
+        });
+      } else if (preVy < -1.8 && this.bounces < 3) {
+        this.pendingTouchdowns.push({
+          localX: this.x,
+          localZ: this.z,
+          speed: Math.abs(preVy),
+          isFirst: false,
+          isWall: false,
+          wallAngle: 0,
+        });
+      }
+
       if (this.vy < -1.05) {
         const impact = Math.min(1, Math.abs(this.vy) / 7.5);
         this.vy = -this.vy * 0.28;
@@ -249,6 +466,32 @@ export class ArticulatedRagdoll {
         this.avy *= groundDrag;
         this.avz *= groundDrag;
         if (this.bounces === 0) this.bounces = 1;
+        if (!this.hasTouchedGround) {
+          this.hasTouchedGround = true;
+          this.pendingTouchdowns.push({
+            localX: this.x,
+            localZ: this.z,
+            speed: Math.hypot(this.vx, this.vz),
+            isFirst: true,
+            isWall: false,
+            wallAngle: 0,
+          });
+        }
+
+        const slideSpd = Math.hypot(this.vx, this.vz);
+        if (slideSpd > 1.1 && this.dragStreaksEmitted < 4) {
+          this.dragDistAccum += slideSpd * stepDt;
+          if (this.dragDistAccum >= 0.46) {
+            this.dragDistAccum -= 0.46;
+            this.dragStreaksEmitted++;
+            this.pendingDragStreaks.push({
+              localX: this.x,
+              localZ: this.z,
+              localDirX: this.vx / slideSpd,
+              localDirZ: this.vz / slideSpd,
+            });
+          }
+        }
 
         if (this.settledBasin === 'none') {
           this.pickNearestLyingBasin();
