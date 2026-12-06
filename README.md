@@ -1,6 +1,6 @@
 # Bezdari RPG
 
-Изометрическая Action RPG под Windows. Версия **0.0.2**, единственная локация — тестовый полигон «Святилище Руин».
+Изометрическая Action RPG под Windows. Версия **0.0.4**, единственная локация — тестовый полигон «Святилище Руин».
 
 Стек: TypeScript 5.6, Vite 6, Three.js 0.170, Electron 33, recast-navigation 0.44 (WASM), Vitest 2.1. Node.js 20+.
 
