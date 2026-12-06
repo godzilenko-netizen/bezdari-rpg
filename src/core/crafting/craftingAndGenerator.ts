@@ -1983,7 +1983,7 @@ export function generateProceduralItem(
   // - Rare (Yellow): 3–6 mods (3–5 rolled on drop, expandable up to 3P + 3S = 6!)
   const actualRarity: ItemRarity = rarity === 'unique' ? 'rare' : rarity;
   if (actualRarity === 'magic') {
-    const rollTwo = rng.chance(0.6);
+    const rollTwo = rng.chance(meta.itemLevel <= 4 ? 0.3 : 0.55);
     if (rollTwo) {
       const p = rollSingleNewAffix(meta, 'prefix', rng);
       const s = rollSingleNewAffix(meta, 'suffix', rng);
@@ -1995,16 +1995,20 @@ export function generateProceduralItem(
       if (a) meta.rolledAffixes.push(a);
     }
   } else if (actualRarity === 'rare') {
-    const targetTotal = rng.chance(0.55) ? 4 : rng.chance(0.3) ? 5 : 3;
+    const targetTotal = rollRareAffixCount(meta.itemLevel, rng);
     let prefCount = 0;
     let sufCount = 0;
     for (let i = 0; i < targetTotal; i++) {
       const canP = prefCount < 3;
       const canS = sufCount < 3;
       if (!canP && !canS) break;
-      const kind: 'prefix' | 'suffix' =
+      let kind: 'prefix' | 'suffix' =
         canP && canS ? (rng.chance(0.5) ? 'prefix' : 'suffix') : canP ? 'prefix' : 'suffix';
-      const added = rollSingleNewAffix(meta, kind, rng);
+      let added = rollSingleNewAffix(meta, kind, rng);
+      if (!added && canP && canS) {
+        kind = kind === 'prefix' ? 'suffix' : 'prefix';
+        added = rollSingleNewAffix(meta, kind, rng);
+      }
       if (added) {
         meta.rolledAffixes.push(added);
         if (kind === 'prefix') prefCount++;
@@ -2025,6 +2029,24 @@ export function generateProceduralItem(
     def: buildDefinitionFromCraftMeta(uniqueDefId, actualRarity, meta, rng),
     craftMeta: meta,
   };
+}
+
+/**
+ * Rolls Rare item affix count (3–6): early iLvl 1–4 drops skew toward 3–4 mods
+ * with a rare (~5%) jackpot chance for 5 or 6 mods right from the start.
+ */
+export function rollRareAffixCount(itemLevel: number, rng: SeededRandom): 3 | 4 | 5 | 6 {
+  const r = rng.next();
+  if (itemLevel <= 4) {
+    if (r < 0.74) return 3;
+    if (r < 0.96) return 4;
+    if (r < 0.992) return 5;
+    return 6;
+  }
+  if (r < 0.42) return 3;
+  if (r < 0.8) return 4;
+  if (r < 0.95) return 5;
+  return 6;
 }
 
 /**

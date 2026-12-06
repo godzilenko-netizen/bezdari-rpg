@@ -49,6 +49,7 @@ function makeStudioPlayerView(
   return {
     appearanceId,
     position: { x: 0, z: 0 },
+    groundY: 0,
     velocity: { x: 0, z: 0 },
     speedRatio: pose === 'run' ? 1 : 0,
     facingAngle: 0,

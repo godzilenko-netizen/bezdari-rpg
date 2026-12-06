@@ -1,12 +1,13 @@
 import * as THREE from 'three';
+import { getEnemyPhysicsProfile } from '../../core/combat/impactProfile';
 import { clamp } from '../../core/math/vec2';
-import { EnemySimState } from '../../core/world/polygonWorld';
+import type { EnemySimState, StaticCollider } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
+import { CombatBodyController } from './combatBodyController';
 import { computeMobHeadLookAt } from './headTracking';
 import { bakePart, getSharedMobOverlayMaterials, mergeBakedParts } from './mobRigShared';
 import { createSpring, resetSpring, stepAngleSpring, stepSpring } from './proceduralAnim';
-import { RagdollClampArm, enforceRagdollAboveGround } from './ragdollGroundClamp';
-import { ArticulatedRagdoll } from './ragdollPhysics';
+import type { RagdollClampArm } from './ragdollGroundClamp';
 
 interface SharedSkeletonGeoms {
   pelvisBone: THREE.BufferGeometry;
@@ -194,10 +195,10 @@ export class SkeletonArcherRig {
 
   private readonly targetRing: THREE.Mesh;
   private readonly tintableMeshes: Array<{ mesh: THREE.Mesh; baseMat: THREE.Material }> = [];
+  private readonly allBodyMeshes: THREE.Mesh[] = [];
   private visualState: 'normal' | 'hover' | 'flash' = 'normal';
 
-  private readonly ragdoll = new ArticulatedRagdoll();
-  private settledPivotY = 0.22;
+  public readonly bodyController: CombatBodyController;
   private readonly seedHash: number;
   private idleClock = 0;
   private headYaw = 0;
@@ -243,6 +244,7 @@ export class SkeletonArcherRig {
       const m = new THREE.Mesh(geom, mat);
       m.castShadow = castDynamicShadows && castShadow;
       m.receiveShadow = false;
+      this.allBodyMeshes.push(m);
       if (tintable) this.tintableMeshes.push({ mesh: m, baseMat: mat });
       return m;
     };
@@ -391,10 +393,34 @@ export class SkeletonArcherRig {
       { shoulder: this.armL, elbow: this.elbowL, handMarker: handLMarker, elbowMarker: elbowLMarker },
       { shoulder: this.armR, elbow: this.elbowR, handMarker: handRMarker, elbowMarker: elbowRMarker }
     );
+
+    this.bodyController = new CombatBodyController(
+      {
+        root: this.root,
+        bodyPivot: this.bodyPivot,
+        pelvis: this.pelvis,
+        spine: this.spine,
+        head: this.headGroup,
+        armL: this.armL,
+        elbowL: this.elbowL,
+        armR: this.armR,
+        elbowR: this.elbowR,
+        legL: this.legL,
+        kneeL: this.kneeL,
+        legR: this.legR,
+        kneeR: this.kneeR,
+        ragdollMarkers: this.ragdollMarkers,
+        ragdollArms: this.ragdollArms,
+        bodyMeshes: this.allBodyMeshes,
+      },
+      getEnemyPhysicsProfile('skeleton_archer'),
+      this.seedHash,
+      { x: 0.17, y: 0.25, z: 0.13 }
+    );
   }
 
-  private setVisualState(next: 'normal' | 'hover' | 'flash'): void {
-    if (this.visualState === next) return;
+  private setVisualState(next: 'normal' | 'hover' | 'flash', force = false): void {
+    if (!force && this.visualState === next) return;
     this.visualState = next;
     const overlay = getSharedMobOverlayMaterials();
     for (const item of this.tintableMeshes) {
@@ -444,8 +470,8 @@ export class SkeletonArcherRig {
   }
 
   public setTPose(): void {
-    this.ragdoll.reset();
-    this.setVisualState('normal');
+    this.bodyController.reset();
+    this.setVisualState('normal', true);
     this.root.position.set(0, 0, 0);
     this.root.rotation.set(0, 0, 0);
     this.targetRing.visible = false;
@@ -516,7 +542,8 @@ export class SkeletonArcherRig {
     enemy: EnemySimState,
     dt: number,
     isHovered: boolean,
-    highlightEnabled: boolean
+    highlightEnabled: boolean,
+    colliders?: readonly StaticCollider[]
   ): void {
     this.idleClock += dt;
     this.root.position.set(enemy.x, 0, enemy.z);
@@ -529,9 +556,11 @@ export class SkeletonArcherRig {
       this.targetRing.scale.set(pulse, pulse, 1);
     }
 
-    const nextVisual =
-      enemy.hitFlash > 0.04 ? 'flash' : showHover ? 'hover' : 'normal';
-    this.setVisualState(nextVisual);
+    if (enemy.aiState !== 'dead' || !this.bodyController.isCharred) {
+      const nextVisual =
+        enemy.hitFlash > 0.04 ? 'flash' : showHover ? 'hover' : 'normal';
+      this.setVisualState(nextVisual);
+    }
 
     // === DEATH ARTICULATED FREE-BODY RAGDOLL (SLEEPS ONCE SETTLED -> 0ms CPU!) ===
     if (enemy.aiState === 'dead') {
@@ -545,72 +574,14 @@ export class SkeletonArcherRig {
         this.eyeL.scale.y = 0.2;
         this.eyeR.scale.y = 0.2;
       }
-
-      if (!this.ragdoll.active) {
-        const relAngle = enemy.deathImpactAngle - enemy.facingAngle;
-        const uniqueSeed =
-          this.seedHash +
-          enemy.x * 17.3 +
-          enemy.z * 31.1 +
-          (typeof performance !== 'undefined' ? performance.now() * 0.017 : this.idleClock * 97);
-        this.ragdoll.trigger(
-          Math.sin(relAngle),
-          Math.cos(relAngle),
-          enemy.deathImpulse || 4.1,
-          uniqueSeed,
-          0.84,
-          {
-            spine: { rx: this.spine.rotation.x, rz: this.spine.rotation.z },
-            head: { rx: this.headGroup.rotation.x, rz: this.headGroup.rotation.z },
-            armL: { rx: this.armL.rotation.x, rz: this.armL.rotation.z },
-            elbowL: { rx: this.elbowL.rotation.x, rz: this.elbowL.rotation.z },
-            armR: { rx: this.armR.rotation.x, rz: this.armR.rotation.z },
-            elbowR: { rx: this.elbowR.rotation.x, rz: this.elbowR.rotation.z },
-            legL: { rx: this.legL.rotation.x, rz: this.legL.rotation.z },
-            kneeL: { rx: this.kneeL.rotation.x, rz: this.kneeL.rotation.z },
-            legR: { rx: this.legR.rotation.x, rz: this.legR.rotation.z },
-            kneeR: { rx: this.kneeR.rotation.x, rz: this.kneeR.rotation.z },
-          }
-        );
-      }
-
-      const sink = enemy.deathTimer > 3.7 ? clamp((enemy.deathTimer - 3.7) / 0.8, 0, 1) * 0.65 : 0;
-
-      if (!this.ragdoll.isSettled) {
-        this.ragdoll.step(dt, 0.22);
-        const r = this.ragdoll;
-        this.bodyPivot.position.set(r.x, r.y, r.z);
-        this.bodyPivot.rotation.set(r.rotX, r.rotY, r.rotZ);
-        this.pelvis.position.set(0, 0, 0);
-        this.spine.rotation.set(r.joints.spine.rx, 0, r.joints.spine.rz);
-        this.headGroup.rotation.set(r.joints.head.rx, 0, r.joints.head.rz);
-        this.armL.rotation.set(r.joints.armL.rx, 0, r.joints.armL.rz);
-        this.elbowL.rotation.set(r.joints.elbowL.rx, 0, r.joints.elbowL.rz);
-        this.armR.rotation.set(r.joints.armR.rx, 0, r.joints.armR.rz);
-        this.elbowR.rotation.set(r.joints.elbowR.rx, 0, r.joints.elbowR.rz);
-        this.legL.rotation.set(r.joints.legL.rx, 0, r.joints.legL.rz);
-        this.kneeL.rotation.set(r.joints.kneeL.rx, 0, r.joints.kneeL.rz);
-        this.legR.rotation.set(r.joints.legR.rx, 0, r.joints.legR.rz);
-        this.kneeR.rotation.set(r.joints.kneeR.rx, 0, r.joints.kneeR.rz);
-
-        enforceRagdollAboveGround(
-          this.root,
-          this.bodyPivot,
-          1,
-          this.ragdollMarkers,
-          this.ragdollArms,
-          0.04
-        );
-        this.settledPivotY = this.bodyPivot.position.y;
-      }
-
-      if (sink > 0) {
-        this.bodyPivot.position.y = this.settledPivotY - sink;
-      }
+      this.bodyController.stepDead(enemy, dt, colliders);
       return;
     }
 
-    if (this.ragdoll.active) this.ragdoll.reset();
+    if (this.bodyController.isRagdollActive) {
+      this.bodyController.reset();
+      this.setVisualState('normal', true);
+    }
     if (this.eyesDead) {
       this.eyesDead = false;
       const g = getSharedSkeletonGeoms();
@@ -618,6 +589,7 @@ export class SkeletonArcherRig {
       this.eyeR.material = g.eyeMatAlive;
     }
 
+    this.bodyController.stepLiving(enemy, dt);
     this.updateBlink(dt);
 
     // Base Living Archer Stance Reset
@@ -642,6 +614,7 @@ export class SkeletonArcherRig {
       this.armL.rotation.set(-0.8 * p, 0, -0.55 * p);
       this.armR.rotation.set(-0.7 * p, 0, 0.55 * p);
       this.applySkeletonPoseSpring(dt, true);
+      this.bodyController.applyAdditiveHitReact();
       this.clampFeetAnalytically();
       return;
     }
@@ -676,6 +649,7 @@ export class SkeletonArcherRig {
       }
       this.applySkeletonPoseSpring(dt, false);
       this.applyHeadLookAt(enemy, dt);
+      this.bodyController.applyAdditiveHitReact();
       this.clampFeetAnalytically();
       return;
     }
@@ -694,6 +668,7 @@ export class SkeletonArcherRig {
       this.bodyPivot.position.z = -recoil * 0.14;
       this.applySkeletonPoseSpring(dt, true);
       this.applyHeadLookAt(enemy, dt);
+      this.bodyController.applyAdditiveHitReact();
       this.clampFeetAnalytically();
       return;
     }
@@ -713,6 +688,7 @@ export class SkeletonArcherRig {
       this.elbowR.rotation.x = -0.62;
       this.applySkeletonPoseSpring(dt, false);
       this.applyHeadLookAt(enemy, dt);
+      this.bodyController.applyAdditiveHitReact();
       this.clampFeetAnalytically();
       return;
     }
@@ -724,6 +700,7 @@ export class SkeletonArcherRig {
     this.armR.rotation.set(-0.24 - sway * 0.05, 0, 0.26);
     this.applySkeletonPoseSpring(dt, false);
     this.applyHeadLookAt(enemy, dt);
+    this.bodyController.applyAdditiveHitReact();
     this.clampFeetAnalytically();
   }
 

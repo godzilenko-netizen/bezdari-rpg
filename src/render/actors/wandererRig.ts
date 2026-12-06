@@ -328,6 +328,10 @@ export class WandererRig {
   private prevYaw = 0;
   private smoothedTurnRate = 0;
   private idleClock = 0;
+  private hurtFlinchTimer = 0;
+  private hurtFlinchDur = 0.24;
+  private hurtFlinchWorldAngle = 0;
+  private hurtFlinchHeavy = false;
 
   public setFootArcsVisible(visible: boolean): void {
     this.footHudGroup.visible = this.showWorldIndicators && visible;
@@ -1535,6 +1539,7 @@ export class WandererRig {
     this.syncAnthropometryAndPaperdoll({
       appearanceId,
       position: { x: 0, z: 0 },
+      groundY: 0,
       velocity: { x: 0, z: 0 },
       speedRatio: 0,
       facingAngle: 0,
@@ -1781,6 +1786,13 @@ export class WandererRig {
       : 0;
   }
 
+  public triggerHeroHurtFlinch(impactAngle: number, heavy: boolean): void {
+    this.hurtFlinchDur = heavy ? 0.34 : 0.22;
+    this.hurtFlinchTimer = this.hurtFlinchDur;
+    this.hurtFlinchWorldAngle = impactAngle;
+    this.hurtFlinchHeavy = heavy;
+  }
+
   /**
    * Injects a physical impact recoil velocity impulse into the active weapon arm & torso springs.
    * Heavier weapons and critical hits produce a deeper tactile jolt with damped spring recovery.
@@ -1860,7 +1872,7 @@ export class WandererRig {
       }
     }
 
-    this.root.position.set(view.position.x, 0, view.position.z);
+    this.root.position.set(view.position.x, view.groundY, view.position.z);
     this.root.rotation.y = view.facingAngle;
     this.updateSpatialFootIndicators(view);
 
@@ -1879,8 +1891,18 @@ export class WandererRig {
     const fwdAccel = accelX * fwdX + accelZ * fwdZ;
     const latAccel = accelX * rightX + accelZ * rightZ;
 
-    const targetAccelPitch = clamp(fwdAccel * 0.011, -0.095, 0.135);
-    const targetBankRoll = clamp(-this.smoothedTurnRate * 0.028 - latAccel * 0.008, -0.145, 0.145);
+    let flinchPitch = 0;
+    let flinchRoll = 0;
+    if (this.hurtFlinchTimer > 0) {
+      this.hurtFlinchTimer = Math.max(0, this.hurtFlinchTimer - dt);
+      const u = this.hurtFlinchDur > 0 ? this.hurtFlinchTimer / this.hurtFlinchDur : 0;
+      const rel = wrapAngle(this.hurtFlinchWorldAngle - view.facingAngle);
+      const amp = (this.hurtFlinchHeavy ? 0.38 : 0.22) * u * u;
+      flinchPitch = Math.cos(rel) * amp;
+      flinchRoll = -Math.sin(rel) * amp * 0.9;
+    }
+    const targetAccelPitch = clamp(fwdAccel * 0.011, -0.095, 0.135) + flinchPitch;
+    const targetBankRoll = clamp(-this.smoothedTurnRate * 0.028 - latAccel * 0.008, -0.145, 0.145) + flinchRoll;
     const speed = Math.hypot(this.velX, this.velZ);
     let targetSplitYaw = 0;
     if (speed > 0.35 && !view.isDodging) {

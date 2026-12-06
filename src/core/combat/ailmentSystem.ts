@@ -217,6 +217,7 @@ export function resetAilmentState(state: AilmentEntityState): void {
   state.dotNumberDominant = null;
 }
 
+/** Reference mapping from damage element to status ailment; not applied implicitly to basic weapon strikes. */
 export function defaultAilmentForDamageType(dmgType: DamageType): AilmentType | null {
   switch (dmgType) {
     case 'fire':

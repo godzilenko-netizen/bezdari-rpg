@@ -11,10 +11,19 @@ import {
 } from '../core/combat/arpgManualStats';
 import {
   GameSettings,
+  KEYBIND_ACTION_LIST,
+  KeybindActionId,
   LightingPresetId,
   OverheadBarMode,
   ShadowQuality,
+  VISUAL_PRESETS,
+  VisualPresetId,
+  applyVisualPresetToDisplay,
+  commitCustomVisualOverride,
+  createDefaultKeybinds,
   createDefaultSettings,
+  formatKeyCodeLabel,
+  rebindKeyAction,
 } from '../core/config/settings';
 import {
   CRAFTING_STONES,
@@ -440,6 +449,11 @@ export class GameUiController {
   private badgePassiveEl!: HTMLElement;
   private badgeGemsEl!: HTMLElement;
   private enemyBarsLayerEl!: HTMLElement;
+  private damageVignetteEl!: HTMLElement;
+  private zoneFadeEl!: HTMLElement;
+  private damageFlashTimer = 0;
+  private zoneFadeTimer = 0;
+  private listeningKeybindAction: KeybindActionId | null = null;
   private topEnemyBarEl!: HTMLElement;
   private zoneSubEl!: HTMLElement;
   private deathOverlayEl!: HTMLElement;
@@ -796,6 +810,10 @@ export class GameUiController {
 
         <!-- ACTIVE QUESTS TRACKER -->
         <div id="act1-quest-tracker" class="act1-quest-tracker hidden"></div>
+
+        <!-- DAMAGE VIGNETTE & ZONE TRANSITION FADE -->
+        <div id="screen-damage-vignette" class="screen-damage-vignette"></div>
+        <div id="zone-fade-overlay" class="zone-fade-overlay"></div>
 
         <!-- HERO DEATH DARKENING OVERLAY -->
         <div id="death-screen-overlay" class="death-screen-overlay hidden">
@@ -1447,14 +1465,39 @@ export class GameUiController {
           <div class="settings-tabs-bar">
             <button type="button" data-set-tab="graphics" class="settings-tab-btn active">Графика</button>
             <button type="button" data-set-tab="hud" class="settings-tab-btn">Интерфейс (HUD)</button>
+            <button type="button" data-set-tab="controls" class="settings-tab-btn">Управление</button>
             <button type="button" data-set-tab="audio" class="settings-tab-btn">Звук</button>
           </div>
 
           <!-- TAB 1: GRAPHICS -->
           <div id="set-tab-graphics">
+            <div class="visual-preset-section">
+              <div class="visual-preset-label-row">
+                <span>Визуальный пресет</span>
+              </div>
+              <div class="visual-preset-grid">
+                <button type="button" data-visual-preset="gothic_canon" class="visual-preset-btn">Мрачный канон</button>
+                <button type="button" data-visual-preset="diablo_retro" class="visual-preset-btn">Катакомбы D2</button>
+                <button type="button" data-visual-preset="crisp_modern" class="visual-preset-btn">Чёткий</button>
+                <button type="button" data-visual-preset="ember_dusk" class="visual-preset-btn">Багровый закат</button>
+                <button type="button" data-visual-preset="performance" class="visual-preset-btn">Быстрый FPS</button>
+                <button type="button" data-visual-preset="custom" class="visual-preset-btn">Свой</button>
+              </div>
+              <p id="set-visual-preset-desc" class="visual-preset-desc"></p>
+            </div>
+
             <div class="setting-row">
               <label for="set-fullscreen">Полноэкранный режим [F11]</label>
               <input id="set-fullscreen" type="checkbox" />
+            </div>
+
+            <div class="setting-row">
+              <label for="set-lighting-preset">Палитра освещения</label>
+              <select id="set-lighting-preset">
+                <option value="valheim_mist">Холодный туман (Valheim)</option>
+                <option value="diablo_catacombs">Мрачные катакомбы (D2)</option>
+                <option value="ember_dusk">Багровый закат</option>
+              </select>
             </div>
 
             <div class="setting-row">
@@ -1488,6 +1531,26 @@ export class GameUiController {
                 <input id="set-dither" type="range" min="0" max="1" step="0.05" />
                 <span id="set-dither-val" class="setting-val"></span>
               </div>
+            </div>
+
+            <div class="setting-row">
+              <label for="set-fog">Густота живого тумана</label>
+              <div class="setting-control">
+                <input id="set-fog" type="range" min="0" max="2" step="0.05" />
+                <span id="set-fog-val" class="setting-val"></span>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <label for="set-torch">Яркость огня и факелов</label>
+              <div class="setting-control">
+                <input id="set-torch" type="range" min="0.4" max="1.8" step="0.05" />
+                <span id="set-torch-val" class="setting-val"></span>
+              </div>
+            </div>
+
+            <div class="visual-reset-row">
+              <button id="btn-visual-reset" type="button" class="visual-reset-btn">Сбросить визуал в канон</button>
             </div>
           </div>
 
@@ -1556,6 +1619,26 @@ export class GameUiController {
                 <input id="set-sfx" type="range" min="0" max="1" step="0.05" />
                 <span id="set-sfx-val" class="setting-val"></span>
               </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: CONTROLS (KEYBIND REMAP + STAND STILL) -->
+          <div id="set-tab-controls" class="hidden">
+            <p class="keybinds-help">
+              Нажмите на клавишу, чтобы переназначить её (<strong>Esc</strong> — отмена).
+              <strong>Атака с места</strong> фиксирует героя на точке, чтобы бить или стрелять по курсору, не сдвигаясь.
+            </p>
+            <div id="set-keybinds-grid" class="keybinds-grid">
+              ${KEYBIND_ACTION_LIST.map(
+                (act) => `
+                <div class="keybind-row" title="${act.hint ?? act.label}">
+                  <span>${act.label}</span>
+                  <button type="button" class="keybind-btn" data-keybind-action="${act.id}"></button>
+                </div>`
+              ).join('')}
+            </div>
+            <div class="visual-reset-row">
+              <button id="btn-keybinds-reset" type="button" class="visual-reset-btn">Сбросить управление</button>
             </div>
           </div>
 
@@ -1648,6 +1731,8 @@ export class GameUiController {
     this.zoneSubEl = this.q('#hud-zone-sub');
     this.deathOverlayEl = this.q('#death-screen-overlay');
     this.deathKillerTextEl = this.q('#death-killer-text');
+    this.damageVignetteEl = this.q('#screen-damage-vignette');
+    this.zoneFadeEl = this.q('#zone-fade-overlay');
     this.respawnBtnEl = this.q<HTMLButtonElement>('#btn-respawn-hero');
     this.respawnBtnEl.addEventListener('click', () => {
       this.callbacks.onUiSound(true);
@@ -4494,21 +4579,72 @@ export class GameUiController {
       this.callbacks.onSettingsUpdated(structuredClone(this.settings));
     };
 
-    // 3-tab switching (Графика / Интерфейс HUD / Звук)
+    // 4-tab switching (Графика / Интерфейс HUD / Управление / Звук)
     const tabBtns = Array.from(this.settingsModalEl.querySelectorAll<HTMLButtonElement>('[data-set-tab]'));
     const tabViews: Record<string, HTMLElement> = {
       graphics: this.q('#set-tab-graphics'),
       hud: this.q('#set-tab-hud'),
+      controls: this.q('#set-tab-controls'),
       audio: this.q('#set-tab-audio'),
     };
     tabBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         this.callbacks.onUiSound();
+        this.listeningKeybindAction = null;
         const tab = btn.dataset.setTab!;
         tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
         for (const [k, el] of Object.entries(tabViews)) {
           el.classList.toggle('hidden', k !== tab);
         }
+        this.refreshSettingsControls();
+      });
+    });
+
+    this.settingsModalEl.querySelectorAll<HTMLButtonElement>('[data-keybind-action]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiSound();
+        const act = btn.dataset.keybindAction as KeybindActionId;
+        this.listeningKeybindAction = this.listeningKeybindAction === act ? null : act;
+        this.refreshSettingsControls();
+      });
+    });
+
+    this.q('#btn-keybinds-reset').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      this.listeningKeybindAction = null;
+      this.settings.keybinds = createDefaultKeybinds();
+      emit();
+    });
+
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (!this.listeningKeybindAction) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.code === 'Escape') {
+          this.listeningKeybindAction = null;
+          this.refreshSettingsControls();
+          return;
+        }
+        if (e.code === 'F11' || e.code === 'F12') return;
+        rebindKeyAction(this.settings.keybinds, this.listeningKeybindAction, e.code);
+        this.listeningKeybindAction = null;
+        this.callbacks.onUiSound(true);
+        emit();
+      },
+      { capture: true }
+    );
+
+    this.settingsModalEl.querySelectorAll<HTMLButtonElement>('[data-visual-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.callbacks.onUiSound();
+        const presetId = btn.dataset.visualPreset as VisualPresetId;
+        applyVisualPresetToDisplay(this.settings.display, presetId);
+        this.logger.recordGameEvent('LIGHTING_PRESET_APPLIED', `Visual preset switched to ${presetId}`, {
+          presetId,
+        });
+        emit();
       });
     });
 
@@ -4517,23 +4653,51 @@ export class GameUiController {
       emit();
     });
 
+    this.q<HTMLSelectElement>('#set-lighting-preset').addEventListener('change', (e) => {
+      this.settings.display.lightingPreset = (e.target as HTMLSelectElement).value as LightingPresetId;
+      commitCustomVisualOverride(this.settings.display);
+      emit();
+    });
+
     this.q<HTMLSelectElement>('#set-shadows').addEventListener('change', (e) => {
       this.settings.display.shadows = (e.target as HTMLSelectElement).value as ShadowQuality;
+      commitCustomVisualOverride(this.settings.display);
       emit();
     });
 
     this.q<HTMLInputElement>('#set-pixel').addEventListener('input', (e) => {
       this.settings.display.pixelStep = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
       emit();
     });
 
     this.q<HTMLInputElement>('#set-bloom').addEventListener('input', (e) => {
       this.settings.display.bloomIntensity = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
       emit();
     });
 
     this.q<HTMLInputElement>('#set-dither').addEventListener('input', (e) => {
       this.settings.display.retroDither = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
+      emit();
+    });
+
+    this.q<HTMLInputElement>('#set-fog').addEventListener('input', (e) => {
+      this.settings.display.fogDensity = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
+      emit();
+    });
+
+    this.q<HTMLInputElement>('#set-torch').addEventListener('input', (e) => {
+      this.settings.display.torchIntensity = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
+      emit();
+    });
+
+    this.q('#btn-visual-reset').addEventListener('click', () => {
+      this.callbacks.onUiSound();
+      applyVisualPresetToDisplay(this.settings.display, 'gothic_canon');
       emit();
     });
 
@@ -4598,8 +4762,13 @@ export class GameUiController {
 
     this.q('#btn-settings-close').addEventListener('click', () => {
       this.callbacks.onUiSound();
+      this.listeningKeybindAction = null;
       this.stateMachine.setSettingsOpen(false);
     });
+  }
+
+  public isListeningForKeybind(): boolean {
+    return this.listeningKeybindAction !== null;
   }
 
   private wirePolygonInspector(): void {
@@ -4614,6 +4783,7 @@ export class GameUiController {
         this.callbacks.onUiSound();
         const preset = btn.dataset.preset as LightingPresetId;
         this.settings.display.lightingPreset = preset;
+        commitCustomVisualOverride(this.settings.display);
         this.logger.recordGameEvent('LIGHTING_PRESET_APPLIED', `Preset switched to ${preset}`, {
           preset,
         });
@@ -4623,21 +4793,25 @@ export class GameUiController {
 
     this.q<HTMLInputElement>('#insp-fog').addEventListener('input', (e) => {
       this.settings.display.fogDensity = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
       emit();
     });
 
     this.q<HTMLInputElement>('#insp-torch').addEventListener('input', (e) => {
       this.settings.display.torchIntensity = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
       emit();
     });
 
     this.q<HTMLInputElement>('#insp-pixel').addEventListener('input', (e) => {
       this.settings.display.pixelStep = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
       emit();
     });
 
     this.q<HTMLInputElement>('#insp-dither').addEventListener('input', (e) => {
       this.settings.display.retroDither = Number((e.target as HTMLInputElement).value);
+      commitCustomVisualOverride(this.settings.display);
       emit();
     });
 
@@ -4770,6 +4944,25 @@ export class GameUiController {
     });
   }
 
+  public triggerScreenDamageFlash(kind: 'hit' | 'heavy' | 'es_break'): void {
+    this.damageVignetteEl.classList.remove('flash-hit', 'flash-heavy', 'flash-es-break');
+    if (kind === 'es_break') {
+      this.damageVignetteEl.classList.add('flash-es-break');
+      this.damageFlashTimer = 0.36;
+    } else if (kind === 'heavy') {
+      this.damageVignetteEl.classList.add('flash-heavy');
+      this.damageFlashTimer = 0.34;
+    } else {
+      this.damageVignetteEl.classList.add('flash-hit');
+      this.damageFlashTimer = 0.22;
+    }
+  }
+
+  public triggerZoneFade(): void {
+    this.zoneFadeEl.classList.add('active');
+    this.zoneFadeTimer = 0.14;
+  }
+
   public updateLiveHudAndProjections(
     dt: number,
     playerView: InterpolatedPlayerView,
@@ -4806,6 +4999,21 @@ export class GameUiController {
     }
     this.hpOrbEl.classList.toggle('has-es', p.energyShield > 0.5);
     this.hpOrbEl.classList.toggle('low-hp', hpPct > 0 && hpPct <= 30);
+
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+      if (this.damageFlashTimer <= 0) {
+        this.damageVignetteEl.classList.remove('flash-hit', 'flash-heavy', 'flash-es-break');
+      }
+    }
+    this.damageVignetteEl.classList.toggle('low-hp-pulse', !p.isDead && hpPct > 0 && hpPct <= 28);
+
+    if (this.zoneFadeTimer > 0) {
+      this.zoneFadeTimer = Math.max(0, this.zoneFadeTimer - dt);
+      if (this.zoneFadeTimer <= 0) {
+        this.zoneFadeEl.classList.remove('active');
+      }
+    }
 
     // 1z. Path of Exile 2 Segmented Glowing Blue Energy Shield Ring around the HP Orb!
     if (p.maxEnergyShield > 0) {
@@ -5572,7 +5780,16 @@ export class GameUiController {
     const h = this.settings.hud;
     const a = this.settings.audio;
 
+    this.settingsModalEl.querySelectorAll<HTMLButtonElement>('[data-visual-preset]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.visualPreset === d.visualPreset);
+    });
+    this.q('#set-visual-preset-desc').textContent =
+      d.visualPreset === 'custom'
+        ? 'Свои настройки: любой ползунок автоматически сохраняется в этот профиль.'
+        : VISUAL_PRESETS[d.visualPreset].description;
+
     this.q<HTMLInputElement>('#set-fullscreen').checked = d.fullscreen;
+    this.q<HTMLSelectElement>('#set-lighting-preset').value = d.lightingPreset;
     this.q<HTMLSelectElement>('#set-shadows').value = d.shadows;
     this.q<HTMLInputElement>('#set-pixel').value = String(d.pixelStep);
     this.q('#set-pixel-val').textContent = `${d.pixelStep.toFixed(2)}x`;
@@ -5580,6 +5797,10 @@ export class GameUiController {
     this.q('#set-bloom-val').textContent = `${Math.round(d.bloomIntensity * 100)}%`;
     this.q<HTMLInputElement>('#set-dither').value = String(d.retroDither);
     this.q('#set-dither-val').textContent = `${Math.round(d.retroDither * 100)}%`;
+    this.q<HTMLInputElement>('#set-fog').value = String(d.fogDensity);
+    this.q('#set-fog-val').textContent = `${Math.round(d.fogDensity * 100)}%`;
+    this.q<HTMLInputElement>('#set-torch').value = String(d.torchIntensity);
+    this.q('#set-torch-val').textContent = `${Math.round(d.torchIntensity * 100)}%`;
 
     this.q<HTMLInputElement>('#set-hud-scale').value = String(h.hudScale);
     this.q('#set-hud-scale-val').textContent = `${Math.round(h.hudScale * 100)}%`;
@@ -5596,6 +5817,19 @@ export class GameUiController {
     this.q('#set-master-val').textContent = `${Math.round(a.masterVolume * 100)}%`;
     this.q<HTMLInputElement>('#set-sfx').value = String(a.sfxVolume);
     this.q('#set-sfx-val').textContent = `${Math.round(a.sfxVolume * 100)}%`;
+
+    const kb = this.settings.keybinds;
+    this.settingsModalEl.querySelectorAll<HTMLButtonElement>('[data-keybind-action]').forEach((btn) => {
+      const act = btn.dataset.keybindAction as KeybindActionId;
+      const isListening = this.listeningKeybindAction === act;
+      btn.classList.toggle('listening', isListening);
+      btn.textContent = isListening ? 'Нажмите...' : formatKeyCodeLabel(kb[act]);
+    });
+
+    if (this.zoneSubEl) {
+      const moveTxt = `${formatKeyCodeLabel(kb.moveUp)}${formatKeyCodeLabel(kb.moveLeft)}${formatKeyCodeLabel(kb.moveDown)}${formatKeyCodeLabel(kb.moveRight)}`;
+      this.zoneSubEl.textContent = `${moveTxt}: Бег • ${formatKeyCodeLabel(kb.dodge)}: Перекат • ${formatKeyCodeLabel(kb.standStill)}: С места • ${formatKeyCodeLabel(kb.map)}: Карта • ${formatKeyCodeLabel(kb.interact)}: Действие • ${formatKeyCodeLabel(kb.stats)}: Статы • ${formatKeyCodeLabel(kb.passives)}: Пассивки • ${formatKeyCodeLabel(kb.skills)}: Скиллы • ${formatKeyCodeLabel(kb.inventory)}: Рюкзак`;
+    }
   }
 
   private refreshInspectorState(): void {

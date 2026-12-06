@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { getEnemyPhysicsProfile } from '../../core/combat/impactProfile';
 import { clamp } from '../../core/math/vec2';
-import { EnemySimState } from '../../core/world/polygonWorld';
+import type { EnemySimState, StaticCollider } from '../../core/world/polygonWorld';
 import { PixelMaterialSet } from '../textures/valheimTextureFactory';
+import { CombatBodyController } from './combatBodyController';
 import { bakePart, getSharedMobOverlayMaterials, mergeBakedParts } from './mobRigShared';
 import { createSpring, stepSpring } from './proceduralAnim';
+import type { RagdollClampArm } from './ragdollGroundClamp';
 
 interface SharedBruteGeoms {
   pelvisGeo: THREE.BufferGeometry;
@@ -127,6 +130,7 @@ function getSharedBruteGeoms(): SharedBruteGeoms {
  */
 export class ZombieBruteRig {
   public readonly root = new THREE.Group();
+  private readonly bodyPivot = new THREE.Group();
   private readonly pelvis = new THREE.Group();
   private readonly spine = new THREE.Group();
   private readonly head = new THREE.Group();
@@ -143,6 +147,9 @@ export class ZombieBruteRig {
   private readonly crystalMesh: THREE.Mesh;
   private readonly bodyMeshes: THREE.Mesh[] = [];
   private readonly origMats: THREE.Material[] = [];
+  private readonly ragdollMarkers: THREE.Object3D[] = [];
+  private readonly ragdollArms: RagdollClampArm[] = [];
+  public readonly bodyController: CombatBodyController;
 
   private readonly spPelvisY = createSpring(1.24);
   private readonly spPelvisZ = createSpring(0);
@@ -165,10 +172,12 @@ export class ZombieBruteRig {
   private readonly spKneeRX = createSpring(0.14);
 
   private clock = 0;
-  private corpseBloodSpawned = false;
-  private pendingBloodPos: { x: number; z: number } | null = null;
 
-  constructor(_mats: PixelMaterialSet) {
+  constructor(_mats: PixelMaterialSet, enemyId = 'zombie_brute') {
+    let h = 41;
+    for (let i = 0; i < enemyId.length; i++) h = (h * 37 + enemyId.charCodeAt(i)) | 0;
+    const seedHash = Math.abs(h) + 11;
+
     const sh = getSharedBruteGeoms();
     const ov = getSharedMobOverlayMaterials();
 
@@ -179,8 +188,9 @@ export class ZombieBruteRig {
     this.root.add(this.targetRing);
 
     // Hip at 1.24m + 1.05m torso + 0.65m hump/head/crystals => ~3.0m imposing boss!
+    this.root.add(this.bodyPivot);
     this.pelvis.position.y = 1.24;
-    this.root.add(this.pelvis);
+    this.bodyPivot.add(this.pelvis);
     const pelvM = new THREE.Mesh(sh.pelvisGeo, sh.ragsMat);
     this.registerMesh(pelvM);
     this.pelvis.add(pelvM);
@@ -259,6 +269,82 @@ export class ZombieBruteRig {
     const shR = new THREE.Mesh(sh.shinFootGeo, sh.corpseSkinMat);
     this.registerMesh(shR);
     this.kneeR.add(shR);
+
+    // Ragdoll floor-clearance markers & arm fold helpers (keeps Brute & 2.4m club above floor!)
+    const pelvisMarker = new THREE.Object3D();
+    this.pelvis.add(pelvisMarker);
+    const spineTopMarker = new THREE.Object3D();
+    spineTopMarker.position.set(0, 1.15, -0.1);
+    this.spine.add(spineTopMarker);
+    const headTopMarker = new THREE.Object3D();
+    headTopMarker.position.set(0, 0.42, 0.08);
+    this.head.add(headTopMarker);
+    const elbowLMarker = new THREE.Object3D();
+    this.elbowL.add(elbowLMarker);
+    const handLMarker = new THREE.Object3D();
+    handLMarker.position.set(0, -0.68, 0);
+    this.elbowL.add(handLMarker);
+    const elbowRMarker = new THREE.Object3D();
+    this.elbowR.add(elbowRMarker);
+    const handRMarker = new THREE.Object3D();
+    handRMarker.position.set(0, -0.64, 0);
+    this.elbowR.add(handRMarker);
+    const clubTipMarker = new THREE.Object3D();
+    clubTipMarker.position.set(0, 0, 2.1);
+    this.clubSocket.add(clubTipMarker);
+    const soleLHeel = new THREE.Object3D();
+    soleLHeel.position.set(0, -0.62, -0.12);
+    const soleLToe = new THREE.Object3D();
+    soleLToe.position.set(0, -0.62, 0.3);
+    this.kneeL.add(soleLHeel, soleLToe);
+    const soleRHeel = new THREE.Object3D();
+    soleRHeel.position.set(0, -0.62, -0.12);
+    const soleRToe = new THREE.Object3D();
+    soleRToe.position.set(0, -0.62, 0.3);
+    this.kneeR.add(soleRHeel, soleRToe);
+
+    this.ragdollMarkers.push(
+      pelvisMarker,
+      spineTopMarker,
+      headTopMarker,
+      elbowLMarker,
+      handLMarker,
+      elbowRMarker,
+      handRMarker,
+      clubTipMarker,
+      soleLHeel,
+      soleLToe,
+      soleRHeel,
+      soleRToe
+    );
+    this.ragdollArms.push(
+      { shoulder: this.armL, elbow: this.elbowL, handMarker: handLMarker, elbowMarker: elbowLMarker },
+      { shoulder: this.armR, elbow: this.elbowR, handMarker: handRMarker, elbowMarker: elbowRMarker }
+    );
+
+    this.bodyController = new CombatBodyController(
+      {
+        root: this.root,
+        bodyPivot: this.bodyPivot,
+        pelvis: this.pelvis,
+        spine: this.spine,
+        head: this.head,
+        armL: this.armL,
+        elbowL: this.elbowL,
+        armR: this.armR,
+        elbowR: this.elbowR,
+        legL: this.legL,
+        kneeL: this.kneeL,
+        legR: this.legR,
+        kneeR: this.kneeR,
+        ragdollMarkers: this.ragdollMarkers,
+        ragdollArms: this.ragdollArms,
+        bodyMeshes: this.bodyMeshes,
+      },
+      getEnemyPhysicsProfile('zombie_brute'),
+      seedHash,
+      { x: 0.58, y: 0.52, z: 0.38 }
+    );
   }
 
   private registerMesh(m: THREE.Mesh): void {
@@ -268,17 +354,12 @@ export class ZombieBruteRig {
     this.origMats.push(m.material as THREE.Material);
   }
 
-  public consumeLandedCorpseBloodPoint(): { x: number; z: number } | null {
-    const pt = this.pendingBloodPos;
-    this.pendingBloodPos = null;
-    return pt;
-  }
-
   public update(
     enemy: EnemySimState,
     dt: number,
     isHovered: boolean,
-    highlightEnabled: boolean
+    highlightEnabled: boolean,
+    colliders?: readonly StaticCollider[]
   ): void {
     this.clock += dt;
     const ov = getSharedMobOverlayMaterials();
@@ -290,32 +371,32 @@ export class ZombieBruteRig {
     const isDead = enemy.aiState === 'dead';
     this.targetRing.visible = !isDead && isHovered && highlightEnabled;
 
-    const wantFlash = !isDead && enemy.hitFlash > 0.15;
-    const wantHover = !isDead && !wantFlash && isHovered && highlightEnabled;
-    for (let i = 0; i < this.bodyMeshes.length; i++) {
-      this.bodyMeshes[i]!.material = wantFlash
-        ? ov.hitFlashMat
-        : wantHover
-          ? ov.hoverMat
-          : this.origMats[i]!;
+    if (!isDead || !this.bodyController.isCharred) {
+      const wantFlash = !isDead && enemy.hitFlash > 0.15;
+      const wantHover = !isDead && !wantFlash && isHovered && highlightEnabled;
+      for (let i = 0; i < this.bodyMeshes.length; i++) {
+        this.bodyMeshes[i]!.material = wantFlash
+          ? ov.hitFlashMat
+          : wantHover
+            ? ov.hoverMat
+            : this.origMats[i]!;
+      }
     }
 
     if (isDead) {
-      const t = clamp(enemy.deathTimer / 0.95, 0, 1);
-      this.pelvis.position.y = 1.24 - t * 0.85;
-      this.pelvis.rotation.x = t * 1.32;
-      this.pelvis.rotation.z = t * 0.35;
-      this.armR.rotation.x = -0.8 * t;
-      this.armL.rotation.x = -0.9 * t;
-      this.crystalMesh.visible = t < 0.85;
-      if (!this.corpseBloodSpawned && t >= 0.8) {
-        this.corpseBloodSpawned = true;
-        this.pendingBloodPos = { x: enemy.x, z: enemy.z };
-      }
+      this.crystalMesh.visible = enemy.deathTimer < 0.85 && !this.bodyController.isCharred;
+      this.bodyController.stepDead(enemy, dt, colliders);
       return;
     }
 
+    if (this.bodyController.isRagdollActive) {
+      this.bodyController.reset();
+    }
+    this.bodyController.stepLiving(enemy, dt);
+
     this.crystalMesh.visible = true;
+    this.bodyPivot.position.set(0, 0, 0);
+    this.bodyPivot.rotation.set(0, 0, 0);
     this.pelvis.rotation.set(0, 0, 0);
 
     let tSpineX = 0.24 + Math.sin(this.clock * 1.5) * 0.045;
@@ -543,6 +624,9 @@ export class ZombieBruteRig {
     this.kneeL.rotation.x = stepSpring(this.spKneeLX, tKneeLX, 155, 0.85, dt);
     this.legR.rotation.x = stepSpring(this.spLegRX, tLegRX, 155, 0.85, dt);
     this.kneeR.rotation.x = stepSpring(this.spKneeRX, tKneeRX, 155, 0.85, dt);
+
+    // Subtle heavy hit flinch (mass-scaled in CombatBodyController)
+    this.bodyController.applyAdditiveHitReact();
   }
 
   public dispose(): void {
